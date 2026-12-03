@@ -9,7 +9,7 @@ with status-brief.md produces the same layout.
 
 Usage
   status_digest.py --brain DOCS_DIR [--module REL] [--lines 40] [--width 160] [--json]
-                   [--entry [K]] [--mrs] [--prompt [WAVE:PHASE]] [--no-git] [--courier PATH] [--version]
+                   [--entry [K]] [--mrs] [--prompt [WAVE:PHASE]] [--session NAME] [--no-git] [--courier PATH] [--version]
   --module REL   read <brain>/REL/task.md and pass `--module REL` to the preflight (no `..`)
   --width N      N >= 60; the DIGEST line is never cut
   --entry [K]    the K-th most recent logbook entry (default 1): <= 40 lines, the last one is
@@ -21,6 +21,13 @@ Usage
                  `LAUNCH:` line (model and effort) its heading carries outside the fence, when there is one;
                  legacy brains (`### Wave W — title`) give their single prompt; message on stderr and
                  exit 1 when there is none, when `Next phase: none`, or when PLAN-AUDIT withholds it
+  --session NAME session lanes: only when the sibling session_plan.py --json reports an explicit (non-implicit) plan.
+                 Scope = --session NAME, else the session named by the cwd (`.../projects/<Session>/...`, checked against
+                 the plan), else every session; an unknown NAME is a usage error (64). The digest then prints one
+                 `PHASE [<Session>] <wave> · ...` / `SPEND [<Session>] ...` / `STALE [<Session>]: ...` line per session and
+                 NEXT lists the waves session-plan marks ready; `--prompt` with no wave and several sessions pending exits 1
+                 listing `--prompt W3 · --prompt W5`. Plan implicit, missing, slow (5 s), failing or unparsable = the
+                 single-session output, byte for byte (the flag is then ignored with a note on stderr)
   --json         same data as one JSON object; its "text" key holds the plain lines
   --courier P    courier_preflight.py to run; default <script_dir>/../../artifact-courier/scripts/
                  courier_preflight.py, then <brain>/scripts/courier_preflight.py, then the newest
@@ -710,10 +717,27 @@ def read_handoffs(tdir, brain, order):
                       'spend': spend_of(f.get('spend', ''))})
     if not items:
         return None
+    h = top_of(items, order)
+    h['_items'] = items
+    return h
+
+
+def newest_of(items):
+    """{wave: its newest handoff (highest nn)}."""
     newest = {}
     for it in items:
         if it['wave'] not in newest or it['nn'] > newest[it['wave']]['nn']:
             newest[it['wave']] = it
+    return newest
+
+
+def top_of(items, order, waves=None):
+    """Handoff summary over `items` (only those of `waves` when given), or None when none is left."""
+    if waves is not None:
+        items = [it for it in items if it['wave'] in waves]
+    if not items:
+        return None
+    newest = newest_of(items)
     rank = {w: i for i, w in enumerate(order)}
     pos = lambda it: rank.get(it['wave'], len(rank))
     open_ = [it for it in newest.values() if it['next'] != 'none']
@@ -770,15 +794,70 @@ def audit_withholds(pa, wave):
     return bool(pa) and (pa['state'] in ('blocked', 'missing') or (pa['state'] == 'stale' and wave in pa['stale']))
 
 
-def pending_target(R, h, phased):
+def session_plan(brain, module):
+    """Normalised `session_plan.py --json` (sibling script, 5 s) of an explicit plan, else None: a missing sibling,
+    a timeout, a non-zero exit, bad JSON or `implicit: true` all leave the single-session digest untouched."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'session_plan.py')
+    if not os.path.isfile(script):
+        return None
+    rc, out, _ = run([sys.executable, script, '--brain', brain] + (['--module', module] if module else []) + ['--json'],
+                     timeout=5)
+    if rc != 0:
+        return None
+    try:
+        j = json.loads(out)
+        if j.get('implicit') or j.get('errors') or not j['sessions']:
+            return None
+        ids = [str(x['id']) for x in j['sessions']]
+        waves = [{'id': str(w['id']), 'session': str(w['session']), 'status': str(w['status']), 'ready': bool(w['ready']),
+                  'waits': [str(u) for u in w['waits']]} for w in j['waves']]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+    done = {w['id'] for w in waves if w['status'] == '✅'}
+    return {'ids': ids, 'of': {w['id']: w['session'] for w in waves},
+            'waves': {i: [w['id'] for w in waves if w['session'] == i] for i in ids},
+            'ready': [w['id'] for w in waves if w['ready']],
+            'waiting': {w['id']: [u for u in w['waits'] if u not in done] for w in waves if w['status'] == '☐'}}
+
+
+def session_scope(plan, arg):
+    """(session ids in scope, error|None): --session NAME, else the session the cwd sits in
+    (`.../projects/<Session>/...`), else every session."""
+    ids = plan['ids']
+    if arg:
+        return ([arg], None) if arg in ids else (None, 'unknown session %r (known: %s)' % (arg, ', '.join(ids)))
+    try:
+        parts = re.split(r'[\\/]+', os.getcwd())
+    except OSError:
+        parts = []
+    for i, part in enumerate(parts[:-1]):
+        if part == 'projects' and parts[i + 1] in ids:
+            return [parts[i + 1]], None
+    return list(ids), None
+
+
+def lane_view(R, px):
+    """One entry per session in scope: {session, h (its newest-handoff summary), ph ({wave, phase, withheld}|None)}."""
+    plan, out = R['_plan'], []
+    for sid in R['_scope']:
+        wset = set(plan['waves'][sid])
+        sh = top_of(R['_items'], [r['id'] for r in R['waves']['rows']], wset)
+        wave, phase = pending_target(R, sh, True, wset) if sh or px else (None, None)
+        out.append({'session': sid, 'h': sh, 'ph': {'wave': wave, 'phase': phase, 'withheld': False} if wave else None})
+    return out
+
+
+def pending_target(R, h, phased, wset=None):
     """(wave, phase) of the next session: the newest handoff's `Next phase`; after `none` (or without handoffs)
     the first 🔄 / ready wave other than the closed one, phase a (None on a legacy brain); (wave, 'none') when
-    the closed wave has no successor; (None, None) when nothing is pending."""
+    the closed wave has no successor; (None, None) when nothing is pending. `wset` limits it to one session's
+    waves (and takes `ready` from the session plan)."""
     if h and h['next'] and h['next'] != 'none':
         return h['wave'], h['next']
     done = h['wave'] if h else None
-    rows = [r['id'] for r in R['waves']['rows'] if r['glyph'] == '🔄' and r['id'] != done]
-    nxt = (rows + [w for w in R['ready'] if w != done] or [None])[0]
+    rows = [r['id'] for r in R['waves']['rows'] if r['glyph'] == '🔄' and r['id'] != done and (wset is None or r['id'] in wset)]
+    ready = R['ready'] if wset is None else [w for w in R['_plan']['ready'] if w in wset]
+    nxt = (rows + [w for w in ready if w != done] or [None])[0]
     if nxt:
         return nxt, 'a' if phased else None
     return (done, 'none') if h else (None, None)
@@ -842,11 +921,22 @@ def prompt_cmd(args, brain, module, tdir, R, h):
     entries = prompts_of(ex)
     phased = any(e[1] for e in entries)
     if not wave:
-        wave, ph = pending_target(R, h, phased)
+        if R.get('_plan'):
+            view = [e for e in lane_view(R, phased) if e['ph']]
+            pend = [e for e in view if e['ph']['phase'] != 'none']
+            if len(pend) > 1:
+                return fail('several sessions pending: %s (pass --session NAME or one of them)' % ' · '.join(
+                    '--prompt ' + e['ph']['wave'] for e in pend))
+            pick = (pend or view or [None])[0]
+            wave, ph = (pick['ph']['wave'], pick['ph']['phase']) if pick else (None, None)
+        else:
+            wave, ph = pending_target(R, h, phased)
         if not wave:
             return fail('no pending wave in the tracker (pass WAVE[:PHASE])')
-    elif not ph and h and h['wave'].lower() == wave.lower():
-        ph = h['next'] or ''
+    elif not ph:  # the newest handoff OF the named wave decides its pending phase
+        nw = next((v for k, v in newest_of(R['_items']).items() if k.lower() == wave.lower()), None)
+        if nw:
+            ph = nw['next'] or ''
     if ph == 'none':
         return fail('no pending phase: wave %s ends at its newest handoff (Next phase: none)' % wave)
     ph = (ph or 'a') if phased else None
@@ -981,10 +1071,12 @@ def waves_lines(R, trim):
             out.append(s)
         if len(group) > keep:
             out.append('  %s +%d more' % (glyph, len(group) - keep))
-    if R['ready']:
-        out.append('NEXT ☐ ready: ' + ', '.join(r['id'] + (' (+cond)' if r['cond'] else '') for r in rows if r['ready']))
+    sr = R.get('_scope_ready')  # session lanes: the waves session-plan marks ready, within the scope
+    ready = R['ready'] if sr is None else sr
+    if ready:
+        out.append('NEXT ☐ ready: ' + ', '.join(r['id'] + (' (+cond)' if r['cond'] else '') for r in rows if r['id'] in ready))
     elif any(r['glyph'] == '☐' for r in rows):
-        out.append('NEXT ☐ none ready (waiting on %s)' % ', '.join(R['waiting_on']))
+        out.append('NEXT ☐ none ready (waiting on %s)' % ', '.join(R['waiting_on'] if sr is None else R['_scope_waiting']))
     else:
         out.append('NEXT ☐ none ready (no ☐ waves)')
     return out
@@ -1036,24 +1128,26 @@ def log_lines(R, width, trim):
 
 
 def phase_lines(R):
-    h, pa, ph = R['handoffs'], R['plan_audit'], R['phase']
+    pa = R['plan_audit']
     out = []
-    if ph:
-        same = bool(h) and h['wave'] == ph['wave']
-        paste = '' if ph['phase'] == 'none' else ' · prompt withheld (plan-audit)' if ph['withheld'] else ' · paste: --prompt'
-        m = h['main'] if same else None
-        out.append('PHASE %s · closed %s · next %s%s%s%s%s%s' % (
-            ph['wave'], ' '.join(h['closed']) if same else '-', ph['phase'], ' (retry)' if same and h['retry'] else '',
-            ' · ' + h['newest'] if same else ' · after %s closed at %s' % (h['wave'], h['newest']) if h else '',
-            ' · main ' + main_text(m).replace(' ⚠', '') if m else '', ' ⚠' if same and h['warn'] else '', paste))
-    if h and h.get('spend') and (not ph or ph['wave'] == h['wave']):
-        out.append('SPEND ' + clip(h['spend'], 110) + ' · ' + h['latest'])
+    for e in R.get('phases') or [{'session': None, 'h': R['handoffs'], 'ph': R['phase']}]:
+        h, ph, tag = e['h'], e['ph'], '[%s] ' % e['session'] if e['session'] else ''
+        if ph:
+            same = bool(h) and h['wave'] == ph['wave']
+            paste = '' if ph['phase'] == 'none' else ' · prompt withheld (plan-audit)' if ph['withheld'] else ' · paste: --prompt'
+            m = h['main'] if same else None
+            out.append('PHASE %s%s · closed %s · next %s%s%s%s%s%s' % (
+                tag, ph['wave'], ' '.join(h['closed']) if same else '-', ph['phase'], ' (retry)' if same and h['retry'] else '',
+                ' · ' + h['newest'] if same else ' · after %s closed at %s' % (h['wave'], h['newest']) if h else '',
+                ' · main ' + main_text(m).replace(' ⚠', '') if m else '', ' ⚠' if same and h['warn'] else '', paste))
+        if h and h.get('spend') and (not ph or ph['wave'] == h['wave']):
+            out.append('SPEND ' + tag + clip(h['spend'], 110) + ' · ' + h['latest'])
     if pa:
         out.append({'ok': 'PLAN-AUDIT: ok', 'missing': 'PLAN-AUDIT: BLOCKED (plan_audit.py missing — renovate the brain)', 'blocked': 'PLAN-AUDIT: BLOCKED' + (' · ' + pa['reason'] if pa['reason'] else ''),
                     'stale': 'PLAN-AUDIT: stale (%s)' % ', '.join(pa['stale']),
                     'unavailable': 'PLAN-AUDIT: unavailable (%s)' % pa['reason']}[pa['state']])
     if R['stale']:
-        out.append(R['stale'])
+        out += R['stale'] if isinstance(R['stale'], list) else [R['stale']]
     return out
 
 
@@ -1198,23 +1292,55 @@ def run_digest(args):
         return emit(args, {'version': __version__, 'status': R['status'],
                            'entry': {'k': args.entry, 'n': len(es), 'lines': [a, z]}}, body, 0)
     h = R['handoffs'] = read_handoffs(tdir, brain, [r['id'] for r in R['waves']['rows']])
+    R['_items'] = h.pop('_items') if h else []
+    plan = session_plan(brain, module)
+    if plan:
+        R['_plan'] = plan
+        R['_scope'], err = session_scope(plan, args.session)
+        if err:
+            sys.stderr.write('status_digest.py: error: --session: %s\n' % err)
+            return 64
+        R['_scope_ready'] = [w for w in plan['ready'] if plan['of'][w] in R['_scope']]
+        R['_scope_waiting'] = list(dict.fromkeys(u for w, us in plan['waiting'].items() if plan['of'][w] in R['_scope'] for u in us))
+    elif args.session:
+        sys.stderr.write('status_digest.py: --session %s ignored: no explicit session plan\n' % args.session)
     if args.prompt is not None:
         return prompt_cmd(args, brain, module, tdir, R, h)
     R['git'] = {'kind': 'off'} if args.no_git else git_info(brain)
     R['plan_audit'] = plan_audit(brain, module, tdir)
-    if h or phased_exec(tdir, brain):
+    if plan:
+        R['phases'] = lane_view(R, phased_exec(tdir, brain))
+        for e in R['phases']:
+            if e['ph']:
+                e['ph']['withheld'] = audit_withholds(R['plan_audit'], e['ph']['wave'])
+        R['phase'] = next((e['ph'] for e in R['phases'] if e['ph']), None)
+        if R['plan_audit']:
+            R['plan_audit']['withheld'] = any(e['ph']['withheld'] for e in R['phases'] if e['ph']) if R['phase'] else \
+                audit_withholds(R['plan_audit'], None)
+        R['scope'] = R['_scope']
+        R['sessions'] = [{'id': i, 'waves': plan['waves'][i], 'ready': [w for w in plan['ready'] if w in plan['waves'][i]]}
+                         for i in plan['ids']]
+    elif h or phased_exec(tdir, brain):
         wave, phase = pending_target(R, h, True)
         if wave:
             R['phase'] = {'wave': wave, 'phase': phase, 'withheld': audit_withholds(R['plan_audit'], wave)}
-    if R['plan_audit']:
+    if R['plan_audit'] and not plan:
         R['plan_audit']['withheld'] = audit_withholds(R['plan_audit'], (R['phase'] or {}).get('wave') or
                                                       pending_target(R, h, False)[0])
         if R['phase']:
             R['phase']['withheld'] = R['plan_audit']['withheld']
     last = R['logbook']['last']
-    if last and h and h['date'] > last['date']:
+    lane_stale = []
+    for e in (R.get('phases') or []):  # per session: its newest handoff vs the last logbook entry naming one of its waves
+        ent = next((x for x in R['_entries'] if x['wave'] in plan['waves'][e['session']]), None)
+        if e['h'] and ent and e['h']['date'] > ent['date']:
+            lane_stale.append('STALE [%s]: %s (%s) is newer than the last logbook entry (%s)' % (
+                e['session'], e['h']['latest'], e['h']['date'], ent['date']))
+    if lane_stale:
+        R['stale'] = lane_stale
+    elif last and h and h['date'] > last['date'] and not plan:
         R['stale'] = 'STALE: %s (%s) is newer than the last logbook entry (%s)' % (h['latest'], h['date'], last['date'])
-    elif last and R['git'].get('head') == 'ok':  # scoped to this docs folder: another module's commit is not ours
+    elif last and not plan and R['git'].get('head') == 'ok':  # lanes: many sessions commit to one brain; scoped to this docs folder: another module's commit is not ours
         rc, out, _ = run(['git', '-C', brain, 'log', '-1', '--format=%h%x09%cs', '--', tdir], env=GIT_ENV)
         sha, _, day = out.strip().partition('\t')
         if rc == 0 and day > last['date']:
@@ -1238,6 +1364,7 @@ def main(argv=None):
     ap.add_argument('--mrs', action='store_true', help='add the open MRs/PRs (glab, else gh; best effort)')
     ap.add_argument('--prompt', nargs='?', const='', metavar='WAVE:PHASE',
                     help='print the section 7 prompt of the pending (or named) phase and nothing else')
+    ap.add_argument('--session', metavar='NAME', help='session lanes: limit the digest to one session of the plan')
     ap.add_argument('--courier', metavar='PATH')
     ap.add_argument('--version', action='version', version='status_digest.py ' + __version__)
     args = ap.parse_args(argv)

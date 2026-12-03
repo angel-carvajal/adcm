@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PASS_LINE = 'PLAN-AUDIT: PASS · contradictions 0 · open 0\n'
@@ -332,11 +333,66 @@ def c_usage_64(b):
                       env=b.env).returncode, 64, 'missing dir')
 
 
+def no_fcntl_env(b):
+    shim = os.path.join(b.root, '_shim')
+    os.makedirs(shim, exist_ok=True)
+    with open(os.path.join(shim, 'fcntl.py'), 'w') as fh:
+        fh.write('raise ImportError("fcntl hidden by the selftest")\n')
+    return dict(b.env, PYTHONPATH=shim)
+
+
+def real_templates(b):
+    for rel, tmpl in (('task.md', 'task.md.tmpl'), ('detailed-plan.md', 'detailed-plan.md.tmpl'),
+                      ('execute.md', 'execute.md.tmpl')):
+        with open(os.path.join(HERE, tmpl), encoding='utf-8') as fh:
+            b.put(rel, fh.read())
+    b.report()
+    subprocess.run(['git', 'init', '-q', b.root], check=True, env=b.env)  # the lock lives in the git dir, as in a real brain
+
+
+def c_lock_waits(b):
+    sys.path.insert(0, HERE)
+    import brain_lock
+    real_templates(b)
+    with brain_lock.held(b.root):
+        proc = subprocess.Popen([sys.executable, b.script, '--brain', b.root, '--seal'], env=b.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(0.8)
+        if proc.poll() is not None:
+            raise AssertionError('the seal did not wait for the held lock')
+        if 'sealed:' in b.get('qa/plan-audit.md'):
+            raise AssertionError('the report was sealed while the lock was held')
+    out, err = proc.communicate(timeout=20)
+    eq(proc.returncode, 0, 'seal after release: ' + out + err)
+    has(out, 'PLAN-AUDIT: sealed: 2 waves')
+    has(b.get('qa/plan-audit.md'), 'sealed:')
+
+
+def c_lock_reentrant_run(b):
+    real_templates(b)
+    lock = os.path.join(HERE, 'brain_lock.py')
+    r = subprocess.run([sys.executable, lock, '--brain', b.root, '--timeout', '5', 'run', '--', sys.executable, b.script,
+                        '--brain', b.root, '--seal'], env=b.env, capture_output=True, text=True, timeout=30)
+    eq(r.returncode, 0, 'seal under brain-lock run (no deadlock): ' + r.stdout + r.stderr)
+    has(r.stdout, 'PLAN-AUDIT: sealed: 2 waves')
+    eq(b.run('--check')[0], 0, 'check after the wrapped seal')
+
+
+def c_lock_without_fcntl(b):
+    real_templates(b)
+    r = subprocess.run([sys.executable, b.script, '--brain', b.root, '--seal'], env=no_fcntl_env(b), capture_output=True,
+                       text=True, timeout=30)
+    eq(r.returncode, 0, 'seal without fcntl: ' + r.stdout + r.stderr)
+    eq(r.stderr.count('fcntl not available'), 1, 'one warning')
+    has(b.get('qa/plan-audit.md'), 'sealed:')
+
+
 CASES = [(n[2:], f) for n, f in sorted(globals().items(), key=lambda kv: kv[0]) if n.startswith('c_')]
 ORDER = ['missing_report', 'fail_verdict', 'open_gt_zero', 'malformed_first_line', 'unsealed', 'sealed_ok',
          'tick_only_ok', 'status_flip_and_date_ok', 'text_change_one_wave', 'change_in_other_wave',
          'wave_without_blocks', 'prefix_id_not_confused', 'seal_idempotent', 'json_shape', 'module', 'real_templates', 'exempt_done_wave', 'exempt_started_wave',
-         'failed_phase_a_not_started', 'not_started_later_wave_stale', 'usage_64']
+         'failed_phase_a_not_started', 'not_started_later_wave_stale', 'usage_64',
+         'lock_waits', 'lock_reentrant_run', 'lock_without_fcntl']
 CASES.sort(key=lambda c: ORDER.index(c[0]))
 
 

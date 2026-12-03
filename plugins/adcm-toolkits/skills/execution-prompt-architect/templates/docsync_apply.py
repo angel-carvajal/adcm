@@ -17,10 +17,11 @@ place is `ok (already applied)`. Placeholders `{{NAME}}` resolve from --markers;
 `open`: --check tolerates them, --write refuses unless failed = 0 and open = 0. A line an op
 introduces that is longer than 300 chars is a failure. --check never writes; --write is all or
 nothing. --json prints one JSON line, then the summary line.
-Last line: `DOCSYNC: <n> ok · <n> failed · <n> open placeholders`. Exit 0 · 1 · 64 (usage).
+Last line: `DOCSYNC: <n> ok · <n> failed · <n> open placeholders`. Exit 0 · 1 · 64 (usage) · 75 (brain lock busy, nothing written).
 """
 import argparse
 import collections
+import contextlib
 import json
 import os
 import re
@@ -291,7 +292,25 @@ def render(res):
                                           " [%d open placeholder(s)]" % r["open"] if r["open"] else "")
 
 
+def brain_locked(order):
+    """The brain's shared write lock (brain_lock.py next to this script); a brain without it runs unlocked."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import brain_lock
+    except ImportError:
+        print("docsync-apply: brain_lock.py not found next to the script, continuing without the lock", file=sys.stderr)
+        return contextlib.nullcontext()
+    return brain_lock.held(os.path.dirname(os.path.abspath(order[0])) if order else ".")
+
+
 def write_all(files, order):
+    with brain_locked(order):
+        write_files(files, order)
+
+
+def write_files(files, order):
     temps = []
     try:
         for path in order:
@@ -352,7 +371,11 @@ def main(argv):
         if failed or (write and openn):  # MUTATION-KEY: write-gate
             pass
         else:
-            write_all(files, order)
+            try:
+                write_all(files, order)
+            except getattr(sys.modules.get("brain_lock"), "LockTimeout", ()) as ex:
+                print("docsync-apply: brain lock busy, nothing written: %s" % ex, file=sys.stderr)
+                return 75
             wrote = True
         for p in order:
             text, _c, cur = files[p]

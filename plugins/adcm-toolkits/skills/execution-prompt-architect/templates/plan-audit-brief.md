@@ -11,6 +11,7 @@ Sources compared: gate items (§6) vs test and suite cards vs the §7 phase prom
 6. Mutation control per blocking rule: a test that goes red when the rule is removed; a contradiction makes one of the two tests impossible to write.
 7. Phase prompts of one wave (§7 a-e) vs the gate checklist (§6), the cards and the owner's decisions must agree on scope, names, counts and order of checks.
 8. Cross-wave: a later wave's assumption vs what an earlier wave actually delivers; dependencies in the wave map vs the cards.
+9. Sessions (only when the wave map has a `Session` column; else N-A): a dependency between sessions points to an EARLIER milestone; two sessions of one stage never share a SCOPE file, a migration, a lockfile or CI/deploy config; every `SESSION:` line of §7 matches the wave map — cite the output of `session-plan --brain {{docs_dir}} --check`. `session-plan --stamp` changes the §7 fingerprint, so a re-seal after stamping is expected, not a finding.
 Scoped mode: when the orchestrator passes a list of waves (the stale_waves of `plan-audit --check --json`), audit only those waves' blocks against the rest of the plan; line 1 of the RETURN keeps its grammar.
 DOD-SLICE: every cross-check has a verdict (CONTRADICTION / CLEAR / N-A) with the lines examined; every contradiction has both sides quoted with file:line.
 STOP IF: a file named above is missing or unreadable (RETURN `blocked: <file>`).
@@ -19,4 +20,4 @@ RETURN: line 1, exactly (the gate reads only this line):
 PLAN-AUDIT: PASS|FAIL · contradictions <n> · open <n>
 PASS only with 0 contradictions and open 0; open = questions still waiting for the owner. Then one table, one row per finding:
 | id | side A (file:line, quote) | side B (file:line, quote) | severity (blocker · major · minor) | question for the owner | resolution (empty until the owner answers) |
-After the table: the 8 verdicts, one line each. The main session saves this RETURN verbatim to {{docs_dir}}/qa/plan-audit.md, takes the questions to the owner, has the cards and phase prompts fixed, re-runs this audit, and only then runs `plan-audit --brain {{docs_dir}} --seal`.
+After the table: the 9 verdicts, one line each. The main session saves this RETURN verbatim to {{docs_dir}}/qa/plan-audit.md, takes the questions to the owner, has the cards and phase prompts fixed, re-runs this audit, and only then runs `plan-audit --brain {{docs_dir}} --seal`.

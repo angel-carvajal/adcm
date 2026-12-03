@@ -81,10 +81,10 @@ class Ctx:
             self.write(name + "/" + rel, body)
         return self.path(name)
 
-    def run(self, brain, *flags, digest=None):
+    def run(self, brain, *flags, digest=None, cwd=None):
         cmd = [sys.executable, digest or self.digest] + (["--brain", brain] if brain else []) + list(flags)
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           env=self.env, cwd=self.root, timeout=60)
+                           env=self.env, cwd=cwd or self.root, timeout=60)
         return R(p)
 
     def digest_copy(self, name, stub=None):
@@ -1682,6 +1682,293 @@ def case_audit_unavailable(ctx, t):
     t.eq((pr.rc, pr.out.rstrip("\n")), (0, prompt_text("W2", "b")), "prompt not withheld")
 
 
+# ------------------------------------------------------------------ session lanes (contract C7)
+import time as _time
+
+
+def stamped(b, day, rel):
+    ts = _time.mktime((2026, 1, day, 12, 0, 0, 0, 0, -1))
+    os.utime(os.path.join(b, *rel.split("/")), (ts, ts))
+
+
+def golden_brain(ctx):
+    """Single-session fixture: 3 waves, a phased execute.md, handoffs newer than the logbook (STALE), a Spend label."""
+    hs = {**hand("W2", 1, "a", "b", spend="plan 120k tok · fable 60% · opus 30%"),
+          **hand("W2", 2, "b", "c", result="fail", spend="plan 90k tok · opus 20%", main="30 Bash · 4 Read · 2 compactions (session abcd1234)")}
+    log = [entry("2026-01-04 — Wave W2", "- **Next:** continue W2", "- **Blocked:** W3 awaits A",
+                 "- **Traps:** flaky e2e on CI", "- **Spend:** 1.2M tok · opus 40%",
+                 "- **Main thread:** 12 Bash · 3 Read · 1 compactions", "- **Agents used:** 5/20 (opus 1 · sonnet 4)"),
+           entry("2026-01-02 — Wave W1", "- **Next:** W2")]
+    extra = {"execute.md": exec_phased("0.21.0", ("W2", "W3")), **hs}
+    b = ctx.brain("golden", simple(log=log), extra)
+    stamped(b, 5, "handoffs/W2-01-a.md")
+    stamped(b, 6, "handoffs/W2-02-b.md")
+    return b
+
+
+GOLDEN_PLAIN = (
+    "STATUS Acme — Task tracker: Billing revamp\n"
+    "brain <BRAIN>\n"
+    "git: off\n"
+    "WAVES 3: ✅ 1 · 🔄 1 · ☐ 1\n"
+    "  🔄 W2 · T-1\n"
+    "NEXT ☐ none ready (waiting on W2)\n"
+    "LAST LOG 2026-01-04 · W2 · @L22-29\n"
+    "  Wave W2\n"
+    "  main: 12B/3R/1c   next: continue W2   blocked: W3 awaits A   traps: flaky e2e on CI   spend: 1.2M tok · opus 40%   agents: 5/20 (opus 1 · sonnet 4)\n"
+    "  prev: 2026-01-02 · W1 — Wave W1\n"
+    "PHASE W2 · closed a b · next c · handoffs/W2-02-b.md · main 30B/4R/2c ⚠ · paste: --prompt\n"
+    "SPEND plan 90k tok · opus 20% · handoffs/W2-02-b.md\n"
+    "STALE: handoffs/W2-02-b.md (2026-01-06) is newer than the last logbook entry (2026-01-04)\n"
+    "PENDING-HUMAN 1/1 open · logbook-fallback · from last log\n"
+    "  • W3 awaits A\n"
+    "ARTIFACTS no registry\n"
+    "DIGEST: ok\n"
+)
+GOLDEN_PROMPT = (
+    "Start a clean session in EXECUTION mode — Acme · Wave W2 · PHASE c\n"
+    "MAIN-THREAD GUARD: delegate.\n"
+    "\n"
+    "TASKS for W2/c: do it.\n"
+)
+GOLDEN_SHORT = (
+    "STATUS Acme — Task tracker: Billing revamp\n"
+    "brain <BRAIN>\n"
+    "git: off\n"
+    "WAVES 3: ✅ 1 · 🔄 1 · ☐ 1\n"
+    "  🔄 W2 · T-1\n"
+    "NEXT ☐ none ready (waiting on W2)\n"
+    "LAST LOG 2026-01-04 · W2 · @L22-29\n"
+    "PHASE W2 · closed a b · next c · handoffs/W2-02-b.md · main 30B/4R/2c ⚠ · paste: --prompt\n"
+    "STALE: handoffs/W2-02-b.md (2026-01-06) is newer than the last logbook entry (2026-01-04)\n"
+    "PENDING-HUMAN 1/1 open · logbook-fallback · from last log\n"
+    "ARTIFACTS no registry\n"
+    "DIGEST: ok\n"
+)
+
+
+def case_golden_single_session(ctx, t):
+    """The single-session digest equals, byte for byte, what the pre-session-lanes script (0.24.1) printed."""
+    b = golden_brain(ctx)
+    r = ctx.run(b, "--no-git")
+    t.eq(r.rc, 0, "exit")
+    t.eq(r.out.replace(b, "<BRAIN>"), GOLDEN_PLAIN, "plain digest == golden")
+    t.ok(len(r.lines) <= 40 and all(len(x) <= 160 for x in r.lines), "line cap and width respected")
+    p = ctx.run(b, "--no-git", "--prompt")
+    t.eq((p.rc, p.out), (0, GOLDEN_PROMPT), "--prompt == golden")
+    q = ctx.run(b, "--no-git", "--lines", "12")
+    t.eq((q.rc, q.out.replace(b, "<BRAIN>")), (0, GOLDEN_SHORT), "--lines 12 digest == golden")
+    d = ctx.run(b, "--no-git", "--json").data or {}
+    t.ok(all(k not in d for k in ("sessions", "scope", "phases")) and "newest_by_wave" not in (d.get("handoffs") or {}),
+         "no session keys leak into the single-session JSON")
+
+
+MS_SESSIONS = [("Acme-Base", "Boilerplate", "acme-api, acme-web", "main", "acme"),
+               ("Acme-Quoter", "Quoter engine", "acme-api", "own", "acme-quoter"),
+               ("Acme-Docs", "Docs lane", "—", "—", "—")]
+MS_MILESTONES = [("H1", "Stable base", "W1, W2 merged"), ("H2", "Integrated", "W3-W5 merged")]
+# id, glyph, session, milestone, deps
+MS_WAVES = [("W1", "✅", "Acme-Base", "H1", "—"), ("W2", "🔄", "Acme-Quoter", "H1", "—"),
+            ("W3", "☐", "Acme-Quoter", "H2", "W1"), ("W4", "☐", "Acme-Base", "H2", "W1"),
+            ("W5", "☐", "Acme-Docs", "H2", "—")]
+MS_HDR = ("| Status | Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |\n"
+          "|---|---|---|---|---|---|---|---|---|")
+
+
+def ms_brain(ctx, name, handoffs=(), log=None, waves=MS_WAVES, proto="0.21.0"):
+    """Container <root>/<name>/{projects/{acme-api,acme-web}, ai/ai-brain}: three sessions, five waves, phased prompts.
+    handoffs = [(wave, nn, phase, next, day-of-Jan-2026, spend|None)]."""
+    top = ctx.path(name)
+    for c in ("acme-api", "acme-web"):
+        os.makedirs(os.path.join(top, "projects", c), exist_ok=True)
+    rows = [f"| {g} | **{w}** | T-{w}-1 | — | acme-ctx | main | {s} | {m} | {d} |" for w, g, s, m, d in waves]
+    task = doc(H1, "\n".join(["## Wave map", "", MS_HDR, *rows]), BURN,
+               logbook(*(log or [entry("2026-01-04 — Wave W1", "- **Next:** W4"), entry("2026-01-02 — Wave W2", "- **Next:** go")])))
+    erows = [f"| **{w}** | T-{w}-1 | — | acme-ctx | main | {s} | {m} | {d} |" for w, g, s, m, d in waves]
+    sec5 = "\n".join(["## 5. Wave map (identity)", "", "| Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |",
+                      "|---|---|---|---|---|---|---|---|", *erows, "", "> **Max sessions:** 3", "", "### Sessions", "",
+                      "| Session | Goal | Repos | Workspace | Preview |", "|---|---|---|---|---|",
+                      *["| %s | %s | %s | %s | %s |" % s for s in MS_SESSIONS], "", "### Milestones", "",
+                      "| Milestone | Title | Exit |", "|---|---|---|", *["| %s | %s | %s |" % m for m in MS_MILESTONES]])
+    prompts = ["## 7 · Wave prompts"] + [
+        f"### {w} · {ph} — title ☐\n\n```text\n{prompt_text(w, ph)}\n```" for w, *_ in waves for ph in "abcde"]
+    ex = doc(f"# Acme — Execution protocol\n\n> **Protocol:** adcm-toolkits {proto}", sec5, "## 6 · Checklists\n\n- none", *prompts)
+    br = os.path.join(top, "ai", "ai-brain")
+    os.makedirs(br, exist_ok=True)
+    ctx.write(f"{name}/ai/ai-brain/task.md", task)
+    ctx.write(f"{name}/ai/ai-brain/execute.md", ex)
+    for w, nn, ph, nxt, day, sp in handoffs:
+        for rel, body in hand(w, nn, ph, nxt, spend=sp).items():
+            ctx.write(f"{name}/ai/ai-brain/{rel}", body)
+        stamped(br, day, f"handoffs/{w}-{nn:02d}-{ph}.md")
+    return br
+
+
+MS_HANDOFFS = [("W1", 1, "d", "none", 3, None), ("W2", 1, "a", "b", 6, None), ("W3", 1, "b", "c", 7, "quoter spend 90k")]
+
+
+def lanes_digest(ctx):
+    """Copy of the digest under test with the real session_plan.py (and plan_audit.py) beside it."""
+    p = ctx.digest_copy("lanes")
+    d = os.path.dirname(p)
+    shutil.copy(os.path.join(HERE, "session_plan.py"), d)
+    if os.path.isfile(os.path.join(HERE, "plan_audit.py")):
+        shutil.copy(os.path.join(HERE, "plan_audit.py"), d)
+    return p
+
+
+def case_lanes_phase_spend_stale(ctx, t):
+    dg = lanes_digest(ctx)
+    b = ms_brain(ctx, "ms1", MS_HANDOFFS)
+    r = ctx.run(b, "--no-git", digest=dg)
+    t.eq(r.rc, 0, "exit")
+    t.ok(len(r.lines) <= 40 and all(len(x) <= 160 for x in r.lines), "cap and width")
+    ph = [x for x in r.lines if x.startswith("PHASE")]
+    t.eq(ph, ["PHASE [Acme-Base] W4 · closed - · next a · after W1 closed at handoffs/W1-01-d.md · paste: --prompt",
+              "PHASE [Acme-Quoter] W2 · closed a · next b · handoffs/W2-01-a.md · main 12B/3R/1c · paste: --prompt",
+              "PHASE [Acme-Docs] W5 · closed - · next a · paste: --prompt"], "one PHASE line per session")
+    t.eq([x for x in r.lines if x.startswith("SPEND")], ["SPEND [Acme-Quoter] quoter spend 90k · handoffs/W3-01-b.md"],
+         "SPEND per session (its newest handoff)")
+    st = [x for x in r.lines if x.startswith("STALE")]
+    t.eq(st, ["STALE [Acme-Quoter]: handoffs/W3-01-b.md (2026-01-07) is newer than the last logbook entry (2026-01-02)"],
+         "STALE compares per session: Base is current, Docs has no handoff")
+    t.ok("NEXT ☐ ready: W4, W5" in r.out, f"NEXT lists the plan's ready waves: {find(r.lines, 'NEXT')!r}")
+    j = ctx.run(b, "--no-git", "--json", digest=dg).data or {}
+    t.eq([s.get("id") for s in j.get("sessions") or []], ["Acme-Base", "Acme-Quoter", "Acme-Docs"], "json sessions")
+    t.eq(j.get("scope"), ["Acme-Base", "Acme-Quoter", "Acme-Docs"], "json scope")
+
+
+def case_lanes_no_untagged_commit_stale(ctx, t):
+    dg = lanes_digest(ctx)
+    b = ms_brain(ctx, "ms1c", [("W1", 1, "d", "none", 3, None)])
+    subprocess.run(["git", "init", "-q", b], check=True)
+    subprocess.run(["git", "-C", b, "-c", "user.name=t", "-c", "user.email=t@example.com", "add", "."], check=True)
+    subprocess.run(["git", "-C", b, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-m", "x"],
+                   check=True, env=dict(os.environ, GIT_AUTHOR_DATE="2026-02-01T12:00:00", GIT_COMMITTER_DATE="2026-02-01T12:00:00"))
+    r = ctx.run(b, digest=dg)
+    t.eq(r.rc, 0, "exit")
+    t.ok(any(x.startswith("PHASE [") for x in r.lines), "lanes mode is active")
+    t.eq([x for x in r.lines if x.startswith("STALE")], [], "no untagged commit-based STALE line in lanes mode")
+
+
+def case_lanes_session_flag_and_cwd(ctx, t):
+    dg = lanes_digest(ctx)
+    b = ms_brain(ctx, "ms2", MS_HANDOFFS)
+    r = ctx.run(b, "--no-git", "--session", "Acme-Quoter", digest=dg)
+    t.eq(r.rc, 0, "exit")
+    t.eq([x[:22] for x in r.lines if x.startswith(("PHASE", "SPEND", "STALE"))],
+         ["PHASE [Acme-Quoter] W2", "SPEND [Acme-Quoter] qu", "STALE [Acme-Quoter]: h"], "only the named session")
+    t.ok("NEXT ☐ none ready (waiting on W2)" in r.out, f"NEXT scoped to the session: {find(r.lines, 'NEXT')!r}")
+    r = ctx.run(b, "--no-git", "--session", "Acme-Docs", digest=dg)
+    t.ok("NEXT ☐ ready: W5" in r.out and "Acme-Quoter" not in r.out, "Docs scope lists W5 ready only")
+    bad = ctx.run(b, "--no-git", "--session", "Acme-Nope", digest=dg)
+    t.eq(bad.rc, 64, "unknown --session is a usage error")
+    t.ok("Acme-Nope" in bad.err and "Acme-Quoter" in bad.err, "message names the bad and the known sessions")
+    cwd = os.path.join(ctx.path("ms2"), "projects", "Acme-Quoter", "acme-api")
+    os.makedirs(cwd)
+    r = ctx.run(b, "--no-git", digest=dg, cwd=cwd)
+    t.eq([x[:19] for x in r.lines if x.startswith("PHASE")], ["PHASE [Acme-Quoter]"], "session inferred from the cwd")
+    r = ctx.run(b, "--no-git", "--session", "Acme-Base", digest=dg, cwd=cwd)
+    t.eq([x[:17] for x in r.lines if x.startswith("PHASE")], ["PHASE [Acme-Base]"], "--session beats the cwd")
+    other = os.path.join(ctx.path("ms2"), "projects", "acme-api")
+    r = ctx.run(b, "--no-git", digest=dg, cwd=other)
+    t.eq(len([x for x in r.lines if x.startswith("PHASE")]), 3, "a cwd outside any session workspace = all sessions")
+    foreign = os.path.join(ctx.path("ms2"), "projects", "Other-Thing")
+    os.makedirs(foreign)
+    r = ctx.run(b, "--no-git", digest=dg, cwd=foreign)
+    t.eq(len([x for x in r.lines if x.startswith("PHASE")]), 3, "a folder that is not a plan session is not inferred")
+
+
+def case_lanes_prompt(ctx, t):
+    dg = lanes_digest(ctx)
+    b = ms_brain(ctx, "ms3", MS_HANDOFFS)
+    r = ctx.run(b, "--no-git", "--prompt", digest=dg)
+    t.eq(r.rc, 1, "several sessions pending: exit 1")
+    t.eq(r.out, "", "no prompt on stdout")
+    t.ok("--prompt W4 · --prompt W2 · --prompt W5" in r.err, f"candidates listed: {r.err!r}")
+    r = ctx.run(b, "--no-git", "--prompt", "W3", digest=dg)
+    t.eq((r.rc, r.out.rstrip("\n")), (0, prompt_text("W3", "c")), "--prompt W3 uses W3's own newest handoff (Next phase c)")
+    r = ctx.run(b, "--no-git", "--prompt", "W4", digest=dg)
+    t.eq((r.rc, r.out.rstrip("\n")), (0, prompt_text("W4", "a")), "a wave without handoffs starts at a")
+    r = ctx.run(b, "--no-git", "--prompt", "W1", digest=dg)
+    t.eq(r.rc, 1, "W1's handoff says Next phase none")
+    r = ctx.run(b, "--no-git", "--prompt", "--session", "Acme-Quoter", digest=dg)
+    t.eq((r.rc, r.out.rstrip("\n")), (0, prompt_text("W2", "b")), "one session in scope: its pending prompt")
+    cwd = os.path.join(ctx.path("ms3"), "projects", "Acme-Base", "acme-api")
+    os.makedirs(cwd)
+    r = ctx.run(b, "--no-git", "--prompt", digest=dg, cwd=cwd)
+    t.eq((r.rc, r.out.rstrip("\n")), (0, prompt_text("W4", "a")), "cwd-inferred session picks its prompt")
+    b2 = ms_brain(ctx, "ms3b", [("W1", 1, "d", "none", 3, None)], waves=[
+        ("W1", "✅", "Acme-Base", "H1", "—"), ("W2", "✅", "Acme-Quoter", "H1", "—"), ("W3", "☐", "Acme-Quoter", "H2", "W1"),
+        ("W4", "✅", "Acme-Base", "H2", "W1"), ("W5", "✅", "Acme-Docs", "H2", "—")])
+    r = ctx.run(b2, "--no-git", "--prompt", digest=dg)
+    t.eq((r.rc, r.out.rstrip("\n")), (0, prompt_text("W3", "a")), "only one session pending among several: no ambiguity")
+
+
+def case_lanes_real_templates(ctx, t):
+    """Brain instantiated from task.md.tmpl and execute.md.tmpl §5 as shipped."""
+    with open(os.path.join(HERE, "task.md.tmpl"), encoding="utf-8") as fh:
+        tt = fh.read()
+    with open(os.path.join(HERE, "execute.md.tmpl"), encoding="utf-8") as fh:
+        et = fh.read()
+    n = [0]
+
+    def fill(s):
+        s = re.sub(r"\{\{(?:Sessions|Workspace)\b.*?\}\}", "", s, flags=re.S)
+        s = s.replace("{{repo_a, repo_b}}", "acme-api, acme-web").replace("{{n}}", "3")
+        def uniq(m):
+            n[0] += 1
+            return "x%d" % n[0]
+        return re.sub(r"\{\{[^}]*\}\}", uniq, s)
+    wm = tt[tt.index("## Wave map"):tt.index("UI task rows")]
+    wm = fill("\n".join(x for x in wm.split("\n") if x.startswith(("|", "## "))))
+    wm = wm.replace("| ☐ | **W1**", "| 🔄 | **W1**")
+    sec5 = fill(et[et.index("## 5. Wave map"):et.index("## 6.")])
+    prompts = ["## 7 · Wave prompts"] + [f"### {w} · {ph} — title ☐\n\n```text\n{prompt_text(w, ph)}\n```" for w in ("W1", "W2") for ph in "abcde"]
+    top = ctx.path("rt")
+    for c in ("acme-api", "acme-web"):
+        os.makedirs(os.path.join(top, "projects", c))
+    br = os.path.join(top, "ai", "ai-brain")
+    ctx.write("rt/ai/ai-brain/task.md", doc(H1, wm, logbook(entry("2026-01-04 — Wave W1", "- **Next:** go"))))
+    ctx.write("rt/ai/ai-brain/execute.md", doc("# Acme — Execution protocol\n\n> **Protocol:** adcm-toolkits 0.21.0", sec5, *prompts))
+    for rel, body in hand("W1", 1, "a", "b").items():
+        ctx.write("rt/ai/ai-brain/" + rel, body)
+    stamped(br, 5, "handoffs/W1-01-a.md")
+    dg = lanes_digest(ctx)
+    chk = subprocess.run([sys.executable, os.path.join(os.path.dirname(dg), "session_plan.py"), "--brain", br, "--check"],
+                         capture_output=True, text=True)
+    t.eq(chk.returncode, 0, "session-plan --check on the template-built brain: " + (chk.stdout + chk.stderr)[:120])
+    r = ctx.run(br, "--no-git", digest=dg)
+    t.eq(r.rc, 0, "exit")
+    t.eq([x for x in r.lines if x.startswith("PHASE")],
+         ["PHASE [Acme-Base] W1 · closed a · next b · handoffs/W1-01-a.md · main 12B/3R/1c · paste: --prompt"],
+         "the 🔄 wave of the template's first session; the second waits on W1")
+    t.ok("NEXT ☐ none ready (waiting on W1)" in r.out, f"NEXT: {find(r.lines, 'NEXT')!r}")
+    r = ctx.run(br, "--no-git", "--prompt", digest=dg)
+    t.eq((r.rc, r.out.rstrip("\n")), (0, prompt_text("W1", "b")), "one pending session: no ambiguity")
+
+
+def case_lanes_fallback(ctx, t):
+    b = ms_brain(ctx, "ms4", MS_HANDOFFS)
+    base = ctx.run(b, "--no-git", digest=ctx.digest_copy("nosib")).out  # no session_plan.py beside it
+    t.ok("PHASE W" in base and "PHASE [" not in base, f"missing sibling: today's single PHASE line: {find(base.split(chr(10)), 'PHASE')!r}")
+    t.ok(not any(x.startswith("SPEND [") for x in base.split("\n")), "no per-session SPEND either")
+    stubs = {"exit1": "import sys\nsys.exit(1)\n", "badjson": "print('not json')\n",
+             "implicit": "import json\nprint(json.dumps({'implicit': True, 'sessions': [], 'waves': []}))\n",
+             "errors": "import json,sys\nprint(json.dumps({'implicit': False, 'errors': ['x'], 'sessions': [], 'waves': []}))\nsys.exit(1)\n",
+             "hang": "import time\ntime.sleep(60)\n"}
+    for name, stub in stubs.items():
+        dg = ctx.digest_copy("fb-" + name)
+        ctx.write("fb-%s/session_plan.py" % name, stub)
+        r = ctx.run(b, "--no-git", digest=dg)
+        t.eq((r.rc, r.out), (0, base), f"{name}: output byte-identical to the no-sibling run")
+        p = ctx.run(b, "--no-git", "--prompt", digest=dg)
+        t.eq((p.rc, p.out.rstrip("\n")), (0, prompt_text("W2", "b")), f"{name}: --prompt falls back to the top handoff")
+    r = ctx.run(b, "--no-git", "--session", "Acme-Quoter", digest=ctx.digest_copy("nosib"))
+    t.eq((r.rc, r.out), (0, base), "--session without a plan is ignored (note on stderr only)")
+    t.ok("--session" in r.err, "stderr says the flag was ignored")
+
+
 CASES = [
     ("en_template_exact", case_en_template_exact),
     ("es_aliases", case_es_aliases),
@@ -1746,6 +2033,13 @@ CASES = [
     ("phase_retry", case_phase_retry),
     ("audit_real_script", case_audit_real_script),
     ("audit_unavailable", case_audit_unavailable),
+    ("golden_single_session", case_golden_single_session),
+    ("lanes_phase_spend_stale", case_lanes_phase_spend_stale),
+    ("lanes_no_untagged_commit_stale", case_lanes_no_untagged_commit_stale),
+    ("lanes_session_flag_and_cwd", case_lanes_session_flag_and_cwd),
+    ("lanes_prompt", case_lanes_prompt),
+    ("lanes_real_templates", case_lanes_real_templates),
+    ("lanes_fallback", case_lanes_fallback),
 ]
 
 

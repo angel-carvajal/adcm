@@ -393,6 +393,101 @@ def json_mirrors(tool):
     r.done()
 
 
+# ---- brain lock
+def real_task_doc():
+    with open(os.path.join(HERE, "task.md.tmpl"), encoding="utf-8") as f:
+        return f.read()
+
+
+def lock_cmd(tool, r, wrap=None):
+    return (wrap or []) + [sys.executable, "-B", tool, "--sheet", os.path.join(r.dir, "_sheet.json"), "--root", r.dir, "--write"]
+
+
+LOCK_ENV = {"PATH": os.environ.get("PATH", ""), "PYTHONDONTWRITEBYTECODE": "1", "LC_ALL": "C.UTF-8"}
+LOCK_EDIT = [e("sub", file="task.md", old="## Weekly burn", new="## Weekly burn (locked)")]
+
+
+@case
+def lock_waits(tool):
+    sys.path.insert(0, HERE)
+    import time
+    import brain_lock
+    doc = real_task_doc()
+    r = one(tool, {"task.md": doc}, LOCK_EDIT)
+    try:
+        subprocess.run(["git", "init", "-q", r.dir], check=True, env=LOCK_ENV)  # the lock lives in the git dir, as in a real brain
+        with brain_lock.held(r.dir):
+            p = subprocess.Popen(lock_cmd(tool, r), env=LOCK_ENV, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            time.sleep(0.8)
+            expect(p.poll() is None, "the writer did not wait for the held lock")
+            expect(r.read("task.md") == doc, "the file changed while the lock was held")
+        out, err = p.communicate(timeout=20)
+        expect(p.returncode == 0, "write after release: %s %s" % (out, err))
+        expect("## Weekly burn (locked)" in r.read("task.md"), "the waiting writer did not write")
+    finally:
+        r.done()
+
+
+@case
+def lock_timeout_75(tool):
+    if not os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(tool)), "brain_lock.py")):
+        return  # a tool copy without the lock library runs unlocked by design
+    import contextlib
+    import importlib.util
+    import io
+    sys.path.insert(0, os.path.dirname(os.path.abspath(tool)))
+    import brain_lock
+    doc = real_task_doc()
+    r = one(tool, {"task.md": doc}, LOCK_EDIT)
+    orig = brain_lock.held
+    try:
+        subprocess.run(["git", "init", "-q", r.dir], check=True, env=LOCK_ENV)
+        spec = importlib.util.spec_from_file_location("docsync_apply_under_test", tool)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        brain_lock.held = lambda brain, timeout=0.3: orig(brain, 0.3)
+        err, out = io.StringIO(), io.StringIO()
+        with orig(r.dir):
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+                rc = mod.main(["--sheet", os.path.join(r.dir, "_sheet.json"), "--root", r.dir, "--write"])
+        expect(rc == 75, "busy brain lock must exit 75, got %r %r" % (rc, err.getvalue()))
+        expect("brain lock busy" in err.getvalue() and len(err.getvalue().strip().splitlines()) == 1,
+               "one stderr line naming the busy lock: %r" % err.getvalue())
+        expect(r.read("task.md") == doc, "a file changed although the lock timed out")
+    finally:
+        brain_lock.held = orig
+        r.done()
+
+
+@case
+def lock_reentrant_run(tool):
+    r = one(tool, {"task.md": real_task_doc()}, LOCK_EDIT)
+    try:
+        wrap = [sys.executable, "-B", os.path.join(HERE, "brain_lock.py"), "--brain", r.dir, "--timeout", "5", "run", "--"]
+        p = subprocess.run(lock_cmd(tool, r, wrap), env=LOCK_ENV, capture_output=True, timeout=30)
+        expect(p.returncode == 0, "write under brain-lock run (no deadlock): %s %s" % (p.stdout, p.stderr))
+        expect("## Weekly burn (locked)" in r.read("task.md"), "nothing written under the wrapper")
+    finally:
+        r.done()
+
+
+@case
+def lock_without_fcntl(tool):
+    r = one(tool, {"task.md": real_task_doc()}, LOCK_EDIT)
+    try:
+        shim = os.path.join(r.dir, "_shim")
+        os.makedirs(shim)
+        with open(os.path.join(shim, "fcntl.py"), "w") as f:
+            f.write('raise ImportError("fcntl hidden by the selftest")\n')
+        p = subprocess.run(lock_cmd(tool, r), env=dict(LOCK_ENV, PYTHONPATH=shim), capture_output=True, timeout=30)
+        err = p.stderr.decode("utf-8", "replace")
+        expect(p.returncode == 0, "write without fcntl: %s %s" % (p.stdout, err))
+        expect(err.count("fcntl not available") == 1, "one warning expected: %r" % err)
+        expect("## Weekly burn (locked)" in r.read("task.md"), "nothing written without fcntl")
+    finally:
+        r.done()
+
+
 # ---- harness
 def run_suite(tool, only):
     env_fail = 0

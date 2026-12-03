@@ -23,6 +23,7 @@ Normalised away before hashing: checkbox ticks, status glyphs and the status tex
 them, dates, runs of spaces, blank lines. A wave with no block in a file hashes as `-`.
 """
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -193,7 +194,30 @@ def do_check(base, wave, fps, ids):
     return 'ok', [], [], at, sorted(started)
 
 
+def brain_locked(base):
+    """The brain's shared write lock (brain_lock.py next to this script); a brain without it runs unlocked."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    try:
+        import brain_lock
+    except ImportError:
+        print('plan-audit: brain_lock.py not found next to the script, continuing without the lock', file=sys.stderr)
+        return contextlib.nullcontext()
+    return brain_lock.held(base)
+
+
 def do_seal(base, fps, ids):
+    try:
+        with brain_locked(base):
+            return seal_report(base, fps, ids)
+    except Exception as exc:
+        if type(exc).__name__ != 'LockTimeout':
+            raise
+        return 'refused: ' + str(exc)
+
+
+def seal_report(base, fps, ids):
     path = os.path.join(base, 'qa', 'plan-audit.md')
     problems, text = report_state(path)
     if problems:

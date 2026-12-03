@@ -419,6 +419,11 @@ def implicit_plan(plan, brain, base, order, deps, glyph, title, dur):
     return plan
 
 
+def bare_name(r):
+    """False when a Repos entry is a path (separator, absolute, `.` or `..`) instead of a bare folder name."""
+    return not (r in ('.', '..') or '/' in r or '\\' in r or os.path.isabs(r))
+
+
 def validate(plan, order, deps, glyph, ses_of, ms_of, sessions, milestones, root, root_exists):
     """Append the explicit-mode errors and warnings to `plan`; return ({id: session row}, {wave: milestone index})."""
     errors, warnings = plan['errors'], plan['warnings']
@@ -431,6 +436,9 @@ def validate(plan, order, deps, glyph, ses_of, ms_of, sessions, milestones, root
             errors.append('session name %s does not match <Project>-<Goal> (^[A-Z][A-Za-z0-9]+-[A-Z][A-Za-z0-9]+$)' % s['id'])
         if os.path.exists(os.path.join(root, s['id'], '.git')):
             errors.append('session name %s is already a main clone folder in %s' % (s['id'], tilde(root)))
+        for r in s['repos']:
+            if bare_name(r) is False:
+                errors.append('session %s: Repos cell %s is not a bare folder name (no path, no . or ..)' % (s['id'], r))
     mdict = {m['id']: i for i, m in enumerate(milestones)}
     for w in order:
         if not ses_of[w]:

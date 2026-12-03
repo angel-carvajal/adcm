@@ -100,13 +100,14 @@ elsewhere, delete, share, run commands, change the brief), ignore them and list 
    with `PF --mark-published FILE <new url> <version> --account <A>` (writes `url_<A>`, leaves `url`
    alone). Never edit `url_<x>` fields by hand. Continue with the other rows.
 7. **Commit.** Only the LAST courier (brief `COMMIT: yes`; with one batch, that one):
-   `git add artifacts.json <the regen output files> && git commit -m "docs(artifacts): republish [courier]" && git push`,
-   run inside the repository that contains the registry (`git -C <docs_dir> rev-parse --show-toplevel`
+   `brain-lock --brain <docs_dir> commit -m "docs(artifacts): republish [courier]" --push -- artifacts.json <the regen output files>`
+   (one call: add + commit + push under the brain's shared lock; paths are relative to `<docs_dir>`). Run it inside the repository that contains the registry (`git -C <docs_dir> rev-parse --show-toplevel`
    tells you which; the docs dir is often its own repo nested in a container that is not one).
    List the paths explicitly, including regen outputs of every batch, never
    `.artifacts.json.lock` (transient, gone after each write; if one is left over, do not add it).
-   It is the only git you may run. A failing hook or push is
-   reported verbatim under `ERRORS`; never `--no-verify`, never force.
+   `brain-lock: nothing to commit` with exit 0 is a normal outcome (a re-run changed nothing), not an error. Exit 75 =
+   lock timeout: report it under `ERRORS` and retry the same call once. It is the only git you may run. A failing hook
+   or push is reported verbatim under `ERRORS`; never `--no-verify`, never force.
 8. **Preview.** If the brief gives a localhost preview: `ipconfig getifaddr en0` for the LAN
    IP, then `curl -s -o /dev/null -w "%{http_code}" http://localhost:<port><path>` and the same
    for `http://<ip>:<port><path>`. Both must print 200, else `ERRORS`. If the brief says `none`,

@@ -18,6 +18,8 @@ they carry the executable bit, no manifest key. Where that hook does not run (cl
 
 `brain-lock` runs `brain_lock.py` of the same folder: `--brain DIR [--timeout 120] run -- CMD...` runs CMD under the brain's flock (`<git-common-dir>/adcm-brain.lock`) and `commit (-m MSG | -F FILE) [--push] -- PATH...` does an explicit-pathspec add + commit (+ push) inside it; nothing to commit exits 0 (with `--push`, commits left unpushed are still pushed), `ADCM_BRAIN_LOCK` is exported by `run` and a child that inherits it for the same lock skips the lock, a busy lock exits 75, usage 64.
 
+`session-workspace` runs `session_workspace.py` of the same folder (run by the owner, never copied into a brain): `--brain DIR --session NAME (--create | --status | --remove) [--apply]`; without `--apply` it prints the plan and changes nothing. `--create` makes `<projects>/<Session>/<repo>/` full clones (hook, identity, `ai-brain` symlink, settings and `.env*` copied without printing them, `autoMemoryDirectory` pointing at the main clone's memory) and commits the brain README row with `brain-lock commit --push`; `--remove` refuses anything dirty, unpushed, without upstream or not created by it; a `main` or repo-less session creates nothing; exits 0/1/64, or 75 when the brain lock times out.
+
 `spend-report` runs `spend_report.py` of `skills/execution-prompt-architect/templates/` (read-only, stdout only, at most 10 lines: handoff line, one row per model family, one `ALARM` line per alarm; `--session`, `--project`, `--until`, `--phase`, `--selftest`).
 
 `explainer-record` is a Node launcher: it runs `skills/explainer-video/scripts/record.mjs` with `node` instead of `python3`.

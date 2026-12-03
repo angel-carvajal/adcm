@@ -273,6 +273,22 @@ def t_err_two_main(env):
 
 
 @case
+def t_err_repos_cell_is_a_path(env):
+    for cell in ('../acme-web', '/abs/acme-web', '.', '..', 'sub/acme-web'):
+        sess = [('Acme-Base', 'Boilerplate', 'acme-api, ' + cell, 'main', 'acme')] + SESSIONS[1:]
+        has_error(env, make(env.root, sessions=sess, clones=()), 'Acme-Base', 'bare folder name')
+        shutil.rmtree(os.path.join(env.root, 'ai'))
+
+
+@case
+def t_dash_or_empty_repos_cell_is_fine(env):
+    for cell in ('—', ''):
+        sess = SESSIONS[:2] + [('Acme-Docs', 'Docs lane', cell, '—', '—')]
+        need(env.errors(make(env.root, sessions=sess, clones=())) == [], 'cell %r must be valid' % cell)
+        shutil.rmtree(os.path.join(env.root, 'ai'))
+
+
+@case
 def t_warn_repo_without_clone(env):
     brain = make(env.root, clones=('acme-api',))
     code, p = env.plan(brain)

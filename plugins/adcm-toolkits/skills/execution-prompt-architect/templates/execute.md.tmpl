@@ -169,7 +169,9 @@ unknown → the whole value is `_pending — owner sets it_` (no forge) and the 
     carrier ran.
 12. **Claude never merges.** A wave ends with its MR open, pipeline green and simplify
     pass done, assigned to the Reviewer (`> **Reviewer:**` above); the merge is a
-    DoD-human item and wave N+1 starts only after MR N is merged (§3).
+    DoD-human item. Rule D4: a wave starts when every wave in its `Depends on` is merged AND the
+    previous wave of its own session is merged; other sessions' open MRs never block, one open MR per session, a brain-only lane's "merged" is the wave ✅.
+    Without a `Session` column the wave map is one implicit session: wave N+1 starts only after MR N is merged (§3).
 
 ## 2. Canonical phase prompts
 
@@ -188,9 +190,13 @@ call: you brief, launch, read RETURNs, run the DoD and decide; sub-agents read, 
 Auto-accept edits, never plan mode: the plan IS this prompt (# SCOPE); the only re-planning trigger is a diverging census.
 0. `plan-audit --brain {{docs_dir}} --check --wave <Wx>` (the `plan-audit --check` seal gate) must exit 0; otherwise ⛔ stop
    before any code (handoff `Result: fail`).
-1. Load the skill `{{project_context_skill}}`; never read execute.md or task.md whole. 2. PRECONDITION: the previous wave's MR
-   is merged (omit on the first wave). 3. `status-digest --brain {{docs_dir}}` (bare; without the plugin: `python3
-   {{docs_dir}}/scripts/status_digest.py --brain {{docs_dir}}`): deps ✅, no foreign `[PARTIAL]` or open phase. Exit 2 → one
+0b. SESSION line (2nd line of this prompt; none → skip): `pwd` outside that session's workspace → ⛔ STOP and report; the line's `cwd`
+   is per wave, so test containment in the workspace (own: `<root>/<Session>/`; `main`: the session's main clones; brain-only lane: the
+   brain), never equality.
+1. Load the skill `{{project_context_skill}}`; never read execute.md or task.md whole. 2. PRECONDITION (omit on the first wave): with a
+   SESSION line, every wave in its `waits` is ✅ (MR merged; `status-digest --session <S>` lists the wave ready); without one, the
+   previous wave's MR is merged. 3. `status-digest --brain {{docs_dir}}` (bare; without the plugin: `python3
+   {{docs_dir}}/scripts/status_digest.py --brain {{docs_dir}}`): deps ✅, no foreign `[PARTIAL]` (another wave's; the wave's own never blocks) and no open phase of a wave of THIS session (without a SESSION line, of any wave). Exit 2 → one
    `adcm-toolkits:digester` with `{{docs_dir}}/scripts/status-brief.md`; without an Agent tool, stop and report.
 3a. UI waves: after step 3 and before any executor, AskUserQuestion once: MR evidence `screenshots | video | both | none` (`references/orchestrator-rule.md`
 "MR evidence"); record `Evidence:` for the handoff; ≠ none → executor-frontend briefs get `EVIDENCE: spec qa/evidence/<Wx>.json`. Never re-ask in b-e.
@@ -296,7 +302,7 @@ green AFTER it: push, open the MR (pipeline green; UI + Evidence ≠ none: `## E
 Write the handoff `{{docs_dir}}/handoffs/<Wx>-<nn>-a.md` (§4; `Next phase: b`, or `d` on a NO-gate plain wave), send
 the unsent media by path, one `PushNotification` (§2b step 5), then end with the PHASE CLOSE lines:
 HANDOFF: <path>
-Run /clear and paste the §7 prompt `<Wx> · b` (or `status-digest --brain {{docs_dir}} --prompt`).
+Run /clear and paste the §7 prompt `<Wx> · b` (or `status-digest --brain {{docs_dir}} --prompt <Wx>`).
 ```
 
 **Phase b — gate** (⚠gate and advisory waves)
@@ -374,8 +380,7 @@ a sheet or a doc:
   RETURNs that summary line, its doubts and the markers it still needs.
 - **B** — by SendMessage (exempt from the 5-minute rule) to the SAME agent carrying the marker values (e.g. `MAINTHREAD`, `SKILLSYNC`, `SMOKE`,
   `POSTPROD`) and the answers to its doubts: `git pull --ff-only`, map-refresh (step 6, its `MAP:` line fills `MAP`),
-  the same `--check` (0 failed, 0 open), `--write`, `status-digest` → `DIGEST: ok`, `git add` by explicit path, commit,
-  push (step 9); after `--write` it also runs `plan-audit --brain {{docs_dir}} --check` and RETURNs its result line with
+  the same `--check` (0 failed, 0 open), `--write`, `status-digest` → `DIGEST: ok`, `brain-lock commit` (step 9); after `--write` it also runs `plan-audit --brain {{docs_dir}} --check` and RETURNs its result line with
   the commit hash and the digest line. It never seals. Merge close with no marker to wait for: A and B go in ONE message.
 - **Plan-audit after the doc-sync** (the sheet changes sealed text). Waves that are done or already started are exempt, so
   a wave's own phases are never withheld; whoever changes a not-started wave's plan re-audits it before closing. Exit 0 →
@@ -422,7 +427,8 @@ What the sheet covers:
    is dead on iOS; same for a served PDF or report) and passes the localhost URL in the
    courier's brief; the courier reads the LAN IP (`ipconfig getifaddr en0`) and `curl`s
    both URLs before returning them.
-   **Off the LAN — tailnet preview**: when the repo has a `tailnet-preview` profile (`tailnet-preview list`), the
+   **Off the LAN — tailnet preview**: when the repo has a `tailnet-preview` profile (`tailnet-preview list`; one profile per session clone, its slug is the `Preview`
+   cell of the Sessions table in §5), the
    orchestrator starts the preview with `tailnet-preview up <slug> --apply` instead — detached (it outlives the session
    and keeps the Mac awake until `tailnet-preview down <slug> --apply` or the next wave's `up`) and mapped by
    `tailscale serve` to a tailnet-only HTTPS URL (never `funnel`). It passes that URL in the brief's `Tailnet:` field;
@@ -500,8 +506,9 @@ What the sheet covers:
    `{{docs_dir}}` is its own NESTED git repo inside the container; the harness /
    environment header reports the working directory as "not a git repo" — that is the
    CONTAINER, don't believe it: verify with `git -C {{docs_dir}} status`. The doc-sync executor closes with
-   `git -C {{docs_dir}} add <explicit paths>` (the docs, `map/`, `handoffs/<Wave>-*`, qa files; never `add -A`: other
-   sessions share the tree) `&& git commit -F <msg> && git push`. An
+   `brain-lock --brain {{docs_dir}} commit -F <msg> --push -- <explicit paths>` (the docs, `map/`, `handoffs/<Wave>-*`, qa files;
+   never `add -A`: other sessions share the tree), i.e. add + commit + push inside the lock; "nothing to commit" with exit 0
+   is a normal outcome. An
    unpushed logbook is invisible to the next session and to {{owner}} from another
    machine (lesson learned: a whole wave's docs once sat uncommitted for days).
 
@@ -520,7 +527,7 @@ done state never waits for the next wave (the digest would show that wave as not
 
 MR evidence (UI waves): asked once in phase a step 3a, uploaded by `mr-evidence` into the MR's `## Evidencia` section; GitLab only (GitHub: "adjuntar a mano"). Canon: `references/orchestrator-rule.md`.
 
-**Claude never merges.** A wave ends with its MR open, pipeline green, simplify pass done and assigned to the Reviewer (`> **Reviewer:**` above); the merge is a DoD-human item and wave N+1 starts only after MR N is merged (merge policy: wait). This applies to the waves' code MRs — the docs repo (ai-brain, any of its three positions) and the marketplaces commit and push to main directly.
+**Claude never merges.** A wave ends with its MR open, pipeline green, simplify pass done and assigned to the Reviewer (`> **Reviewer:**` above); the merge is a DoD-human item. Rule D4 (merge policy: wait): a wave starts when every wave in its `Depends on` is merged AND the previous wave of its own session is merged; other sessions' open MRs never block, one open MR per session, a brain-only lane's "merged" is the wave ✅. A wave map with no `Session` column is one implicit session: wave N+1 starts only after MR N is merged. This applies to the waves' code MRs — the docs repo (ai-brain, any of its three positions) and the marketplaces commit and push to main directly.
 
 Nothing is delivered — MR opened or committed for review — on a diff the
 simplify pass has not seen, or on a DoD that predates it (§1.11).
@@ -543,7 +550,9 @@ at the 3rd — so the main session delegates from its first call. Phase a adds s
 `plan-audit --brain {{docs_dir}} --check --wave <W>` must exit 0 before any code (exit 2 = this wave's plan changed since the
 seal; exit 1 = missing, FAIL or unsealed). Remedy inline: the scoped `{{docs_dir}}/scripts/plan-audit-brief.md` audit (the
 full Step 6b audit when there is no report), `qa/plan-audit.md` saved verbatim, the owner's decisions applied by an
-executor, `plan-audit --seal`, then phase a continues; owner away → handoff `Result: fail` · `Next phase: a`. After every
+executor, `plan-audit --seal`, then phase a continues; owner away → handoff `Result: fail` · `Next phase: a`. A prompt with a SESSION line adds step 0b (`pwd` must be inside that
+session's workspace, else ⛔ STOP) and starts under rule D4: every wave in its `waits` is ✅ (`Depends on` merged AND
+the previous wave of its own session merged; other sessions' open MRs never block); without the line, the previous wave's MR is merged. After every
 doc-sync, phases d and e re-check the whole plan (§2b) and re-audit stale later waves before closing. The seal covers every heading
 block naming the wave, these §7 phase prompts included, so planning runs plan-audit AFTER the §7 prompts are written and
 BEFORE they are rendered or handed to {{owner}} (skill Step 6b).
@@ -556,7 +565,7 @@ session from `{{docs_dir}}/scripts/handoff.md.tmpl`. Header bullets, labels exac
 reads ONLY the newest handoff (status-digest names it on its PHASE line); doc-sync B commits the wave's handoffs.
 
 **Phase close.** Every phase close runs `spend-report --phase <letter>` (no plugin: `python3 {{docs_dir}}/scripts/spend_report.py --phase <letter>`) and copies its line 1 (after `Spend: `) into the handoff's `Spend:` label. Side tasks that surface mid-phase (a memory-index warning, a stray cleanup) are queued in the handoff Notes and done at the close, never mid-run. The last lines of every phase session are the exact token `HANDOFF: <path>` and one sentence telling
-{{owner}} to run /clear and paste the §7 prompt `<Wave> · <next>` (or to run `status-digest --brain {{docs_dir}} --prompt`).
+{{owner}} to run /clear and paste the §7 prompt `<Wave> · <next>` (or to run `status-digest --brain {{docs_dir}} --prompt <Wave>`; phase e names the next wave of the session).
 In phases d and e the links block of the last courier RETURN still closes the message, right after those two lines (§2b
 step 5: the `artifact-guard` Stop hook rejects text after the last link).
 

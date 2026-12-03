@@ -62,14 +62,16 @@ only re-planning trigger is a diverging census. This prompt is self-contained: n
    yet: the full Step 6b audit); save its RETURN verbatim to `{{docs_dir}}/qa/plan-audit.md`; {{owner}} decides each
    contradiction; ONE `sonnet` executor applies the decisions and runs `plan-audit --brain {{docs_dir}} --seal`; re-check, then
    continue. {{owner}} must decide and is away → handoff `Result: fail` · `Next phase: a` (never `none`) and stop.
+0b. SESSION line (the 2nd line of this prompt; none → skip this step): `pwd` outside that session's workspace → ⛔ STOP and report. The `cwd` on the line is per wave, so test that `pwd` is INSIDE the workspace (own session: `<root>/<Session>/`; `main`: the session's main clones; brain-only lane: the brain), never that it equals the `cwd`.
 1. Load the skill `{{project_context_skill}}`. {{Wave-specific preamble: extra skills, repos to open, state assumptions
    and what to do if one fails.}}
-2. PRECONDITION (omit on the first wave): the previous wave's MR is merged — `glab mr view {{prev_branch}} --output json` →
-   `merged`, or `gh pr view {{prev_branch}} --json state,mergedAt` → `MERGED`; fallback `git fetch && git merge-base
-   --is-ancestor {{prev_branch}} origin/{{base_branch}}` (false "not merged" after a squash or a deleted branch). Not merged →
-   ⛔ stop, leave the DoD-human `MR !N reviewed and merged`, never merge it yourself.
+2. PRECONDITION (omit on the first wave). With a SESSION line: every wave in its `waits` is ✅ (MR merged; `status-digest --brain {{docs_dir}}
+   --session <S>` lists this wave ready); a brain-only lane has no MR, so merged = the wave is ✅. Without a SESSION line: the previous
+   wave's MR is merged — `glab mr view {{prev_branch}} --output json` → `merged`, or `gh pr view {{prev_branch}} --json state,mergedAt` →
+   `MERGED`; fallback `git fetch && git merge-base --is-ancestor {{prev_branch}} origin/{{base_branch}}` (false "not merged" after a
+   squash or a deleted branch). Not merged → ⛔ stop, leave the DoD-human `MR !N reviewed and merged`, never merge it yourself.
 3. `status-digest --brain {{docs_dir}}` (no plugin: `python3 {{docs_dir}}/scripts/status_digest.py --brain {{docs_dir}}`): deps
-   ✅, no foreign `[PARTIAL]` open, its PHASE line shows no open phase of this wave. Exit 2 → one `adcm-toolkits:digester`
+   ✅, no foreign `[PARTIAL]` (another wave's; the wave's own never blocks) and no open phase of a wave of THIS session (its PHASE line; without a SESSION line, of any wave). Exit 2 → one `adcm-toolkits:digester`
    with `{{docs_dir}}/scripts/status-brief.md`; no Agent tool → stop and report.
 3a. {{UI waves only:}} after step 3 passes and before any executor, AskUserQuestion once: MR evidence `screenshots | video | both | none`
    (rule: `references/orchestrator-rule.md` "MR evidence"; warn that a dev server on a prod DB cannot be detected). Record `Evidence: <answer>`
@@ -198,7 +200,7 @@ Before the final message: send the media (unsent paths only, by path), then one 
 `ToolSearch` `select:PushNotification`; absent → skip, never retry): `Claude finished in <folder>`, or `Claude needs you in
 <folder>` on a STOP. Final message: narrative (paths, hashes, MR), then as its LAST two lines:
 HANDOFF: {{docs_dir}}/handoffs/{{Wx}}-<nn>-a.md
-Run /clear and paste the §7 prompt `{{Wx}} · {{b | d}}` (or `status-digest --brain {{docs_dir}} --prompt`).
+Run /clear and paste the §7 prompt `{{Wx}} · {{b | d}}` (or `status-digest --brain {{docs_dir}} --prompt {{Wx}}`).
 
 <!-- PHASE b — heading `### {{Wx}} · b — Gate`; only on ⚠gate and advisory waves -->
 LAUNCH: /model opus · /effort high
@@ -231,7 +233,7 @@ PHASE CLOSE: run `spend-report --phase b` (no plugin: `python3 {{docs_dir}}/scri
 <path>`. Then one `PushNotification` (`status: "proactive"`; absent → skip): `Claude finished in <folder>` on PASS,
 `Claude needs you in <folder>` on FAIL. Final message: the GATE line and the report path, then as its LAST two lines:
 HANDOFF: {{docs_dir}}/handoffs/{{Wx}}-<nn>-b.md
-Run /clear and paste the §7 prompt `{{Wx}} · {{d | c}}` (or `status-digest --brain {{docs_dir}} --prompt`).
+Run /clear and paste the §7 prompt `{{Wx}} · {{d | c}}` (or `status-digest --brain {{docs_dir}} --prompt {{Wx}}`).
 
 <!-- PHASE c — heading `### {{Wx}} · c — Gate fixes`; only on ⚠gate and advisory waves -->
 LAUNCH: /model fable · /effort high
@@ -265,7 +267,7 @@ PHASE CLOSE: run `spend-report --phase c` (no plugin: `python3 {{docs_dir}}/scri
 (`status: "proactive"`; absent → skip): `Claude finished in <folder>`, or `Claude needs you in <folder>` on a partial.
 Final message: findings fixed / open, commit hash, then as its LAST two lines:
 HANDOFF: {{docs_dir}}/handoffs/{{Wx}}-<nn>-c.md
-Run /clear and paste the §7 prompt `{{Wx}} · {{b | d}}` (or `status-digest --brain {{docs_dir}} --prompt`).
+Run /clear and paste the §7 prompt `{{Wx}} · {{b | d}}` (or `status-digest --brain {{docs_dir}} --prompt {{Wx}}`).
 
 <!-- PHASE d — heading `### {{Wx}} · d — Doc-sync + delivery close` -->
 LAUNCH: /model opus · /effort high
@@ -289,19 +291,19 @@ AGENT BUDGET: max 20 in this session (normally 3): the doc-sync executor, {{the 
    Hooks stamp its `**Main thread:**` line; `grep -H '\*\*Main thread:\*\*' {{docs_dir}}/handoffs/{{Wx}}-*` gives every phase's
    line, prefixed by its handoff: MAINTHREAD = `<phase> <n> Bash · <n> Read · <n> compactions` per handoff, joined by `; `.
 6. Doc-sync phase B: SendMessage (exempt from the 5-minute rule) to the SAME executor with MAINTHREAD{{, SKILLSYNC}} and the answers to its doubts. It
-   pulls, runs map-refresh, `docsync-apply --check`, `--write`, status-digest (`DIGEST: ok`), `git add` by explicit path
-   (handoffs included), commits and pushes; it RETURNs the hash, the DIGEST line and the plan-audit line. A failed B →
+   pulls, runs map-refresh, `docsync-apply --check`, `--write`, status-digest (`DIGEST: ok`), then `brain-lock commit` (add + commit + push of
+   the docs repo inside the lock, explicit pathspec, handoffs included); it RETURNs the hash, the DIGEST line and the plan-audit line. A failed B →
    SendMessage once, then stop.
 6b. PLAN-AUDIT after the doc-sync (its edits change sealed text): `plan-audit --brain {{docs_dir}} --check` (B's RETURN carries
    the line). Exit 0 → continue. Exit 2 → the doc-sync changed LATER, not-started waves: ONE `adcm-toolkits:auditor` runs
    `{{docs_dir}}/scripts/plan-audit-brief.md` in scoped mode on the stale waves now; save its RETURN verbatim to
    `{{docs_dir}}/qa/plan-audit.md`; ask {{owner}} about every contradiction; ONE `sonnet` executor applies the decisions,
-   runs `plan-audit --brain {{docs_dir}} --seal`, commits and pushes. This phase does not close until the check exits 0.
+   runs `plan-audit --brain {{docs_dir}} --seal`, then `brain-lock commit`. This phase does not close until the check exits 0.
    Cannot finish after the handoff was written (owner away, session ends) → rewrite that handoff as `Result: partial` ·
    `Next phase: d` before stopping.
 7. DELIVERY — only after B pushed: load `adcm-toolkits:artifact-courier` and spawn one `adcm-toolkits:courier` per batch
    (`sonnet`, brief from its `templates/courier-brief.md`): registry, preview `localhost` (start the preview server
-   yourself if none runs, bound to `0.0.0.0` with HTTP Range support){{ · tailnet: `tailnet-preview up <slug> --apply`
+   yourself if none runs, bound to `0.0.0.0` with HTTP Range support){{ · tailnet: `tailnet-preview up <slug> --apply` (one profile per session clone; <slug> = the `Preview` cell of the Sessions table)
    (detached, Bash timeout ≥ profile timeout + 150 s, ≤ 600000 ms); dispatch on the verdict word, never the exit code: `up`
    or `mapped` → `Tailnet: <url>`, `lan-only` → `Tailnet: none`, any other word → `Preview: none` and `Tailnet: none`, say
    why}}, the screenshot paths from phase a's handoff in order, a GIF when the feature spans several screens. It runs each
@@ -317,7 +319,7 @@ retry; never from a sub-agent): `Claude needs you in <folder>` (the MR waits for
 `Para ti`: `- MR !N → review and merge ({{reviewer_handle}})`{{ · other DoD-human lines · `Probado desde el cel → 🌐
 <preview> · tailnet (abajo)`}}; then the two PHASE CLOSE lines:
 HANDOFF: {{docs_dir}}/handoffs/{{Wx}}-<nn>-d.md
-After the Reviewer merges{{ and the deploy}}, run /clear and paste the §7 prompt `{{Wx}} · e` (or `status-digest --brain {{docs_dir}} --prompt`).
+After the Reviewer merges{{ and the deploy}}, run /clear and paste the §7 prompt `{{Wx}} · e` (or `status-digest --brain {{docs_dir}} --prompt {{Wx}}`).
 — and LAST, everything after `=== LINKS ===` of the LAST courier RETURN, verbatim: `localhost` first, the LAN IP after
 it (never one without the other), the `🌐 … · tailnet` line when present, then the canonical artifacts. Every link is a
 plain Markdown bullet `- [emoji Title](url)`, never in a code fence, backticks or indentation; no text inside or after the
@@ -349,16 +351,16 @@ one courier per batch when needed.
 6. Run `spend-report --phase e` (no plugin: `python3 {{docs_dir}}/scripts/spend_report.py --phase e`), then write this phase's handoff `{{docs_dir}}/handoffs/{{Wx}}-<nn>-e.md` NOW (`Next phase: none`; line 1 of the spend report → `Spend:`; fill `DoD recipe:` and `Traps:`); MAINTHREAD = the stamped
    `**Main thread:**` lines of this wave's handoffs (`grep -H '\*\*Main thread:\*\*' {{docs_dir}}/handoffs/{{Wx}}-*`).
 7. Doc-sync phase B: SendMessage (exempt from the 5-minute rule) to the SAME executor with MAINTHREAD{{, SMOKE, POSTPROD, SKILLSYNC}} and the answers;
-   it pulls, `docsync-apply --check`, `--write`, `DIGEST: ok`, explicit-path add, commit, push; RETURN hash + DIGEST line
+   it pulls, `docsync-apply --check`, `--write`, `DIGEST: ok`, `brain-lock commit` (explicit pathspec); RETURN hash + DIGEST line
    + plan-audit line. Merge close: steps 3 and 7 are ONE message (docsync-brief one-message variant).
 7b. PLAN-AUDIT after the doc-sync (its edits change sealed text): `plan-audit --brain {{docs_dir}} --check` (B's RETURN carries
    the line). Exit 0 → continue. Exit 2 → the doc-sync changed LATER, not-started waves: ONE `adcm-toolkits:auditor` runs
    `{{docs_dir}}/scripts/plan-audit-brief.md` in scoped mode on the stale waves now; save its RETURN verbatim to
    `{{docs_dir}}/qa/plan-audit.md`; ask {{owner}} about every contradiction; ONE `sonnet` executor applies the decisions,
-   runs `plan-audit --brain {{docs_dir}} --seal`, commits and pushes. This phase does not close until the check exits 0.
+   runs `plan-audit --brain {{docs_dir}} --seal`, then `brain-lock commit`. This phase does not close until the check exits 0.
    Cannot finish after the handoff was written (owner away, session ends) → rewrite that handoff as `Result: partial` ·
    `Next phase: e` before stopping.
-8. {{If a tailnet preview ran: `tailnet-preview down <slug> --apply`.}} DELIVERY: one `adcm-toolkits:courier` per batch
+8. {{If a tailnet preview ran: `tailnet-preview down <slug> --apply` (the session clone's profile).}} DELIVERY: one `adcm-toolkits:courier` per batch
    (`sonnet`, `templates/courier-brief.md`, `Preview: none` unless production is the preview) — same rules as phase d;
    a merge close spawns it only when a registered page changed (the §7 headers flip, so normally `prompts.html` and `plans.html`).
 9. Media: sub-agents return `MEDIA: unsent: <paths>` (they cannot send). The main session sends unsent paths with
@@ -368,5 +370,5 @@ PHASE CLOSE, in this order: (1) narrative — {{smoke, post-prod verdict,}} docs
 `PushNotification` (`status: "proactive"`; absent → skip): `Claude finished in <folder>`, or `Claude needs you in <folder>`
 on a FAIL or an open DoD-human; (4) the FINAL message — `Para ti` with the DoD-human lines still open, then:
 HANDOFF: {{docs_dir}}/handoffs/{{Wx}}-<nn>-e.md
-The wave is closed: run /clear and paste the next wave's §7 prompt `{{next Wx}} · a` (or `status-digest --brain {{docs_dir}} --prompt`).
+The wave is closed: run /clear and paste the §7 prompt of the next wave of this session `{{next Wx}} · a` (or `status-digest --brain {{docs_dir}} --prompt {{next Wx}}`); none left in the session → the session is done, say so.
 — and LAST (when a courier ran), everything after `=== LINKS ===` of the LAST courier RETURN, verbatim (rules as in phase d).

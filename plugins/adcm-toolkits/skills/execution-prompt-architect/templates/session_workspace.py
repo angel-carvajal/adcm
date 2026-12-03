@@ -1,0 +1,515 @@
+#!/usr/bin/env python3
+"""session-workspace - one folder of full clones per session (stdlib only).
+
+Usage:
+  session_workspace.py --brain DIR --session NAME (--create | --status | --remove) [--apply] [--module M] [--root DIR]
+
+Reads the lanes of the brain with session_plan (a sibling module) and manages `<root>/<Session>/<repo>/`, where
+<root> is the container's `projects/` folder. The owner runs it himself (`!` in a session); it is NOT copied into the brain.
+Without --apply only the plan is printed and nothing on disk changes.
+
+  --create  per repo of the session: a full clone of the main clone's origin URL (fallback: local clone + `remote set-url`);
+            copies local user.name/user.email, core.hooksPath and .git/hooks/pre-push (the main clone must have a pre-push
+            hook by one route or the other, else exit 1 before anything is created); mirrors the main clone's `ai-brain`
+            symlink at the new depth and checks it is git-ignored; copies .claude/settings.local.json and the untracked
+            top-level `.env*` files (content never printed; they are added to .git/info/exclude unless already ignored);
+            sets "autoMemoryDirectory" in the clone's .claude/settings.local.json to the MAIN clone's memory folder
+            (<config>/projects/<slug>/memory; config = $CLAUDE_CONFIG_DIR or ~/.claude; slug = the path with every
+            non-alphanumeric character replaced by `-`); upserts a row in the brain's README.md (Spanish `| projects/<S>/ | Workspace de sesión (<repos>) |
+            por clone |` under a `| Carpeta |` table, English under a `| Folder |` table) and commits it with `brain-lock commit --push`. Idempotent.
+  --status  branch, dirty, ahead/behind, hook, identity, symlink and memory link per repo.
+  --remove  refuses on anything dirty (git-ignored content never blocks; it is listed per repo and goes with the folder),
+            commits not pushed, a branch with no upstream, or a top-level entry other than the session's repos;
+            otherwise deletes ONLY `<root>/<Session>/` and the README row (same brain-lock commit).
+A session whose Workspace is `main` or that has no repos creates nothing. Claude Code only honours the memory setting
+after the folder is trusted once.
+Exit codes: 0 ok · 1 error or refusal · 64 usage · 75 brain lock timeout.
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+try:
+    import brain_lock  # noqa: E402
+    import session_plan  # noqa: E402
+except ImportError as exc:
+    print('session-workspace: sibling module missing (%s): renovate or reinstall the plugin' % exc, file=sys.stderr)
+    sys.exit(1)
+
+SETTINGS = os.path.join('.claude', 'settings.local.json')
+MEMORY_KEY = 'autoMemoryDirectory'
+TRUST = ('Trust: open each new folder in Claude Code once and accept the trust dialog; '
+         'the memory link takes effect only after that.')
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        print('usage error: ' + message, file=sys.stderr)
+        sys.exit(64)
+
+
+def git(cwd, *args):
+    return subprocess.run(['git', '-C', cwd] + list(args), capture_output=True, text=True, env=brain_lock.GIT_ENV)
+
+
+def gout(cwd, *args):
+    p = git(cwd, *args)
+    return p.stdout.strip() if p.returncode == 0 else ''
+
+
+def say(msg):
+    print(msg)
+
+
+def warn(msg):
+    print('warning: ' + msg)
+
+
+def config_dir():
+    return os.path.abspath(os.path.expanduser(os.environ.get('CLAUDE_CONFIG_DIR') or '~/.claude'))
+
+
+def read_json(path):
+    """(dict, None) · (None, None) when absent · (None, 'invalid') when not a JSON object. Never echoes content."""
+    if not os.path.isfile(path):
+        return None, None
+    try:
+        with open(path, encoding='utf-8') as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None, 'invalid'
+    return (data, None) if isinstance(data, dict) else (None, 'invalid')
+
+
+def memory_value(main):
+    """(absolute path to link, None) or (None, reason). The main clone's own key wins."""
+    data, err = read_json(os.path.join(main, SETTINGS))
+    if err:
+        return None, 'main clone settings are not valid JSON'
+    if data and data.get(MEMORY_KEY):
+        return data[MEMORY_KEY], None
+    cfg = config_dir()
+    slugs = list(dict.fromkeys(re.sub(r'[^A-Za-z0-9]', '-', p) for p in (os.path.abspath(main), os.path.realpath(main))))
+    if any(len(s) > 200 for s in slugs):
+        return None, 'main clone path is over 200 characters (the project slug carries a hash)'
+    for s in slugs:
+        if os.path.isdir(os.path.join(cfg, 'projects', s)):
+            return os.path.join(cfg, 'projects', s, 'memory'), None
+    return None, 'no projects/<slug> folder under %s for the main clone' % cfg
+
+
+def gitdir(repo):
+    return os.path.join(repo, '.git')
+
+
+def main_hook(repo):
+    """'hooksPath' · 'file' · None: the pre-push git runs here (git resolves the hooks folder), if executable."""
+    h = gout(repo, 'rev-parse', '--git-path', 'hooks')
+    f = os.path.join(repo, h, 'pre-push') if h else ''
+    ok = os.path.isfile(f) and os.access(f, os.X_OK)
+    return ('hooksPath' if gout(repo, 'config', '--get', 'core.hooksPath') else 'file') if ok else None
+
+
+def link_target(main):
+    """Absolute target of the main clone's ai-brain symlink, or None (none / a real directory)."""
+    p = os.path.join(main, 'ai-brain')
+    return os.path.abspath(os.path.join(main, os.readlink(p))) if os.path.islink(p) else None
+
+
+def untracked_env(main):
+    out = []
+    for n in sorted(os.listdir(main)):
+        if n.startswith('.env') and os.path.isfile(os.path.join(main, n)) and git(main, 'ls-files', '--error-unmatch', n).returncode:
+            out.append(n)
+    return out
+
+
+def exclude(dest, rel):
+    """Add rel to .git/info/exclude unless git already ignores it."""
+    if git(dest, 'check-ignore', '-q', rel).returncode == 0:
+        return
+    path = os.path.join(gitdir(dest), 'info', 'exclude')
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    cur = ''
+    if os.path.isfile(path):
+        with open(path, encoding='utf-8') as fh:
+            cur = fh.read()
+    if rel not in cur.split('\n'):
+        with open(path, 'a', encoding='utf-8') as fh:
+            fh.write(('' if cur.endswith('\n') or not cur else '\n') + rel + '\n')
+
+
+def same_file(a, b):
+    try:
+        with open(a, 'rb') as x, open(b, 'rb') as y:
+            return x.read() == y.read()
+    except OSError:
+        return False
+
+
+def copy_file(src, dst):
+    os.makedirs(os.path.dirname(dst), exist_ok=True)
+    shutil.copy2(src, dst)
+
+
+class Ctx:
+    def __init__(self, apply, root, session, repos, brain):
+        self.apply, self.root, self.session, self.repos, self.brain = apply, root, session, repos, brain
+        self.base = os.path.join(root, session)
+
+    def act(self, text, fn=None):
+        say('  %s%s' % ('' if self.apply else 'would ', text))
+        if self.apply and fn:
+            fn()
+
+
+# ---------------------------------------------------------------- create
+def preflight(ctx):
+    errs = []
+    base = os.path.realpath(ctx.base)
+    for r in ctx.repos:
+        main = os.path.join(ctx.root, r)
+        if os.path.dirname(os.path.realpath(os.path.join(ctx.base, r))) != base:
+            errs.append('%s: destination is outside %s' % (r, ctx.base))
+            continue
+        if not os.path.isdir(gitdir(main)):
+            errs.append('%s: main clone not found at %s' % (r, main))
+        elif not main_hook(main):
+            errs.append('%s: the main clone has no pre-push hook (.git/hooks/pre-push or core.hooksPath): install it first' % r)
+    return errs
+
+
+def clone(ctx, main, dest):
+    url = gout(main, 'config', '--get', 'remote.origin.url')
+
+    def go():
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        if url and git(main, 'clone', url, dest).returncode == 0:
+            return
+        if os.path.isdir(dest):
+            shutil.rmtree(dest)
+        p = git(main, 'clone', main, dest)
+        if p.returncode:
+            raise RuntimeError('git clone failed')
+        if url:
+            git(dest, 'remote', 'set-url', 'origin', url)
+            warn('origin URL not reachable, cloned locally and set origin to it: run `git fetch` in %s later' % dest)
+    ctx.act('clone %s -> %s' % (url or main, dest), go)
+
+
+def create_repo(ctx, repo):
+    main, dest = os.path.join(ctx.root, repo), os.path.join(ctx.base, repo)
+    say('%s:' % repo)
+    exists = os.path.isdir(gitdir(dest))
+    if os.path.lexists(dest) and not exists and (not os.path.isdir(dest) or os.listdir(dest)):
+        say('error: %s exists and is not a clone' % dest)
+        return 1
+    if not exists:
+        clone(ctx, main, dest)
+        if not ctx.apply:
+            say('  would copy identity and pre-push hook, link ai-brain, copy settings and .env* files, set the memory link')
+            return 0
+    copy_git_setup(ctx, main, dest)
+    link_brain(ctx, main, dest, repo)
+    copy_local_files(ctx, main, dest)
+    link_memory(ctx, main, dest)
+    if ctx.apply and not main_hook(dest):
+        say('error: %s: the clone is unprotected, no executable pre-push runs there and its hooks folder does not come '
+            'with a fresh clone: set it up there and re-run' % dest)
+        ctx.unprotected = True
+    if ctx.apply:
+        for k in ('user.name', 'user.email'):
+            if gout(dest, 'config', '--get', k) != gout(main, 'config', '--get', k):
+                say('error: %s: its identity differs from the main clone\'s (%s): set it there and re-run' % (dest, k))
+                ctx.unprotected = True
+    return 0
+
+
+def copy_git_setup(ctx, main, dest):
+    """The main clone's identity, core.hooksPath and .git/hooks/pre-push."""
+    for key in ('user.name', 'user.email', 'core.hooksPath'):
+        val = gout(main, 'config', '--local', '--get', key)
+        if val and gout(dest, 'config', '--local', '--get', key) != val:
+            ctx.act('copy git config %s' % key, lambda k=key, v=val: git(dest, 'config', '--local', k, v))
+    src = os.path.join(gitdir(main), 'hooks', 'pre-push')
+    dst = os.path.join(gitdir(dest), 'hooks', 'pre-push')
+    if gout(main, 'config', '--get', 'core.hooksPath'):
+        if not gout(main, 'config', '--local', '--get', 'core.hooksPath'):
+            say('  skip pre-push copy: core.hooksPath comes from the global or system config')
+    elif os.path.isfile(src) and not same_file(src, dst):
+        ctx.act('copy .git/hooks/pre-push', lambda: (copy_file(src, dst), os.chmod(dst, os.stat(dst).st_mode | 0o111)))
+
+
+def link_brain(ctx, main, dest, repo):
+    """The main clone's ai-brain symlink, re-pointed for the clone's depth and git-ignored."""
+    tgt, lnk = link_target(main), os.path.join(dest, 'ai-brain')
+    if tgt is None:
+        say('  skip ai-brain symlink: the main clone has none (or a real directory)')
+    elif os.path.lexists(lnk):
+        if not os.path.islink(lnk):
+            say('  skip ai-brain symlink: %s is a real file or directory' % lnk)
+    else:
+        rel = os.path.relpath(tgt, dest)
+        ctx.act('link ai-brain -> %s' % rel, lambda: os.symlink(rel, lnk))
+    if ctx.apply and os.path.islink(lnk) and git(dest, 'check-ignore', '-q', 'ai-brain').returncode:
+        exclude(dest, 'ai-brain')
+        warn('ai-brain is not git-ignored in %s: added it to .git/info/exclude' % repo)
+
+
+def copy_local_files(ctx, main, dest):
+    """The settings file and the untracked top-level .env* files, kept out of git."""
+    s_src, s_dst = os.path.join(main, SETTINGS), os.path.join(dest, SETTINGS)
+    if os.path.isfile(s_src) and not os.path.exists(s_dst):
+        ctx.act('copy %s' % SETTINGS, lambda: (copy_file(s_src, s_dst), exclude(dest, SETTINGS)))
+    for n in untracked_env(main):
+        if not os.path.exists(os.path.join(dest, n)):
+            ctx.act('copy %s' % n, lambda n=n: (copy_file(os.path.join(main, n), os.path.join(dest, n)), exclude(dest, n)))
+        elif ctx.apply:
+            exclude(dest, n)
+
+
+def link_memory(ctx, main, dest):
+    val, why = memory_value(main)
+    if val is None:
+        warn('memory link left out: ' + why)
+        return
+    s_dst = os.path.join(dest, SETTINGS)
+    data, err = read_json(s_dst)
+    if err:
+        warn('memory link left out: %s is not valid JSON' % SETTINGS)
+        return
+    if data and data.get(MEMORY_KEY):
+        say('  memory link already set')
+        if ctx.apply:
+            exclude(dest, SETTINGS)
+        return
+
+    def go():
+        d = dict(data or {})
+        d[MEMORY_KEY] = val
+        os.makedirs(os.path.dirname(s_dst), exist_ok=True)
+        with open(s_dst, 'w', encoding='utf-8') as fh:
+            fh.write(json.dumps(d, indent=2) + '\n')
+        exclude(dest, SETTINGS)
+    ctx.act('set %s in %s -> %s' % (MEMORY_KEY, SETTINGS, val), go)
+
+
+def readme_row(session, repos, es=True):
+    return ('| projects/%s/ | Workspace de sesión (%s) | por clone |' if es else
+            '| projects/%s/ | Session workspace (%s) | per clone |') % (session, ', '.join(repos))
+
+
+def upsert_row(text, session, repos):
+    """Text with the row replaced or added under the container table; None when there is no such table.
+    The row's language follows the header (Carpeta: Spanish, Folder: English)."""
+    lines = text.split('\n')
+    prefix = '| projects/%s/ |' % session
+    hdr = next(((i, m.group(1)) for i, m in ((i, re.match(r'^\|\s*(Folder|Carpeta)\s*\|', l)) for i, l in enumerate(lines)) if m), None)
+    row = readme_row(session, repos, bool(hdr) and hdr[1] == 'Carpeta')
+    for i, l in enumerate(lines):
+        if l.startswith(prefix):
+            lines[i] = row
+            return '\n'.join(lines)
+    if hdr:
+        j = hdr[0] + 1
+        while j < len(lines) and lines[j].startswith('|'):
+            j += 1
+        lines.insert(j, row)
+        return '\n'.join(lines)
+    return None
+
+
+def drop_row(text, session):
+    prefix = '| projects/%s/ |' % session
+    return '\n'.join(l for l in text.split('\n') if not l.startswith(prefix))
+
+
+def commit_readme(ctx, change, msg):
+    """Apply change(text) -> text|None to the brain's README.md and commit + push it under the brain lock: 0 · 1 · 75."""
+    path = os.path.join(ctx.brain, 'README.md')
+    if not os.path.isfile(path):
+        warn('brain README.md not found: container row not written')
+        return 0
+    if not ctx.apply:
+        say('  would update the README row and commit it with brain-lock commit --push')
+        return 0
+    try:
+        with brain_lock.held(ctx.brain):
+            with open(path, encoding='utf-8') as fh:
+                text = fh.read()
+            new = change(text)
+            if new is None:
+                warn('README.md has no `| Folder |` or `| Carpeta |` table: container row not written')
+                return 0
+            if new != text:
+                with open(path, 'w', encoding='utf-8') as fh:
+                    fh.write(new)
+            rc = brain_lock.do_commit(ctx.brain, ['-m', msg], True, ['README.md'])
+            return rc if rc in (0, 75) else 1
+    except brain_lock.LockTimeout as exc:
+        print('session-workspace: ' + str(exc), file=sys.stderr)
+        return 75
+
+
+def do_create(ctx):
+    errs = preflight(ctx)
+    if errs:
+        for e in errs:
+            say('error: ' + e)
+        return 1
+    say('session %s: %d repo(s) -> %s%s' % (ctx.session, len(ctx.repos), ctx.base, '' if ctx.apply else ' (plan only: add --apply)'))
+    say('config dir: ' + config_dir())
+    ctx.unprotected = False
+    if any(create_repo(ctx, r) for r in ctx.repos):
+        return 1
+    rc = commit_readme(ctx, lambda t: upsert_row(t, ctx.session, ctx.repos),
+                       'docs: workspace row for session %s' % ctx.session) or int(ctx.unprotected)
+    say(TRUST)
+    say('config dir used: ' + config_dir())
+    return rc
+
+
+# ---------------------------------------------------------------- status
+def do_status(ctx):
+    say('session %s -> %s · config dir %s' % (ctx.session, ctx.base, config_dir()))
+    bad = 0
+    for r in ctx.repos:
+        main, dest = os.path.join(ctx.root, r), os.path.join(ctx.base, r)
+        if not os.path.isdir(gitdir(dest)):
+            say('%s: missing (run --create --apply)' % r)
+            bad = 1
+            continue
+        ab = git(dest, 'rev-list', '--left-right', '--count', '@{u}...HEAD').stdout.split()
+        ident = all(gout(dest, 'config', '--get', k) == gout(main, 'config', '--get', k) for k in ('user.name', 'user.email'))
+        tgt = link_target(main)
+        lnk = os.path.join(dest, 'ai-brain')
+        sym = 'n/a' if tgt is None else ('ok' if os.path.islink(lnk) and os.path.isdir(lnk) else 'missing or broken')
+        val, why = memory_value(main)
+        data, _ = read_json(os.path.join(dest, SETTINGS))
+        mem = 'n/a (%s)' % why if val is None else ('linked' if data and data.get(MEMORY_KEY) == val else 'not linked')
+        say('%s: branch %s · %s · %s · hook %s · identity %s · symlink %s · memory %s' % (
+            r, gout(dest, 'rev-parse', '--abbrev-ref', 'HEAD') or '?',
+            'dirty' if gout(dest, 'status', '--porcelain') else 'clean',
+            ('ahead %s behind %s' % (ab[1], ab[0])) if len(ab) == 2 else 'no upstream',
+            'ok' if main_hook(dest) else 'missing',
+            'ok' if ident else 'differs', sym, mem))
+    return bad
+
+
+# ---------------------------------------------------------------- remove
+def ignored_entries(ctx, repo):
+    """Git-ignored entries of a clone (git's collapsed paths, possibly nested) that --create did not make: they go with the folder."""
+    main, dest = os.path.join(ctx.root, repo), os.path.join(ctx.base, repo)
+    allowed = {'ai-brain', '.claude', SETTINGS} | set(untracked_env(main))
+    return [p.rstrip('/') for p in (l[3:].strip('"') for l in gout(dest, 'status', '--porcelain', '--ignored').split('\n')
+                                    if l.startswith('!!')) if p.rstrip('/') not in allowed]
+
+
+def refusals(ctx):
+    out = []
+    if os.path.islink(ctx.base):
+        return ['%s is a symlink' % ctx.base]
+    for n in sorted(os.listdir(ctx.base)):
+        if n not in ctx.repos:
+            out.append('%s: not created by session-workspace' % n)
+    for r in ctx.repos:
+        main, dest = os.path.join(ctx.root, r), os.path.join(ctx.base, r)
+        if not os.path.isdir(gitdir(dest)):
+            if os.path.lexists(dest):
+                out.append('%s: not a clone' % r)
+            continue
+        for l in git(dest, 'status', '--porcelain').stdout.split('\n'):  # raw: the first line keeps its leading space
+            if l.strip():
+                out.append('%s: uncommitted change: %s' % (r, l[3:].strip('"')))
+        n = int(gout(dest, 'rev-list', '--count', 'HEAD', '--branches', '--not', '--remotes') or 0)
+        if n:
+            out.append('%s: %d commits are on no remote' % (r, n))
+        n = len([l for l in gout(dest, 'stash', 'list').split('\n') if l])
+        if n:
+            out.append('%s: %d stashes' % (r, n))
+        for l in gout(dest, 'for-each-ref', '--format=%(refname:short)|%(upstream:short)|%(upstream:track)', 'refs/heads').split('\n'):
+            if not l:
+                continue
+            b, u, track = l.split('|', 2)
+            if not u:
+                out.append('%s: branch %s has no upstream' % (r, b))
+            elif 'ahead' in track:
+                out.append('%s: branch %s has unpushed commits' % (r, b))
+    return out
+
+
+def do_remove(ctx):
+    say('session %s: remove %s%s' % (ctx.session, ctx.base, '' if ctx.apply else ' (plan only: add --apply)'))
+    if os.path.lexists(ctx.base):
+        bad = refusals(ctx)
+        if bad:
+            for b in bad:
+                say('refused: ' + b)
+            return 1
+        for r in ctx.repos:
+            ign = ignored_entries(ctx, r) if os.path.isdir(gitdir(os.path.join(ctx.base, r))) else []
+            if ign:
+                say('  %s: ignored content that goes with the folder: %s' % (r, ', '.join(ign)))
+        ctx.act('delete %s' % ctx.base, lambda: shutil.rmtree(ctx.base))
+    else:
+        say('  nothing to delete: %s does not exist' % ctx.base)
+    return commit_readme(ctx, lambda t: drop_row(t, ctx.session), 'docs: drop workspace row for session %s' % ctx.session)
+
+
+def main(argv=None):
+    ap = Parser(description='Create, inspect and remove the clone folder of a session.')
+    ap.add_argument('--brain', required=True)
+    ap.add_argument('--session', required=True)
+    ap.add_argument('--module')
+    ap.add_argument('--root')
+    ap.add_argument('--apply', action='store_true')
+    mode = ap.add_mutually_exclusive_group(required=True)
+    for m in ('create', 'status', 'remove'):
+        mode.add_argument('--' + m, dest='mode', action='store_const', const=m)
+    args = ap.parse_args(argv)
+    brain = os.path.abspath(os.path.expanduser(args.brain))
+    if not os.path.isdir(brain):
+        ap.error('brain dir not found: %s' % brain)
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
+    plan, workspace = session_plan.build(brain, args.module, args.root)
+    for s in plan['sessions']:
+        if s['id'] == args.session:
+            for r in s['repos']:
+                if session_plan.bare_name(r) is False:
+                    print('error: session %s: Repos cell %s is not a bare folder name: refused, nothing created' % (args.session, r))
+                    return 1
+    if plan['errors']:
+        for e in plan['errors']:
+            print('error: session-plan: ' + e)
+        return 1
+    if plan['implicit']:
+        print('error: the plan is implicit (no Session column): there are no session workspaces')
+        return 1
+    ses = next((s for s in plan['sessions'] if s['id'] == args.session), None)
+    if ses is None:
+        print('error: unknown session %s (known: %s)' % (args.session, ', '.join(s['id'] for s in plan['sessions'])))
+        return 1
+    root = os.path.expanduser(plan['root'])
+    if workspace.get(args.session) == 'main':
+        print('session %s uses the main clones under %s: nothing to %s' % (
+            args.session, root, {'status': 'report'}.get(args.mode, args.mode)))
+        return 0
+    if not ses['repos']:
+        print('session %s has no repos (brain-only lane): no workspace' % args.session)
+        return 0
+    if not os.path.isdir(root):
+        print('error: projects folder not found: %s' % root)
+        return 1
+    ctx = Ctx(args.apply, root, args.session, ses['repos'], brain)
+    return {'create': do_create, 'status': do_status, 'remove': do_remove}[args.mode](ctx)
+
+
+if __name__ == '__main__':
+    sys.exit(main())
