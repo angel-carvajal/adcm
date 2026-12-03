@@ -5,15 +5,14 @@ description: >
   (executive proposal, master plan, detailed plan, timeframe plan, task tracker) and an
   execution protocol with copy-paste prompts per wave (GOAL · TASKS · SCOPE manifest ·
   LOOP · WORKFLOW fan-out · GUARDRAILS & CLOSE) whose loop exits by verifiable DoD,
-  never by fatigue. Best with the project's `code-project-context-*` skill. Triggers
-  when the user asks to 'create an execution plan', 'generate optimal prompts', 'plan my
-  migration', 'wave execution plan', 'batch migration plan', 'execution prompts', 'plan
-  de ejecución', 'prompts por olas', 'plan por lotes', 'genera los prompts', or any
-  request for a code-analysis-driven plan with ready-to-run prompts per wave; also at
-  session start on 'where did we leave off', 'dónde nos quedamos', 'en qué quedamos',
-  'status del proyecto', 'project status', 'retomar el proyecto', 'resume the project';
-  and on 'renovate the brain', 'upgrade the brain', 'renueva el brain', 'actualiza el
-  protocolo'.
+  never by fatigue. Triggers when the user asks to 'create an execution plan', 'generate
+  optimal prompts', 'plan my migration', 'wave execution plan', 'batch migration plan',
+  'execution prompts', 'plan de ejecución', 'prompts por olas', 'plan por lotes', 'genera
+  los prompts', or any request for a code-analysis-driven plan with ready-to-run prompts
+  per wave; also at session start on 'where did we leave off', 'dónde nos quedamos', 'en
+  qué quedamos', 'status del proyecto', 'project status', 'retomar el proyecto', 'resume
+  the project'; and on 'renovate the brain', 'upgrade the brain', 'renueva el brain',
+  'actualiza el protocolo', 'planifica sesiones', 'plan sessions'.
 compatibility: >
   Works with any Claude model. In Claude Code the code analysis fans out to
   sub-agents using the model/effort the user picks; in environments without
@@ -203,6 +202,18 @@ brain planned under an older protocol. It never re-plans and never edits `execut
 ARTIFACTS · EXECUTE · TASK · RULES · MAP · CONTEXT (MAP is `n/a`, never `needed`, without a `code-project-context-*` skill) — and the main session launches ONE `adcm-toolkits:executor`
 per needed block (MAP: step 1b, no executor) with `templates/renovate-brief.md`, then an auditor gate and the courier close.
 `RENOVATE: up-to-date` means 0 agents. RULES annotates obsolete memory notes (a dated `Superseded` note is appended, nothing deleted) and corrects container `CLAUDE.md` lines in place. Full flow, orders and gates: `references/renovate.md`.
+
+## Planifica sesiones
+
+On 'planifica sesiones' / 'plan sessions', for a brain already in flight (decision D5: "Renueva el brain" gives it ONE implicit session and no change
+of behaviour; this phrase re-plans only its PENDING waves — never ✅ or started ones — into sessions and milestones). At most 5 agents, canon in
+`references/sessions.md`:
+1. ONE `adcm-toolkits:researcher` extracts dependencies and SCOPE files of the pending waves.
+2. The main session proposes lanes, `Max sessions` and milestones (Step 4b rules); ONE AskUserQuestion confirms them.
+3. ONE `adcm-toolkits:executor` writes the columns and tables, runs `session-plan --check` then `--stamp`.
+4. ONE scoped `adcm-toolkits:auditor` (Step 6b), then `plan-audit --seal`, then the courier close.
+5. The main session prints, for the owner to run with `!`, `session-workspace --brain <docs_dir> --session <S> --create --apply` for every `own`
+   session with repos (it clones, so it is never run by an agent).
 
 ## Execution flow
 
@@ -432,6 +443,18 @@ calendarized milestones, a **15–20% buffer**, the estimated close date, and a
 week-by-week table. If the math does not fit the target date, say so explicitly and
 propose scope cuts or more sessions — never silently compress estimates to fit.
 
+### Step 4b — Sessions and milestones
+
+Optional: a plan with ONE lane skips it (implicit mode, nothing changes). Step 4 is already the four-question call, so this is a second,
+single AskUserQuestion. Canon: `references/sessions.md`.
+1. The main session proposes lanes from the Step 3 dependency DAG and the disjoint `# SCOPE` manifests: two waves share a stage (milestone)
+   in different sessions only when no dependency and no file connects them. Migrations, lockfiles and CI/deploy config never run in parallel.
+2. ONE AskUserQuestion: the maximum simultaneous sessions (`Max sessions`) + a goal name per session (`<Project>-<Goal>`, e.g. `Acme-Quoter`)
+   + a title per milestone (H1, H2, …; H0 is the start).
+3. Step 5 writes the `Session` and `Milestone` columns (before `Depends on`) in `task.md` and `execute.md` §5, the Sessions and Milestones
+   tables and `Max sessions` in §5, and `Session`/`Milestone`/`Duration (sessions)` in `timeframe-plan.md`. Then `session-plan --brain <docs_dir> --check`
+   must exit 0 (bare launcher; without the plugin `python3 {{skill_dir}}/templates/session_plan.py`).
+
 ### Step 5 — Generate the six documents
 
 Write to the chosen output directory — this is the `{{docs_dir}}` the templates
@@ -445,7 +468,7 @@ the absolute code-repo path to start the session in). Use the templates in `temp
 | `executive-proposal.md` | `templates/executive-proposal.md.tmpl` | PITCH (first part of the family): what is sought, what we gain, the plan in N steps, when/who, investment & risk, and **what we ask to approve** — written for non-technical stakeholders, derived from master-plan content but jargon-free, no task IDs, no commands |
 | `master-plan.md` | `templates/master-plan.md.tmpl` | WHY: core decision, target architecture, wave order + rationale, timeline with exit gates, live risks, affected repos, inviolable decisions |
 | `detailed-plan.md` | `templates/detailed-plan.md.tmpl` | WHAT: conventions + base DoD, then every task — ID `T-<WAVE>-<n>`, title, repo(s), owner, technical description, **Scope manifest (the Step 3 investigation, structured: Modify/Create with why, Read-first, Impact census, Reuse/extraction plan with pattern families, Map entries, Census freshness check, Symbol notes)**, DoD checkboxes, depends-on/blocks |
-| `timeframe-plan.md` | `templates/timeframe-plan.md.tmpl` | WHEN: schedule summary (start/target/dedication/buffer/estimated close), per-wave schedule table (sessions, calendar days, depends on, parallel with, estimated week), critical path, calendarized milestones + DoD-human, week-by-week table, calendar assumptions & risks — built from Step 3's estimates + Step 4's answers |
+| `timeframe-plan.md` | `templates/timeframe-plan.md.tmpl` | WHEN: schedule summary (start/target/dedication/buffer/estimated close), per-wave schedule table (sessions, calendar days, depends on, session, milestone, estimated week), critical path, calendarized milestones + DoD-human, week-by-week table, calendar assumptions & risks — built from Step 3's estimates + Step 4's answers |
 | `task.md` | `templates/task.md.tmpl` | STATE: wave map table (wave, tasks, gate ⚠, skills to load, base branch, depends on) + DoD-human pending + weekly burn + logbook; read at session start only through `status_digest.py` |
 | `execute.md` | `templates/execute.md.tmpl` | HOW: §1 principles (incl. §1.9 REUSE, §1.10 COMMENTS, §1.11 SIMPLIFY) · §2 canonical prompt template · §2b doc-sync at close (logbook — `Reuse:`, `Map:` and `Simplifier:` included — + status flips + later-wave manifest refresh + artifact delivery by the courier (regen + republish + links block) + final message + map refresh by script + delta refresh of the project context skill) · §3 merge/delivery policy · §4 checkpoint/resume · §5 wave map · §6 attack checklists per gate · §7 instantiated copy-paste prompts per wave |
 
@@ -457,7 +480,7 @@ the absolute code-repo path to start the session in). Use the templates in `temp
 
 When filling `execute.md` §3 (merge/delivery policy), set `{{reviewer_handle}}` and `{{forge}}`
 (`gitlab|github`) from Step 4 question 4 — the `> **Reviewer:**` line and the merge policy: wait
-(**Claude never merges**; the owner merges, wave N+1 starts after MR N is merged). A missing answer
+(**Claude never merges**; the owner merges; rule D4: a wave starts when every wave in its `Depends on` is merged and the previous wave of its own session is merged). A missing answer
 keeps the placeholder `_pending — owner sets it_` and the final message's "Para ti" lists it.
 
 Cross-link them: executive-proposal → master-plan → detailed-plan →
@@ -467,7 +490,7 @@ reads to know what an old brain lacks. Every fact in
 the prompts must trace back to the analysis — never invent commands, paths or repo
 names; use the ones found in Step 3.
 
-Also copy `templates/status_digest.py`, `templates/status-brief.md`, `templates/plan_audit.py`, `templates/docsync_apply.py`, `templates/handoff.md.tmpl`, `templates/spend_report.py`, `templates/docsync-brief.md`, `templates/plan-audit-brief.md` and `courier_preflight.py` (from the
+Also copy `templates/status_digest.py`, `templates/status-brief.md`, `templates/plan_audit.py`, `templates/docsync_apply.py`, `templates/session_plan.py`, `templates/brain_lock.py` (`session_workspace.py` is owner-run and never copied to a brain), `templates/handoff.md.tmpl`, `templates/spend_report.py`, `templates/docsync-brief.md`, `templates/plan-audit-brief.md` and `courier_preflight.py` (from the
 `artifact-courier` skill's `scripts/`, so the digest finds it from the brain) to
 `{{docs_dir}}/scripts/` here, and create the empty folders `{{docs_dir}}/handoffs/` and `{{docs_dir}}/qa/` (none of these copied files is part of Step 7, which is
 conditional on the HTML question): sessions without the plugin run
@@ -556,6 +579,9 @@ Legacy brains keep `### <Wave> — <title>`, one prompt per wave. Non-negotiable
    wrong-language text, or overlap. The wave-prompt emits a `# VISUAL CHECK` section for these waves; if the
    project has no screenshot helper, the first UI task creates one. MR evidence (screenshots/video in the MR) is asked in phase a step 3a and uploaded by `mr-evidence`: `references/orchestrator-rule.md`, "MR evidence".
 
+With sessions (Step 4b), the last act of Step 6 is `session-plan --stamp --brain <docs_dir>`: it writes the `SESSION:` line (2nd line inside each
+pending fence) and fixes the repo paths of every pending prompt. A stamp changes the §7 fingerprint, so it runs BEFORE Step 6b and the seal comes after it.
+
 ### Step 6b — Plan-contradiction audit (mandatory, after Step 6 and before Step 7)
 
 `plan-audit` fingerprints every heading block that names a wave, the §7 phase prompts included, so the audit runs AFTER Step 6 has written them.
@@ -570,7 +596,9 @@ Legacy brains keep `### <Wave> — <title>`, one prompt per wave. Non-negotiable
 
 Pending waves only: `plan-audit` exempts waves that are done or already started. When a doc-sync changes a LATER wave's plan, the closing phase
 re-audits those waves in scoped mode before it closes: `plan-audit --check` exit 2, the scoped `plan-audit-brief.md`, then `--seal`.
-A brain renovated to this protocol runs Step 6b once for its pending waves.
+A brain renovated to this protocol runs Step 6b once for its pending waves. With sessions, the audit also cross-checks that dependencies between
+sessions point to an earlier milestone, that two sessions of one stage never share a SCOPE file, migration, lockfile or CI/deploy config, and that
+each SESSION line matches the wave map (it quotes `session-plan --check`).
 
 ### Step 7 — The visual artifacts (plans.html + prompts.html)
 
@@ -597,6 +625,7 @@ at any close.
   to replace an existing custom layout; `--check` exits 3 when the file has no `doc-*` articles (a
   hand-maintained layout: keep `regen none`, or `--init --force`); later runs
   patch only the four document articles, so head and scripts stay byte-identical (the `<style>` block and shell marker are refreshed when the template's shell version is newer), and wave statuses derive from the `task.md` wave map.
+  With a `Session` column the Timeline lanes are the sessions (the column named exactly `Session`/`Sesión`, ahead of any stream column).
 - **`prompts.html`**: the §7 wave prompts rendered as copy-paste cards, with a status
   badge per wave and a nav to jump between waves. Audience: the operator, reading on
   a phone. Its state has exactly ONE source of truth — the `### <Wave> · <phase> — <title>` headers of
@@ -608,6 +637,10 @@ at any close.
   `templates/prompts-html.tmpl`. Closed (✅) waves render as one-line summaries by default
   (`--closed summary`, no `<pre>` prompt, so the page stays under the ~600 KB re-issue size);
   `--closed full` renders them as before.
+  The page is **shell v5** and is rebuilt WHOLE from data on every run (one `prompts-data` JSON), so hand edits to its hero are lost. It shows
+  §1 a short intro, §2 the sessions × milestones timeline (one row per session, bars by status, dependency connectors) and §3 a wave picker
+  (typeahead, or session → wave) that opens one wave's phases a–e as tabs. It runs `session-plan` as a sibling script and refuses
+  (`session-plan gate:`, nothing written) when the plan has errors.
 
 **Both generators are COPIED into `{{docs_dir}}/scripts/` at first generation, each
 with its template** — `plans-regen.py` + `plans-html.tmpl` and `prompts-regen.py` +
@@ -761,5 +794,6 @@ happen every session is not a note — it is a hook.
   Order: narrative with paths and hashes → media → the pending DoD-human lines → in phases d and e the PHASE CLOSE lines (`HANDOFF: <path>` + the /clear sentence), then the last courier RETURN's block as the LAST lines, once per close (phases a, b, c: the PHASE CLOSE lines are the last);
   progress turns, 'Para ti' notes, answers and audits carry no links and no `=== LINKS ===` marker. No agent except the courier returns URLs.
 - **Claude never merges.** A wave ends with its MR open, pipeline green, simplify pass done and assigned to the Reviewer (`> **Reviewer:**` in execute.md);
-  the merge is a DoD-human item and wave N+1 starts only after MR N is merged. The docs repo (ai-brain) and the marketplaces commit and push to main
+  the merge is a DoD-human item. Rule D4: a wave starts when every wave in its `Depends on` is merged and the previous wave of its own session is merged
+  (other sessions' open MRs never block; a plan without a Session column is one implicit session: wave N+1 starts after MR N is merged). The docs repo (ai-brain) and the marketplaces commit and push to main
   directly. `renovate-check` prints a `review:` line when `merge-guard` is not installed.

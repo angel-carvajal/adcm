@@ -5,7 +5,7 @@ Usage:
   python3 renovate-selftest.py [--checker PATH] [--only NAME] [--keep]
 
 Builds one throwaway `tempfile` tree per case (brains holding execute.md, task.md,
-artifacts.json, scripts/ and a fake skill dir `skilltpl/templates/` whose thirteen template files
+artifacts.json, scripts/ and a fake skill dir `skilltpl/templates/` whose fifteen template files
 have known content), runs the checker as a subprocess (`--brain <dir> --skill-dir <tmp>/skilltpl
 [flags]`, PYTHONDONTWRITEBYTECODE=1, HOME=<tmp>) and prints `PASS|FAIL|SKIP <case> [- why]`.
 Exit code 1 when any case FAILs.
@@ -23,6 +23,7 @@ adds a `review: no active_account declared` line and `no_active_account: true` w
 The checker under test defaults to the renovate_check.py next to this file.
 """
 import argparse
+import glob
 import hashlib
 import importlib.util
 import json
@@ -34,11 +35,12 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RELEASE = "0.24.1"  # what plugin.json, the template Protocol line and __version__ must all say
+RELEASE = "0.25.0"  # what plugin.json, the template Protocol line and __version__ must all say
 VERSION = RELEASE  # the checker's own __version__ (read in main) drives the fixtures
 FILES = ("status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl",
          "prompts-regen.py", "prompts-html.tmpl", "courier_preflight.py", "plan_audit.py", "docsync_apply.py",
-         "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md", "spend_report.py")
+         "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md", "spend_report.py",
+         "session_plan.py", "brain_lock.py")
 TYPES = ("executor", "auditor", "researcher", "courier", "digester")
 MAP_FILES = ("utilities.md", "patterns.md", "where-to-look.md")
 BLOCKS = ("scripts", "artifacts", "execute", "task", "rules", "map", "context", "modules")
@@ -71,7 +73,9 @@ PHASE_LINES = {"phases": "One clean session per phase: a phase never continues i
                "mainthread": "- **Main thread:** 12 Bash · 3 Read · 0 compactions (stamped by the hook).",
                "spend": "Phase close: run `spend-report --phase a` and copy its line 1 into the handoff.",
                "launch": "LAUNCH: /model opus · /effort high",
-               "evidence": "Phase a step 3a: mr-evidence capture decides the VISUAL CHECK evidence."}
+               "evidence": "Phase a step 3a: mr-evidence capture decides the VISUAL CHECK evidence.",
+               "session_rule": "A wave starts when the previous wave of its own session is merged.",
+               "brain_lock": "Doc-sync ends with `brain-lock commit` (explicit pathspec)."}
 LINKS_ONCE = "The courier's links block is pasted exactly once per delivery close, as the last lines of the final message."
 GUARD_TPL = "# fake template artifact-guard.py (selftest v1)\n"
 MERGE_GUARD = "# merge-guard hook (selftest)\n"
@@ -309,7 +313,8 @@ EXEC_DEFAULTS = dict(protocol=VERSION, types=TYPES, digest=True, last_log="s4", 
                      rule=True, skills=(), ctx="business-init-acme", prose=(), es=False, trap=False, sim=False,
                      wrap=False, hdrs={}, outside=(), appendix=(),
                      reviewer=True, merge_rule=True, links_once=True, automerge=False, s7text={}, map_step=True, notify=True,
-                     phases=True, handoff=True, docsync=True, planaudit=True, mainthread=True, spend=True, launch=True, evidence=True)
+                     phases=True, handoff=True, docsync=True, planaudit=True, mainthread=True, spend=True, launch=True, evidence=True,
+                     session_rule=True, brain_lock=True)
 
 
 def exec_doc(waves, **o):
@@ -445,7 +450,8 @@ def fresh(ctx, name, waves=W3, ex=None, tk=None, rows=None, under="", **kw):
 
 LEGACY_FLAGS = dict(protocol=None, types=(), digest=False, last_log=None, nxt=None, blk=None, rule=False,
                     reviewer=False, merge_rule=False, links_once=False, map_step=False, notify=False,
-                    phases=False, handoff=False, docsync=False, planaudit=False, mainthread=False, spend=False, launch=False, evidence=False)
+                    phases=False, handoff=False, docsync=False, planaudit=False, mainthread=False, spend=False, launch=False, evidence=False,
+                    session_rule=False, brain_lock=False)
 
 
 def legacy_08(ctx, name, under="", scripts="none"):
@@ -485,7 +491,8 @@ MARKERS_ON = {"digest_line": True, "last_log_s4": True, "next_label": True, "blo
               "model_rule": True, "protocol_line": True, "reviewer_line": True, "merge_rule": True, "links_once": True,
               "map_step": True, "notify_rule": True, "phase_sessions": True, "handoff_token": True,
               "docsync_check": True, "plan_audit_check": True, "main_thread": True,
-              "spend_report": True, "launch_line": True, "evidence_ask": True}
+              "spend_report": True, "launch_line": True, "evidence_ask": True,
+              "session_rule": True, "brain_lock": True}
 
 
 def markers_check(t, d, **want):
@@ -538,7 +545,7 @@ def case_legacy_08(ctx, t):
     t.eq(dig(d, "protocol", "found"), None, "protocol.found (prose 'adcm-toolkits 0.8.0' is not a Protocol line)")
     t.eq(dig(d, "protocol", "inferred"), "0.8", "protocol.inferred")
     t.eq(blk(d, "scripts", "state"), "missing", "scripts.state")
-    t.eq(sorted(blk(d, "scripts", "missing") or []), sorted(FILES), "scripts.missing lists the thirteen files")
+    t.eq(sorted(blk(d, "scripts", "missing") or []), sorted(FILES), "scripts.missing lists the fifteen files")
     t.eq([blk(d, "scripts", "outdated"), blk(d, "scripts", "copied")], [[], []], "scripts outdated/copied")
     t.eq([blk(d, "artifacts", "state"), blk(d, "artifacts", "total")], ["missing", 2], "artifacts state/total")
     rows = [{"file": "plans.html", "suggest": plans_cmd("en")},
@@ -570,7 +577,7 @@ def case_legacy_011(ctx, t):
         t.eq(sorted(blk(d, "scripts", "missing") or []),
              sorted(["status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl", "courier_preflight.py",
                      "plan_audit.py", "docsync_apply.py", "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md",
-                     "spend_report.py"]),
+                     "spend_report.py", "session_plan.py", "brain_lock.py"]),
              "scripts.missing")
         t.eq(blk(d, "scripts", "state"), "missing", "scripts.state (missing wins; outdated is informational)")
         t.eq([blk(d, "artifacts", "state"), blk(d, "artifacts", "total")], ["missing", 2], "artifacts state/total")
@@ -607,7 +614,8 @@ def case_legacy_011(ctx, t):
                       model_rule=False, protocol_line=False, reviewer_line=False, merge_rule=False, links_once=False,
                       map_step=False, notify_rule=False, phase_sessions=False, handoff_token=False,
                       docsync_check=False, plan_audit_check=False, main_thread=False,
-                      spend_report=False, launch_line=False, evidence_ask=False)
+                      spend_report=False, launch_line=False, evidence_ask=False,
+                      session_rule=False, brain_lock=False)
         t.eq(d.get("needed"), ["execute"], "needed")
 
 
@@ -732,13 +740,15 @@ def case_merge_markers(ctx, t):
 
 
 def case_phase_markers(ctx, t):
-    """0.22.0: the phase-protocol literals of execute.md (five from 0.22.0, spend-report and LAUNCH from 0.23.0, mr-evidence capture from 0.24.0), each detected alone; a 0.21 protocol lacks all."""
+    """0.22.0: the phase-protocol literals of execute.md (five from 0.22.0, spend-report and LAUNCH from 0.23.0, mr-evidence capture from 0.24.0, session-rule and brain-lock from 0.25.0), each detected alone; a 0.21 protocol lacks all."""
     names = {"phase_sessions": "phase-sessions", "handoff_token": "handoff-token", "docsync_check": "docsync-check",
              "plan_audit_check": "plan-audit-check", "main_thread": "main-thread",
-             "spend_report": "spend-report", "launch_line": "launch-line", "evidence_ask": "evidence-ask"}
+             "spend_report": "spend-report", "launch_line": "launch-line", "evidence_ask": "evidence-ask",
+             "session_rule": "session-rule", "brain_lock": "brain-lock"}
     option = {"phase_sessions": "phases", "handoff_token": "handoff", "docsync_check": "docsync",
               "plan_audit_check": "planaudit", "main_thread": "mainthread",
-              "spend_report": "spend", "launch_line": "launch", "evidence_ask": "evidence"}
+              "spend_report": "spend", "launch_line": "launch", "evidence_ask": "evidence",
+              "session_rule": "session_rule", "brain_lock": "brain_lock"}
     for key, name in names.items():
         t.tag = f"({key} off) "
         d = both(ctx, t, fresh(ctx, "p-" + key, W3, ex={option[key]: False}), rc=1)
@@ -817,8 +827,8 @@ def case_copy_scripts(ctx, t):
     a, b = legacy_08(ctx, "brain", under="a"), legacy_08(ctx, "brain", under="b")
     d = both(ctx, t, a, "--copy-scripts", rc=1, twin=b, ro=False)
     if d:
-        t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(FILES), "scripts.copied lists the thirteen files")
-        t.ok(files_ok(b) and files_ok(a), "the thirteen files appear with the template content")
+        t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(FILES), "scripts.copied lists the fifteen files")
+        t.ok(files_ok(b) and files_ok(a), "the fifteen files appear with the template content")
         t.eq(d.get("needed"), ["artifacts", "execute", "task"], "needed after the copy")
     d = both(ctx, t, b, rc=1)
     if d:
@@ -866,8 +876,8 @@ def case_copy_scripts(ctx, t):
         d = both(ctx, t, a, "--skill-dir", sd, "--copy-scripts", rc=1, twin=b, ro=False)
         if d:
             t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(FILES),
-                 "scripts.copied lists all thirteen files (courier_preflight.py from ../artifact-courier or ../../artifact-courier)")
-            t.ok(files_ok(a) and files_ok(b), "the thirteen files appear with the template content")
+                 "scripts.copied lists all fifteen files (courier_preflight.py from ../artifact-courier or ../../artifact-courier)")
+            t.ok(files_ok(a) and files_ok(b), "the fifteen files appear with the template content")
         d = both(ctx, t, b, "--skill-dir", sd, rc=1)
         if d:
             t.eq([blk(d, "scripts", "state"), blk(d, "scripts", "missing")], ["ok", []], "second run: scripts ok")
@@ -1797,13 +1807,7 @@ def case_map_block(ctx, t):
                        text=True, encoding="utf-8", errors="replace", env=ctx.env, cwd=ctx.root, timeout=60)
     t.eq(p.returncode, 0, f"map_refresh.py exit code ({p.stdout[-120:]!r})")
     wrote = {n: read(os.path.join(brain, "map", n)) or "" for n in MAP_FILES}
-    spec = importlib.util.spec_from_file_location("renovate_check_under_test", ctx.checker)
-    checker = importlib.util.module_from_spec(spec)
-    no_pyc, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-    try:
-        spec.loader.exec_module(checker)
-    finally:
-        sys.dont_write_bytecode = no_pyc
+    checker = load_checker(ctx)
     for n in MAP_FILES:
         opener = [x for x in wrote[n].splitlines() if x.startswith("<!-- map-refresh: scan ")]
         t.eq(len(opener), 1, f"{n}: one block opener written")
@@ -1811,6 +1815,210 @@ def case_map_block(ctx, t):
     d = both(ctx, t, fresh(ctx, "map-g", ex=code, extra={f"map/{n}": wrote[n] for n in MAP_FILES}))
     if d:
         t.eq(blk(d, "map"), {"state": "ok", "missing": [], "blocks": 3}, "the written files count one block each")
+
+
+def load_checker(ctx):
+    """The checker under test imported as a module (no .pyc written), for the cases that call its functions directly."""
+    spec = importlib.util.spec_from_file_location("renovate_check_under_test", ctx.checker)
+    checker = importlib.util.module_from_spec(spec)
+    no_pyc, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(checker)
+    finally:
+        sys.dont_write_bytecode = no_pyc
+    return checker
+
+
+def real_template(n):
+    """Path of the REAL template n: next to this file, except courier_preflight.py in the sibling skill artifact-courier."""
+    if n == "courier_preflight.py":
+        return os.path.join(HERE, "..", "..", "artifact-courier", "scripts", n)
+    return os.path.join(HERE, n)
+
+
+def real_skill(ctx):
+    """A skill dir built from the REAL templates (FILES via real_template, laid out like the plugin tree); returns its root."""
+    base = os.path.join(ctx.root, "real", "skills")
+    tdir = os.path.join(base, "execution-prompt-architect", "templates")
+    for n in FILES:
+        src = real_template(n)
+        if not os.path.isfile(src):
+            raise Skip(f"real template {n} not found")
+        dst = os.path.join(base, "artifact-courier", "scripts") if n == "courier_preflight.py" else tdir
+        put(os.path.join(dst, n), read(src))
+    put(os.path.join(tdir, "artifact-guard.py"), GUARD_TPL)
+    return os.path.join(base, "execution-prompt-architect")
+
+
+def case_session_protocol(ctx, t):
+    """0.25.0: a 0.24.x brain lacks the two session scripts and `session-rule, brain-lock`; the copy step brings only those two
+    (never session_workspace.py); the renovated brain is up to date and stays IMPLICIT (session_plan.py --json -> implicit true)."""
+    sd = real_skill(ctx)
+    old = {n: read(real_template(n)) for n in FILES if n not in ("session_plan.py", "brain_lock.py")}
+    fx = {"skills": {"W2", "W3"}}
+    ex = dict(fx, session_rule=False, brain_lock=False)
+    a = ctx.brain("old", under="a", execute=exec_doc(W3, **ex), task=task_doc(W3), art=ok_rows(), scripts=old)
+    b = ctx.brain("old", under="b", execute=exec_doc(W3, **ex), task=task_doc(W3), art=ok_rows(), scripts=old)
+    t.tag = "(0.24.x brain) "
+    d = both(ctx, t, a, "--skill-dir", sd, "--invariants", rc=1)
+    inv_before = (d or {}).get("invariants")
+    if d:
+        t.eq(d.get("needed"), ["scripts", "execute"], "needed")
+        t.eq(sorted(blk(d, "scripts", "missing") or []), ["brain_lock.py", "session_plan.py"], "scripts.missing")
+        markers_check(t, d, session_rule=False, brain_lock=False)
+        line = exec_line(d)
+        t.ok("lacks session-rule, brain-lock" in line, f"EXECUTE line says 'lacks session-rule, brain-lock', got {line!r}")
+        t.ok(any(x.startswith("SCRIPTS missing") and "session_plan.py" in x and "brain_lock.py" in x for x in d.get("text") or []),
+             "plain SCRIPTS line names both files")
+    d = both(ctx, t, a, "--skill-dir", sd, "--copy-scripts", "--invariants", rc=1, twin=b, ro=False)
+    if d:
+        t.eq(sorted(blk(d, "scripts", "copied") or []), ["brain_lock.py", "session_plan.py"], "scripts.copied: only the two session scripts")
+        t.ok(not os.path.exists(os.path.join(b, "scripts", "session_workspace.py")), "session_workspace.py is never copied to a brain")
+        t.eq([blk(d, "scripts", "state"), d.get("needed")], ["ok", ["execute"]], "after the copy only execute is left")
+    # the executor adds the two literals: the brain is up to date and renovation changed no identity counter
+    t.tag = "(renovated) "
+    done = ctx.brain("done", execute=exec_doc(W3, **fx), task=task_doc(W3), art=ok_rows(), scripts={n: read(real_template(n)) for n in FILES})
+    d = both(ctx, t, done, "--skill-dir", sd, "--invariants")
+    if d:
+        t.eq(d.get("needed"), [], "needed")
+        markers_check(t, d)
+        t.eq(d.get("invariants"), inv_before, "--invariants identical before and after (renovation changes no counter)")
+    # the real session_plan.py reads the renovated brain as one implicit session
+    r = subprocess.run([sys.executable, os.path.join(done, "scripts", "session_plan.py"), "--brain", done, "--json"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", env=ctx.env, cwd=ctx.root, timeout=60)
+    try:
+        plan = json.loads(r.stdout)
+    except ValueError:
+        plan = {}
+    t.eq(r.returncode, 0, f"session_plan.py --json exit code (stderr {r.stderr[:80]!r})")
+    t.eq(plan.get("implicit"), True, "session_plan.py --json on the renovated brain prints implicit: true")
+    t.eq(len(plan.get("sessions") or []), 1, "one session")
+    t.tag = "(real template literals) "
+    path = os.path.join(HERE, "execute.md.tmpl")
+    if os.path.isfile(path):
+        text = read(path)
+        t.ok("previous wave of its own session" in text and "brain-lock commit" in text,
+             "the shipped execute.md.tmpl carries both literals the check looks for")
+
+
+STALE_LINEAR = {  # place -> (relative path from the container / brain, stale line)
+    "CLAUDE.md": ("CLAUDE.md", "Merge policy: wave N+1 waits for MR N, one wave at a time."),
+    "README.md": ("ai/ai-brain/README.md", "La ola N+1 espera el MR N antes de arrancar."),
+    "memory": (None, "The next wave starts only after the previous MR is merged."),
+}
+REWORDED = {
+    "CLAUDE.md": "Merge policy: wave N+1 waits for the previous wave of its own session, one open MR per session.",
+    "README.md": "La ola N+1 espera el MR N de su propia sesion antes de arrancar.",
+    "memory": "The next wave starts only after the previous wave of its own session is merged.",
+}
+
+
+def case_stale_linear_merge_rule(ctx, t):
+    """0.25.0 STALE_RULES: the old linear merge rule is a `fix` in memory notes, CLAUDE.md and README.md; text with the session clause is silent."""
+    for tag, texts, want in (("old rule", {k: v[1] for k, v in STALE_LINEAR.items()}, True), ("reworded", REWORDED, False)):
+        t.tag = f"({tag}) "
+        b, c = container_brain(ctx, "lin-" + tag.split()[0])
+        put(os.path.join(c, "CLAUDE.md"), note(texts["CLAUDE.md"]))
+        put(os.path.join(b, "README.md"), note(texts["README.md"]))
+        put_mem(ctx, c, {"merge.md": note(texts["memory"])})
+        d = both(ctx, t, b, rc=1 if want else 0)
+        if not d:
+            continue
+        hits = [(os.path.basename(f.get("file") or ""), f.get("severity")) for f in rules_of(d).get("findings") or []
+                if f.get("id") == "linear-merge-rule"]
+        if want:
+            t.eq(sorted(hits), [("CLAUDE.md", "fix"), ("README.md", "fix"), ("merge.md", "fix")], "linear-merge-rule fires in all three places")
+            t.eq(d.get("needed"), ["rules"], "needed")
+        else:
+            t.eq(hits, [], "the reworded sentence (session clause) is not flagged")
+            t.eq(rules_of(d).get("findings"), [], "no findings at all")
+
+
+OLD_024_SENTENCE = ("the merge is a DoD-human item and wave N+1 starts only after MR N is merged (merge policy: wait). "
+                    "(sentence of references/orchestrator-rule.md at 0.24.x)")
+BRIEF_REPLACEMENT = "a wave waits until its Depends on and the previous wave of its own session are merged"  # templates/renovate-brief.md proposes it
+SHIPPED_024 = (  # the 8 sentences 0.24.1 shipped (git show 57a5b02), each of which must FIRE
+    "(**Claude never merges**; the owner merges, wave N+1 starts after MR N is merged). A missing answer",
+    "  the merge is a DoD-human item and wave N+1 starts only after MR N is merged. The docs repo (ai-brain) and the marketplaces commit and push to main",
+    "  the logged shortcut, MR assigned to the Reviewer with wave N+1 waiting for the merge, no URLs from any agent but the courier.",
+    "- A wave ends with its MR open, pipeline green, simplify pass done and assigned to the Reviewer (`> **Reviewer:**` in execute.md); the merge is a DoD-human item and wave N+1 starts only after MR N is merged (merge policy: wait).",
+    "    DoD-human item and wave N+1 starts only after MR N is merged (§3).",
+    "**Claude never merges.** A wave ends with its MR open, pipeline green, simplify pass done and assigned to the Reviewer (`> **Reviewer:**` above); the merge is a DoD-human item and wave N+1 starts only after MR N is merged (merge policy: wait).",
+    "   {{reviewer_handle}}`); evidence is already decided (handoff `Evidence:`), never re-ask; NEVER merge it — the merge stays a DoD-human item and wave N+1 waits for it.",
+    "Claude never merges: the owner merges, and the next wave starts only after that merge.",
+)
+OWNER_WRAPPED = {  # the session clause on the previous line / on the next line, EN and ES: all SILENT
+    "en prev": "- Merge policy: a wave waits for the previous wave of its own\n  session; wave N+1 waits for MR N.",
+    "en next": "- Merge policy: wave N+1 waits for MR N of the previous wave\n  of its own session; other sessions never block.",
+    "es prev": "- Política: cada ola espera la ola previa de su propia\n  sesión; la ola N+1 espera el MR N.",
+    "es next": "- Política: la ola N+1 espera el MR N de la ola previa\n  de su propia sesión; los MRs de otras sesiones nunca bloquean.",
+}
+
+
+def case_linear_merge_rule_seam(ctx, t):
+    """Seam: `linear-merge-rule` fires on all 8 sentences 0.24.1 shipped, stays silent on every shipped 0.25.0 text read from disk (every .md and
+    .tmpl under the skill, the plugin README and agents; CHANGELOG is history), on the brief replacement and on wrapped owner sentences."""
+    checker = load_checker(ctx)
+    epa = os.path.join(HERE, "..")
+    root = os.path.join(epa, "..", "..")
+    shipped = sorted(os.path.join(dp, f) for dp, _, fs in os.walk(epa) for f in fs if f.endswith((".md", ".tmpl")))
+    shipped += [os.path.join(root, "README.md")] + sorted(glob.glob(os.path.join(root, "agents", "*.md")))
+    hits = lambda text, readme_only=False: [h for h in checker.scan_file(text, False, readme_only) if h[1] == "linear-merge-rule"]
+    t.tag = "(seam) "
+    t.ok(len(shipped) > 20, f"silent-list covers every .md/.tmpl under the skill + README + agents ({len(shipped)} files)")
+    for f in shipped:
+        text = read(f)
+        t.ok(bool(text), f"{os.path.relpath(f, root)} readable")
+        t.eq(hits(text or ""), [], f"linear-merge-rule silent on {os.path.relpath(f, root)}")
+    t.eq(hits(BRIEF_REPLACEMENT), [], "silent on the replacement sentence of renovate-brief.md")
+    t.ok(BRIEF_REPLACEMENT in (read(os.path.join(HERE, "renovate-brief.md")) or ""), "renovate-brief.md proposes the F8 sentence")
+    t.eq(len(SHIPPED_024), 8, "eight 0.24.1 sentences")
+    for i, sent in enumerate(SHIPPED_024, 1):
+        t.eq(len(hits(sent)), 1, f"fires on the 0.24.1 sentence {i}: {sent.strip()[:50]}")
+    for k, text in OWNER_WRAPPED.items():
+        t.eq(hits(text), [], f"silent on the wrapped owner sentence ({k})")
+    t.eq(len(hits(OLD_024_SENTENCE)), 1, "fires on the 0.24.x sentence of orchestrator-rule.md")
+    t.eq(len(hits(OLD_024_SENTENCE, True)), 1, "fires on it in the README-only scan too")
+
+
+def case_corrected_brief_renovation(ctx, t):
+    """A 0.24.x brain sealed by plan-audit, renovated by following the corrected renovate-brief.md SESSIONS line (the two markers land in
+    §1 / §3 / §4 / §2b only; §7 untouched), is up to date and `plan_audit.py --check` still exits 0."""
+    brief, ren = read(os.path.join(HERE, "renovate-brief.md")) or "", read(os.path.join(HERE, "..", "references", "renovate.md")) or ""
+    line = next((l for l in brief.splitlines() if l.lstrip().startswith("SESSIONS")), "")
+    t.tag = "(brief text) "
+    for what, txt in (("renovate-brief.md SESSIONS line", line), ("renovate.md", ren)):
+        t.ok("step-9 sentence" in txt and "brain-lock --brain" in txt and "phase d/e" not in txt and "edit §7" not in txt,
+             f"{what} names the step-9 sentence as a copy place and still has no instruction to edit §7 or phase d/e prompts")
+    t.ok("phase-B bullet" in line and "principle 12" in line and "§7 prompts and the plan-audit seal stay untouched" in line,
+         "the SESSIONS line names §1.12, the §3/§4 places, the §2b phase-B bullet and keeps §7 and the seal untouched")
+    sd = real_skill(ctx)
+    fx = {"skills": {"W2", "W3"}}
+    scripts = {n: read(real_template(n)) for n in FILES}
+    audit = "PLAN-AUDIT: PASS · contradictions 0 · open 0\n\nok\n"
+    b = ctx.brain("sealed", execute=exec_doc(W3, **dict(fx, session_rule=False, brain_lock=False)), task=task_doc(W3),
+                  art=ok_rows(), scripts=scripts, extra={"qa/plan-audit.md": audit})
+    pa = os.path.join(b, "scripts", "plan_audit.py")
+    run = lambda *a: subprocess.run([sys.executable, pa, "--brain", b, *a], capture_output=True, text=True, encoding="utf-8",
+                                    errors="replace", env=ctx.env, cwd=ctx.root, timeout=60)
+    t.tag = "(0.24.x brain) "
+    d = both(ctx, t, b, "--skill-dir", sd, rc=1)
+    if d:
+        t.ok("execute" in (d.get("needed") or []), f"execute needed before the renovation, got {d.get('needed')}")
+    r = run("--seal")
+    t.eq(r.returncode, 0, f"plan_audit --seal exit code ({r.stdout[-80:]!r})")
+    t.eq(run("--check").returncode, 0, "plan_audit --check exit code before the renovation")
+    step9 = "   `brain-lock --brain docs/ai-brain commit -F <msg> --push -- <explicit paths>` (the doc-sync commit; never `add -A`).\n"
+    doc = exec_doc(W3, **fx)
+    mk = PHASE_LINES["brain_lock"]
+    assert mk in doc
+    put(os.path.join(b, "execute.md"), doc.replace(mk, mk + "\n" + step9, 1))  # the literals + the step-9 sentence, §1/§3/§4/§2b only
+    t.tag = "(renovated by the brief) "
+    r = run("--check")
+    t.eq(r.returncode, 0, f"plan_audit --check exit code after the renovation ({r.stdout[-80:]!r})")
+    d = both(ctx, t, b, "--skill-dir", sd)
+    if d:
+        t.eq(d.get("needed"), [], "needed: up to date")
 
 
 CASES = [
@@ -1841,6 +2049,10 @@ CASES = [
     ("scripts_cache_dep", case_scripts_cache_dep),
     ("hooks_review", case_hooks_review),
     ("map_block", case_map_block),
+    ("session_protocol", case_session_protocol),
+    ("stale_linear_merge_rule", case_stale_linear_merge_rule),
+    ("linear_merge_rule_seam", case_linear_merge_rule_seam),
+    ("corrected_brief_renovation", case_corrected_brief_renovation),
 ]
 
 

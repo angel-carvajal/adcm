@@ -38,9 +38,11 @@ For EVERY block in `needed(...)` (state `missing`, `partial`, `unparsed`; RULES:
   Since 0.16.0 `lacks` can name `reviewer-line`, `merge-rule`, `links-once` or the retired merge policy (`auto-` + `merge`, in §3 only).
   Since 0.22.0 `lacks` can name `phase-sessions`, `handoff-token`, `docsync-check`, `plan-audit-check` or `main-thread`: the executor
   copies the matching sentences from the current `execute.md.tmpl` (brief line PHASES) into pending waves' prompts and §1/§2b/§4;
-  executed waves are never re-split or re-audited; once the execute block is ok, run SKILL.md Step 6b once for the pending waves. `--copy-scripts` also brings `plan_audit.py`, `docsync_apply.py` and (0.23.0) `spend_report.py` (thirteen SCRIPTS files: also the handoff template and the two briefs).
+  executed waves are never re-split or re-audited; once the execute block is ok, run SKILL.md Step 6b once for the pending waves. `--copy-scripts` also brings `plan_audit.py`, `docsync_apply.py` and (0.23.0) `spend_report.py` (since 0.25.0 fifteen SCRIPTS files: also the handoff template, the two briefs, and `session_plan.py` + `brain_lock.py`, which siblings: `prompts-regen.py` exits 1 without `session_plan.py`; `status_digest.py` falls back to the single-session output; `session_workspace.py` is never copied to a brain).
   Since 0.23.0 `lacks` can name `spend-report` (no `spend-report --phase` in the phase prompts) or `launch-line` (no `LAUNCH: /model` line): the executor copies them from the current `execute.md.tmpl`/phase prompts.
   Since 0.24.0 `lacks` can name `evidence-ask` (no `mr-evidence capture` literal): the executor copies it from the current `execute.md.tmpl` (§7 phase a step 3a + the VISUAL CHECK evidence paragraph).
+  Since 0.25.0 `lacks` can name `session-rule` (no `previous wave of its own session`: the §1 principle 12, the §3 merge-policy paragraph and the §4 wave-start line) or `brain-lock` (no `brain-lock commit`: the §2b phase-B bullet that carries the `--check` / `--write` / `status-digest` run, plus the §2b step-9 sentence `brain-lock --brain … commit … --push --` that the bullet's "step 9" points at): the executor copies only those places from the current `execute.md.tmpl`; §7 prompts and the plan-audit seal stay untouched.
+  A renovated brain stays IMPLICIT: one unnamed session, no `SESSION:` lines, §7 prompts and the plan-audit seal untouched, behaviour unchanged (the §3 text itself says a wave map with no `Session` column is one implicit session, wave N+1 after MR N). Renovation never plans sessions: «planifica sesiones» is the separate opt-in that re-plans the PENDING waves into sessions and milestones, re-seals plan-audit and prints the workspace commands (`references/sessions.md`).
   Since 0.19.0 `lacks` can name `map-step` (no `map-refresh` call in §2b): the executor writes the template's §1 principle 9
   map sentences, the §2b step 1 **map** field, the step 6 `map-refresh` call and the step 7 wording.
   The executor writes the template's text: the `> **Reviewer:** <handle> (<forge>) · **Merge policy:** wait` line under the Protocol line,
@@ -56,7 +58,7 @@ For EVERY block in `needed(...)` (state `missing`, `partial`, `unparsed`; RULES:
   `courier-preflight <docs_dir> --set-active-account <name>` (declarative when no `url_<name>` family exists).
 - RULES (`needed` on `fix` findings): the checker resolves its targets itself (project memory dir from
   `$CLAUDE_CONFIG_DIR` + the container path, container `CLAUDE.md`/`AGENTS.md`, brain `README.md`; `--memory-dir PATH`
-  overrides, `--no-rules` skips). `fix` → ONE executor with the RULES block; `review` findings go to the owner in the
+  overrides, `--no-rules` skips; the old linear merge rule "wave N+1 waits for MR N", stated without the previous wave of its own session, is a `fix`: `linear-merge-rule`). `fix` → ONE executor with the RULES block; `review` findings go to the owner in the
   final message, untouched. The memory lives outside the repo: never committed.
 - MAP (`needed` on `missing` | `partial`; JSON `blocks.map` = {state, missing, blocks}) never gets an executor: step 1b.
   A brain whose code has no `code-project-context-*` skill gets `MAP n/a`: the map arrives only by a context-generator

@@ -2,7 +2,7 @@
 """renovate_check.py - what does an existing brain lack against the current execution protocol?
 
 Reads <brain>/execute.md, task.md, artifacts.json, scripts/ and map/ and reports, block by block, whether the
-brain carries the current protocol (adcm-toolkits 0.24.1) or what a renovation has to add. Read-only,
+brain carries the current protocol (adcm-toolkits 0.25.0) or what a renovation has to add. Read-only,
 stdlib only, Python >= 3.8, deterministic (no clock, stable ordering, UTF-8 stdout). The only write is
 --copy-scripts; execute.md, task.md, the registry and any memory/CLAUDE.md note are corrected by an executor
 from this report, never by this script.
@@ -27,7 +27,9 @@ Usage
                     stats, text
 
 Blocks (ok | missing | partial | outdated | n/a)
-  SCRIPTS    the thirteen files of scripts/; a file that differs from its template is a project copy
+  SCRIPTS    the fifteen files of scripts/ (since 0.25.0 also session_plan.py and brain_lock.py, which
+             are siblings: prompts-regen.py exits 1 without session_plan.py; status_digest.py falls back to
+             the single-session output; session_workspace.py is never copied to a brain); a file that differs from its template is a project copy
              (`custom`, informational: only a missing file makes the block needed). `cache-dep` (fix):
              a *.py or *.sh directly under scripts/ or .build/ whose text contains the plugin-cache
              path reads a templates copy that a cache purge deletes; JSON `blocks.scripts.cache_dep`
@@ -46,7 +48,8 @@ Blocks (ok | missing | partial | outdated | n/a)
              literal in section 2b (notify-rule); since 0.22.0 the phase protocol literals anywhere in execute.md:
              `One clean session per phase` (phase-sessions), `HANDOFF: <path>` (handoff-token),
              `docsync-apply --check` (docsync-check), `plan-audit --check` (plan-audit-check),
-             `**Main thread:**` (main-thread); the retired
+             `**Main thread:**` (main-thread); since 0.25.0 `previous wave of its own session` (session-rule) and
+             `brain-lock commit` (brain-lock); the retired
              automatic-merge policy text inside section 3 or the section 7 prompt of a pending wave (not a ✅ one) is
              named in `lacks` (`auto-` followed by `merge`). A Reviewer
              value that is still the placeholder adds `· review: reviewer pending → owner sets @handle`
@@ -58,6 +61,8 @@ Blocks (ok | missing | partial | outdated | n/a)
              memory (container = DOCS_DIR minus a trailing [ai|docs]/ai-brain; also the DOCS_DIR-named dir);
              CLAUDE.md and AGENTS.md in the container, <container>/ai and DOCS_DIR; DOCS_DIR/README.md.
              Notes already corrected (`Superseded (protocol`, `<!-- renovate:`) are ignored. Root run only.
+             A renovated brain stays IMPLICIT (one unnamed session, no SESSION lines, section 7 and the
+             plan-audit seal untouched, same behaviour): "planifica sesiones" is the separate opt-in.
   MAP        the reuse map map/utilities.md, patterns.md and where-to-look.md of the checked dir. n/a (never
              needed) when execute.md loads no code-project-context skill: the map is born with it; missing (none
              of the three) | partial (some, or a present map file WITHOUT the `map-refresh: scan` marker) ->
@@ -86,12 +91,13 @@ import shutil
 import sys
 import unicodedata
 
-__version__ = "0.24.1"
+__version__ = "0.25.0"
 TARGET = __version__
 
 SCRIPTS = ("status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl",
            "prompts-regen.py", "prompts-html.tmpl", "courier_preflight.py", "plan_audit.py", "docsync_apply.py",
-           "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md", "spend_report.py")
+           "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md", "spend_report.py",
+           "session_plan.py", "brain_lock.py")
 CACHE_MARK = "plugins" + "/cache/"  # built from parts: this file must not trip its own cache-dep check
 CACHE_FIX = "point the script to the local scripts/*.tmpl copies"
 TYPES = ("executor", "auditor", "researcher", "courier", "digester")
@@ -103,11 +109,13 @@ FLAGS = (("digest_line", "digest-line"), ("last_log_s4", "last-log-s4"), ("next_
          ("map_step", "map-step"), ("notify_rule", "notify-rule"),
          ("phase_sessions", "phase-sessions"), ("handoff_token", "handoff-token"), ("docsync_check", "docsync-check"),
          ("plan_audit_check", "plan-audit-check"), ("main_thread", "main-thread"),
-         ("spend_report", "spend-report"), ("launch_line", "launch-line"), ("evidence_ask", "evidence-ask"))
+         ("spend_report", "spend-report"), ("launch_line", "launch-line"), ("evidence_ask", "evidence-ask"),
+         ("session_rule", "session-rule"), ("brain_lock", "brain-lock"))
 PHASE_LITERALS = (("phase_sessions", "One clean session per phase"), ("handoff_token", "HANDOFF: <path>"),
                   ("docsync_check", "docsync-apply --check"), ("plan_audit_check", "plan-audit --check"),
                   ("main_thread", "**Main thread:**"), ("spend_report", "spend-report --phase"),
-                  ("launch_line", "LAUNCH: /model"), ("evidence_ask", "mr-evidence capture"))
+                  ("launch_line", "LAUNCH: /model"), ("evidence_ask", "mr-evidence capture"),
+                  ("session_rule", "previous wave of its own session"), ("brain_lock", "brain-lock commit"))
 RETIRED = "auto" + "-merge"  # the pre-0.16 policy text, built from parts so grepping for it finds only stale docs
 RETIRED_RX = re.compile(RETIRED.replace("-", "-?"), re.I)
 DOCS_ES = ("propuesta-ejecutiva.md", "plan-maestro.md", "plan-detallado.md")
@@ -605,7 +613,14 @@ STALE_RULES = (
     ('subagent-sends-media', 'fix', r'(?:courier|sub-?agent\w*).{0,50}SendUserFile',
      r'ha(?:s|ve) no|no tiene|not available|cannot|can.t|never|nunca|\bsin\b|main session|sesi[oó]n principal',
      'sub-agents have no SendUserFile: they return MEDIA: unsent paths and the main session sends them'),
+    ('linear-merge-rule', 'fix',  # the pre-0.25 rule: the next wave waits for the previous MR, whatever the session
+     r'\b(?:wave|ola)\s+N\s*\+\s*1\b.{0,50}?\b(?:wait(?:s|ing)?|starts?|espera|arranca|empieza|comienza)\b.{0,40}?\b(?:(?:MR|PR)\s+N\b|merge|it\b)'
+     r'|\b(?:next|siguiente|pr[oó]xima)\s+(?:wave|ola)\b.{0,40}?\b(?:waits?|starts?|espera|arranca|empieza|comienza)\b.{0,40}?\b(?:MR|PR|merge|fusi[oó]n)',
+     r'previous wave of its own session|(?:own|same) session|propia sesi[oó]n|misma sesi[oó]n|implicit session|sesi[oó]n impl[ií]cita|that session|\blane\b|carril|esa sesi[oó]n',
+     'since 0.25.0 a wave waits for its deps and the previous wave of its own session; other sessions\' open MRs never block '
+     '(a wave map with no Session column is one implicit session, where the old linear rule still holds)'),
 )
+README_RULES = ('old-version', 'linear-merge-rule')  # the only rules the brain README is scanned for
 FILE_LEVEL, QUIET_RULES = 'prompts-only-regen', ('prompts-only-regen', 'plans-by-hand')
 IGNORED_NAME = re.compile(r'renovate|refresh-01[4-9]', re.I)
 INDEX_LINK = re.compile(r'^\s*-\s*\[[^\]]*\]\([^)]*\)\s*')
@@ -615,7 +630,7 @@ def fold(s):
     return re.sub(r'[\W_]+', ' ', s.lower()).strip()
 
 
-def scan_file(text, hook, only_version):
+def scan_file(text, hook, readme_only):
     """[(line, rule id, severity, snippet)] of one file. Skipped: a correction note (a line starting
     `Superseded (protocol` plus the indented / `(line` lines after it; everything after `<!-- renovate:`) and
     any finding whose first 40 folded snippet chars a note of the same file quotes. `hook`: MEMORY.md index,
@@ -643,7 +658,7 @@ def scan_file(text, hook, only_version):
     body = '\n'.join(t for _, t in act)
     quiet = re.search(r'0\.1[4-9]\.\d', body) or re.search(r'(?:regen|plans\.html)\W{0,12}none\b', body)
     for k, (rid, sev, rx, skp, corr) in enumerate(STALE_RULES):
-        if (only_version and rid != 'old-version') or (quiet and rid in QUIET_RULES):
+        if (readme_only and rid not in README_RULES) or (quiet and rid in QUIET_RULES):
             continue
         hits = [(n, t, m) for n, t in act for m in [re.search(rx, t, re.I)] if m]
         if rid == FILE_LEVEL:  # one finding per file (first mention), unless the file also says plans regenerate
@@ -652,6 +667,14 @@ def scan_file(text, hook, only_version):
             hits = [h for h in hits if not re.search(r'0\.1[4-9]', h[1])
                     and not re.search(r'\b(?:vigente|current|target)\b', h[1][h[2].end():h[2].end() + 40], re.I)
                     and not re.search(r'\b(?:MCP|HTTP|TLS|SSH|OAuth|git)\b', h[1][max(0, h[2].start() - 25):h[2].start()], re.I)]
+        elif rid == 'linear-merge-rule':  # the session clause may sit on the previous or the next wrapped line
+            opens = lambda x: re.match(r'\s*(?:[-*|#]|\d+\.)', x)  # a bullet, table row, heading or numbered item starts a new block
+            ctx = {}
+            for j, (n, own) in enumerate(act):
+                prev = act[j - 1][1] if j and act[j - 1][0] == n - 1 and not opens(own) else ''
+                nxt = act[j + 1][1] if j + 1 < len(act) and act[j + 1][0] == n + 1 and not opens(act[j + 1][1]) else ''
+                ctx[n] = ' '.join((prev, own, nxt))
+            hits = [h for h in hits if not re.search(skp, ctx[h[0]], re.I)]
         elif skp:
             hits = [h for h in hits if not re.search(skp, h[1], re.I)]
         for n, t, m in hits:
@@ -693,7 +716,7 @@ def rules_block(brain, args):
         mdirs = [d for d in (os.path.join(proj, re.sub(r'[^A-Za-z0-9]', '-', n), 'memory') for n in names)
                  if os.path.realpath(d).startswith(os.path.realpath(proj) + os.sep)]
     mdirs = [d for k, d in enumerate(mdirs) if os.path.isdir(d) and os.path.realpath(d) not in map(os.path.realpath, mdirs[:k])]
-    srcs = []  # (path, shown, hook text only, version rule only, is CLAUDE.md/AGENTS.md)
+    srcs = []  # (path, shown, hook text only, README rules only, is CLAUDE.md/AGENTS.md)
     for d in mdirs:
         try:
             listing = sorted(n for n in os.listdir(d) if n.endswith('.md') and not IGNORED_NAME.search(n))
@@ -708,7 +731,7 @@ def rules_block(brain, args):
             srcs.append((os.path.join(base, n), os.path.join(base, n), False, False, True))
     srcs.append((os.path.join(brain, 'README.md'),) * 2 + (False, True, False))
     done = set()
-    for path, shown, hook, ver, claude in srcs:
+    for path, shown, hook, readme_only, claude in srcs:
         real = os.path.realpath(path)
         guarded = os.path.dirname(real) in cfgs and os.path.basename(real).lower() in ('claude.md', 'agents.md', 'orchestrator.md')
         text = None if real in done or guarded else read_text(path)  # a config dir's own instruction files are never targets
@@ -717,7 +740,7 @@ def rules_block(brain, args):
         done.add(real)
         block['files_scanned'] += 1
         block['claude_files'] += claude
-        for n, rid, sev, snip in scan_file(text, hook, ver):
+        for n, rid, sev, snip in scan_file(text, hook, readme_only):
             info = next(r for r in STALE_RULES if r[0] == rid)
             block['findings'].append({'file': shown, 'line': n, 'id': rid, 'severity': sev, 'snippet': snip,
                                       'correction': info[4].replace('<target>', TARGET)})

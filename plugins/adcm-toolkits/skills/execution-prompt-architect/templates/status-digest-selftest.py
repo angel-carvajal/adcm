@@ -1748,7 +1748,7 @@ GOLDEN_SHORT = (
 
 
 def case_golden_single_session(ctx, t):
-    """The single-session digest equals, byte for byte, what the pre-session-lanes script (0.24.1) printed."""
+    """The single-session digest equals, byte for byte, what the pre-session-lanes script (0.24.x) printed."""
     b = golden_brain(ctx)
     r = ctx.run(b, "--no-git")
     t.eq(r.rc, 0, "exit")

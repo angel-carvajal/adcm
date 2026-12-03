@@ -1,5 +1,32 @@
 # Changelog — adcm-toolkits
 
+## 0.25.0 — 2026-12-03
+
+- **Parallel sessions.** A plan can split its waves into session lanes named `<Project>-<Goal>`. The wave map gains `Session` and `Milestone` columns,
+  the plan gains `Sessions` and `Milestones` tables and a `Max sessions` limit. Start rule D4: a wave starts when every wave in its `Depends on` is merged
+  and the previous wave of its own session is merged; other sessions' open MRs never block. Claude still never merges, and a single-session plan (no
+  `Session` column) is one implicit session that behaves exactly as before. Why: independent goals queued behind one linear MR chain.
+- **New launchers.** `session-plan` (`session_plan.py`: `--check`, `--json`, `--stamp`), `session-workspace` (`session_workspace.py`: full clones per session with
+  identity, pre-push hook, `ai-brain` symlink, local settings and a memory link; owner-run, never copied into a brain) and `brain-lock`
+  (`brain_lock.py`: `run` and `commit --push` behind one flock per brain, exit 75 when busy).
+- **status-digest per session.** PHASE, SPEND and STALE per session, `--session`, the session inferred from the cwd, `--prompt Wx` from that wave's
+  newest handoff; an ambiguous `--prompt` exits 1 with the candidates. Single-session output stays byte-identical.
+- **prompts.html v5 and plans.html v5.** `prompts.html` is data-driven, with a session timeline, a wave picker and phase tabs, and is rebuilt whole on every
+  run: hand edits to the hero are lost. Both pages are full width and the Gantt groups lanes by `Session`.
+- **Shared brain behind brain-lock.** The plan-audit seal, the `docsync-apply` writes (exit 75 when the lock is busy) and the courier's step 7 commit go
+  through the lock, re-entrant under `brain-lock run`; phase closes print `--prompt Wx`; plan-audit gains cross-check 9.
+- **renovate.** `SCRIPTS` goes from 13 to 15 files (`session_plan.py`, `brain_lock.py`; `session_workspace.py` is never copied). The `EXECUTE` block gains
+  the flags `session-rule` and `brain-lock`; the `RULES` block gains the finding `linear-merge-rule` (the pre-0.25 "wave N+1 waits for MR N" sentence) in
+  memory notes, CLAUDE.md and the brain README. A renovated brain stays implicit; «planifica sesiones» is the opt-in. The selftest gains a seam case: the rule
+  is silent on the shipped texts read from disk and fires on the 0.24.x sentence.
+- **Skill text.** `execution-prompt-architect`: Step 4b, the section "Planifica sesiones", `references/sessions.md` (the canon), `orchestrator-rule.md`
+  and `project-structure.md`. The description gains the triggers 'planifica sesiones' and 'plan sessions' and keeps 'batch migration plan' and 'plan por lotes' (non-trigger prose shortened to fit 1,024 characters).
+- **Version constants.** `plugin.json`, the `execute.md.tmpl` Protocol line and the version strings of `courier_preflight.py`, `renovate_check.py`,
+  `status_digest.py` and the renovate selftest read 0.25.0. Selftest-all: 27 suites.
+- **Upgrade.** Update the marketplace and the plugin, then reload. A brain owner runs "Renueva el brain al protocolo vigente" (copies the two session
+  scripts, adds `session-rule` and `brain-lock` to `execute.md`, corrects the linear merge sentence); the brain stays a single implicit session.
+  Unchanged: Claude never merges, the hooks, the agent budget of 20 per session, single-session plans and their digest output.
+
 ## 0.24.1 — 2026-11-24
 
 - **Fix: mr-evidence and explainer-record exited on Google Fonts.** The host guard now lets GET stylesheet/font requests to `fonts.googleapis.com` and

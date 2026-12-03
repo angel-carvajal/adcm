@@ -278,7 +278,7 @@ call: you brief, launch, read RETURNs and decide; you never write or edit a doc,
 1. `status-digest --brain {{docs_dir}}`: the newest handoff of {{Wx}} must say `Next phase: d` (phase b PASS, phase a on a
    NO-gate plain wave, or phase c on an advisory wave); read ONLY it; list the wave's handoffs with `ls {{docs_dir}}/handoffs/{{Wx}}-*`.
 2. Assign the MR to `{{reviewer_handle}}` (`glab mr update <N> --assignee {{reviewer_handle}}` | `gh pr edit <N> --add-reviewer
-   {{reviewer_handle}}`); evidence is already decided (handoff `Evidence:`), never re-ask; NEVER merge it — the merge stays a DoD-human item and wave N+1 waits for it.
+   {{reviewer_handle}}`); evidence is already decided (handoff `Evidence:`), never re-ask; NEVER merge it — the merge stays a DoD-human item and the next wave of its own session (and its dependents) wait for it.
 AGENT BUDGET: max 20 in this session (normally 3): the doc-sync executor, {{the skill-sync executor,}} one courier per batch.
 3. Doc-sync phase A: ONE `adcm-toolkits:executor` (`sonnet`) with `{{docs_dir}}/scripts/docsync-brief.md` filled — scratch
    folder `<scratchpad>/docsync-{{Wx}}`, the handoff paths, the gate report paths, the facts (MR id, pipeline, verdicts),

@@ -26,7 +26,7 @@ The plugin's hooks impose these; the reason a denial prints names the way out. D
 - `merge-guard` (PreToolUse): merge commands and merge APIs are denied; Claude never merges.
 - `artifact-guard` (Stop): the links block appears once per delivery close, as the last lines, from the last courier RETURN.
 - Not enforced by any hook, so they stay rules: the agent budget and roles, the model on every call, briefs of at most 40 lines,
-  the logged shortcut, MR assigned to the Reviewer with wave N+1 waiting for the merge, no URLs from any agent but the courier.
+  the logged shortcut, MR assigned to the Reviewer with the next wave waiting for the merge of its `Depends on` and of the previous wave of its own session, no URLs from any agent but the courier.
 
 ## Exceptions (three, nothing else)
 
@@ -45,7 +45,7 @@ The plugin's hooks impose these; the reason a denial prints names the way out. D
 
 ## Merge, links, media
 
-- A wave ends with its MR open, pipeline green, simplify pass done and assigned to the Reviewer (`> **Reviewer:**` in execute.md); the merge is a DoD-human item and wave N+1 starts only after MR N is merged (merge policy: wait).
+- A wave ends with its MR open, pipeline green, simplify pass done and assigned to the Reviewer (`> **Reviewer:**` in execute.md); the merge is a DoD-human item and a wave starts only when every wave in its `Depends on` is merged and the previous wave of its own session is merged (merge policy: wait; other sessions' open MRs never block; a plan without a Session column behaves as before: wave N+1 starts after MR N is merged).
   The docs repo (ai-brain) and the marketplaces commit and push to main directly.
 - The links block is the last RETURN's block of the last courier, pasted once per delivery close. Progress turns, 'Para ti' notes, answers and audits carry no links and no `=== LINKS ===` marker. No agent other than the courier returns URLs.
 - Media: a sub-agent cannot load SendUserFile, so it returns `MEDIA: unsent: <paths>`. The main session sends them with SendUserFile by path WITHOUT opening them

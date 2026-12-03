@@ -32,6 +32,10 @@ layout. A brand-new client is registered the same day as a `directory` marketpla
     └── <project-b>/         ← own git repo — another engineering project
 ```
 
+**Session workspaces.** A brain planned with sessions (`references/sessions.md`) gives each non-`main` session its own folder of FULL clones,
+`<container>/projects/<Session>/<repo>/` (`<Session>` = `<Project>-<Goal>`; created by `session-workspace --create --apply`, never copied to a
+brain). The main clones stay in `projects/<repo>/`, and a session whose Workspace is `main` keeps working in them.
+
 Some containers use a different grouping name (`p-engineering/`, `engineering/`) or —
 in single-app businesses — a directly-named repo at container level (e.g. `web/`).
 `projects/` is the default for new containers. **Git lives PER project, never at the
@@ -70,12 +74,13 @@ a no-op. A symlink satisfies the check — create it in the SAME session that cr
 4. **Each engineering project gets a gitignored symlink to the brain**:
    `ln -s ../../ai/ai-brain ai-brain` from the project root — or, when the project is a
    MODULE with lazy doc, `ln -s ../../ai/ai-brain/modules/<mod> ai-brain` (depth
-   matches nesting). This
+   matches nesting). A clone inside a session workspace sits one level deeper, so its link carries one more
+   `../` (`../../../ai/ai-brain`; `session-workspace` computes it). This
    keeps relative paths (`ai-brain/execute.md`, `ai-brain/docs/SPEC.md`) resolving
    locally in build sessions, while the brain versions independently. Doc changes made
    through the symlink are committed in the **ai-brain repo**, never in the code repo.
 5. **Execution sessions start in the specific project repo**
-   (`<container>/projects/<project>/`), not in the container. Wave prompts must name
+   (`<container>/projects/<project>/`, or `<container>/projects/<Session>/<repo>/` in a session workspace), not in the container. Wave prompts must name
    that path explicitly.
 6. **Marketplaces live under `<container>/ai/`**, one repo per marketplace, each with
    `.claude-plugin/marketplace.json` + `plugins/<plugin>/skills/<skill>/`. Naming:
