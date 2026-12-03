@@ -573,10 +573,39 @@ Legacy brains (one prompt per wave) keep the `[PARTIAL]` logbook entry with its 
 
 ## 5. Wave map (identity; fine ORDER is set by task.md)
 
-| Wave | Tasks | Gate | Skills to load | Base branch | Depends on |
-|---|---|---|---|---|---|
-| **W1** | {{ids}} | — | {{skills}} | {{branch}} | — |
-| **W2** | {{ids}} | ⚠ | {{skills}} | {{branch}} | W1 |
+| Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |
+|---|---|---|---|---|---|---|---|
+| **W1** | {{ids}} | — | {{skills}} | {{branch}} | Acme-Base | H1 | — |
+| **W2** | {{ids}} | ⚠ | {{skills}} | {{branch}} | Acme-Quoter | H2 | W1 |
+
+{{Sessions (optional). A single-session plan OMITS the Session and Milestone columns (and, in
+execute.md §5, the Sessions and Milestones tables): implicit mode, behaves as before. With the
+columns, EVERY wave carries a Session and a Milestone, done waves included. Both go immediately
+BEFORE `Depends on`. Session name = `<Project>-<Goal>` (also its folder name). Milestones are
+H1, H2, …; H0 is the implicit start. A wave belongs to the stage whose milestone closes it.}}
+
+> **Max sessions:** {{n}}
+
+### Sessions
+
+| Session | Goal | Repos | Workspace | Preview |
+|---|---|---|---|---|
+| Acme-Base | {{goal}} | {{repo_a, repo_b}} | main | {{preview_key}} |
+| Acme-Quoter | {{goal}} | {{repo_a, repo_b}} | own | {{preview_key}} |
+| Acme-Docs | {{brain-only lane}} | — | — | — |
+
+### Milestones
+
+| Milestone | Title | Exit |
+|---|---|---|
+| H1 | {{title}} | W1 merged |
+| H2 | {{title}} | W2, W3 merged |
+
+{{Workspace: `own` (default) = `projects/<Session>/<repo>/`; `main` = the session stays in the main
+clones `projects/<repo>/`; AT MOST ONE session is `main` (on a re-plan, the one holding waves
+already started 🔄). A brain-only lane has `—` for Repos, Workspace and Preview (no MR: "merged"
+= wave ✅). Milestone Exit lists the waves that must be merged. Max sessions caps the sessions
+active in one stage. Omit this whole block (and the two columns above) in a single-session plan.}}
 
 ## 6. Attack checklists (adversarial verification per gate)
 

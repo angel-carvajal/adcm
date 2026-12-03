@@ -4,35 +4,24 @@
 Usage:
   python3 prompts-regen-selftest.py [--script PATH] [--only NAME] [--keep]
 
-Builds one throwaway `tempfile` tree per case (a brain dir holding execute.md with a §7 and,
-where needed, a hand-made prompts.html), runs prompts-regen.py as a subprocess
-(`WAVE_IDS OUT --brain <dir> [flags]`, PYTHONDONTWRITEBYTECODE=1) and prints
-`PASS|FAIL|SKIP <case> [- why]`. Exit code 1 when any case FAILs.
+Builds one throwaway `tempfile` tree per case: a `bin/` dir holding a COPY of the script (plus plan_audit.py)
+and a minimal stand-in `prompts-html.tmpl` that honours the v5 template contract, so the suite never depends
+on the real template's CSS or renderer; a brain dir holding execute.md (and task.md where needed); and a
+session-plan JSON handed over with `--session-json` (the subprocess path is tested with a stub
+`session_plan.py`). The script runs as a subprocess and prints `PASS|FAIL|SKIP <case> [- why]`.
 
-What is asserted (on the generated nav + cards, never pixel output):
-  - ids with a lowercase suffix (W2a, W2b) are distinct from W2: nav entry, card id and pre id;
-  - several deliveries under one wave (`## Entrega N` / `## Delivery N` + a fence each) become one
-    <pre> + copy button + <h3> each, a following `## Notas` / appendix fence is not absorbed, and a
-    wave with ONE headingless fence renders byte-identical to the pre-change single-prompt card;
-  - a `**bold**` status renders one <strong>, never an escaped one;
-  - a non-prompt fence (```bash) before the ```text prompt is skipped, and a `## ` line inside a fence
-    (that one or the prompt's own) never ends the wave; a prompt-less wave whose §7 header has no
-    status takes its glyph (badge + nav mark) from the task.md wave map;
-  - `--closed summary` (default) drops <pre> and the copy button of closed waves (keeps nav entry,
-    badge and a localized "closed wave" text) and keeps them for pending ones; `--closed full` is
-    the pre-change render; with no closed wave summary and full are byte-identical;
-  - --init with the template missing exits 2 with a message; --init --check never creates the file;
-    --check is 0 after a build and a rebuild is byte-identical.
+Asserted: the `prompts-data` JSON blob (waves, phases, `open`, `cd`, deliveries, `--closed summary|full`,
+project name precedence, the embedded plan) and the contract hooks only (`<html lang>`, `{{PROJECT_NAME}}`,
+the `shell v5` marker before `<style>`, sections intro/timeline/picker, the blob's escaping), plus the CLI:
+--init, --check (bytes; lists the waves whose JSON changed), two runs byte-identical, v1-v4 pages rebuilt
+whole, v5 pages accepted, the plan-audit gate and the session-plan gate (errors, sibling missing).
 
-Header convention used by the fixtures: `### Wave <ID> — <title> — <glyph> <status text>` (the
-glyph only counts as a status after a " — " separator, see prompts-regen.py). Fixtures are
-generic (project "Acme"). The script under test defaults to the prompts-regen.py next to this
-file (its prompts-html.tmpl must sit beside it); pass --script to test another copy. --keep leaves
-the temp trees on disk.
+Fixtures use `### Wave <ID> — <title> — <glyph> <status text>`; names are Acme-... only. --keep leaves the temp trees.
 """
 import argparse
+import glob
 import hashlib
-import html
+import json
 import os
 import re
 import shutil
@@ -42,10 +31,24 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATUS = {"✅": "✅ DONE", "☐": "☐ pending", "🔄": "🔄 IN PROGRESS", "⛔": "⛔ BLOCKED"}
-CLS = {"✅": "ok", "☐": "pending", "🔄": "blocked", "⛔": "blocked"}
-MARK = {"✅": " ✅", "☐": "", "🔄": " ★", "⛔": " ⛔"}
-COPY = {"es": "Copiar prompt", "en": "Copy prompt"}
 BIG = "lorem ipsum dolor sit amet consectetur\n" * 700  # ~27 KB prompt body
+
+STAND_IN = """<!-- stand-in doc comment mentioning {{DATA_JSON}} and {{PROJECT_NAME}}: never part of the page -->
+<!DOCTYPE html>
+<html lang="{{LANG}}">
+<head><meta charset="utf-8"><title>Prompts {{PROJECT_NAME}}</title>
+<!-- prompts-html shell v5 -->
+<style>body{margin:0}</style></head>
+<body><h1>{{PROJECT_NAME}}</h1>
+<section id="intro"></section><section id="timeline"></section><section id="picker"></section>
+<script type="application/json" id="prompts-data">{{DATA_JSON}}</script>
+</body></html>
+"""
+STUB_PLAN_PY = """import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+sys.stdout.write(open(os.path.join(here, 'stub-plan.json'), encoding='utf-8').read())
+sys.exit(int(os.environ.get('STUB_RC', '0')))
+"""
 
 
 class Skip(Exception):
@@ -54,19 +57,37 @@ class Skip(Exception):
 
 # ------------------------------------------------------------------ harness
 class R:
-    """One prompts-regen run."""
-
     def __init__(self, p):
         self.rc, self.out, self.err = p.returncode, p.stdout, p.stderr
         self.text = p.stdout + p.stderr
 
 
+def implicit_plan(ids, **over):
+    plan = {"implicit": True, "max_sessions": None, "root": "~/acme", "errors": [], "warnings": [], "total": len(ids),
+            "sessions": [{"id": "Acme", "goal": "", "repos": [], "preview": None, "cwd": "~/acme/brain", "lane": 0}],
+            "milestones": [],
+            "waves": [{"id": w, "title": "", "session": "Acme", "milestone": None, "duration": 1, "start": n, "end": n + 1,
+                       "deps": [], "waits": [], "status": "☐", "ready": True, "cwd": "~/acme/brain"}
+                      for n, w in enumerate(ids)],
+            "edges": []}
+    plan.update(over)
+    return plan
+
+
 class Ctx:
     def __init__(self, script, root):
-        self.script, self.root = script, root
+        self.root = root
         self.env = dict(os.environ)
-        self.env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1",
-                         "HOME": root})
+        self.env.update({"PYTHONDONTWRITEBYTECODE": "1", "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1", "HOME": root})
+        self.bin = os.path.join(root, "bin")
+        os.makedirs(self.bin)
+        self.script = os.path.join(self.bin, "prompts-regen.py")
+        shutil.copyfile(script, self.script)
+        for sib in ["plan_audit.py"] + [os.path.basename(p) for p in glob.glob(os.path.join(HERE, "brain_lock.py"))]:
+            if os.path.isfile(os.path.join(HERE, sib)):
+                shutil.copyfile(os.path.join(HERE, sib), os.path.join(self.bin, sib))
+        with open(os.path.join(self.bin, "prompts-html.tmpl"), "w", encoding="utf-8") as fh:
+            fh.write(STAND_IN)
 
     def path(self, rel):
         return os.path.join(self.root, *rel.split("/"))
@@ -85,10 +106,6 @@ class Ctx:
         with open(p, encoding="utf-8") as fh:
             return fh.read()
 
-    def sha(self, rel):
-        with open(self.path(rel), "rb") as fh:
-            return hashlib.sha256(fh.read()).hexdigest()
-
     def brain(self, name, execute_md, task_md=None):
         os.makedirs(self.path(name), exist_ok=True)
         self.write(f"{name}/execute.md", execute_md)
@@ -96,8 +113,12 @@ class Ctx:
             self.write(f"{name}/task.md", task_md)
         return self.path(name)
 
-    def run(self, ids, out, brain, *flags, script=None):
+    def run(self, ids, out, brain, *flags, script=None, plan="auto"):
         cmd = [sys.executable, script or self.script, ids, self.path(out), "--brain", brain] + list(flags)
+        if plan == "auto":
+            plan = implicit_plan(ids.split(","))
+        if plan is not None:
+            cmd += ["--session-json", self.write("plan.json", json.dumps(plan))]
         p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                            env=self.env, cwd=self.root, timeout=60)
         return R(p)
@@ -146,198 +167,145 @@ def execute_md(*blocks):
             "## 7. Wave prompts (instantiated, copy-paste)\n\n" + "\n\n".join(blocks) + "\n")
 
 
-def legacy_card(wid, title, glyph, body, lang="es"):
-    """The pre-change single-prompt card, literally (header, badge, h2, one button, one pre)."""
-    low = wid.lower()
-    return (f'<section class="card" id="{low}">\n'
-            f'<header class="card-h"><div><span class="tid">{wid}</span> '
-            f'<span class="badge {CLS[glyph]}">{html.escape(STATUS[glyph], quote=False)}</span>\n'
-            f'<h2>{html.escape(title, quote=False)}</h2></div>\n'
-            f'<button class="copy" data-target="pre-{low}">{COPY[lang]}</button></header>\n'
-            f'<pre id="pre-{low}"><code>{html.escape(body, quote=False)}</code></pre>\n'
-            f'</section>')
+def v4_page(project="Acme", cards=(), extra=""):
+    """A pre-v5 page: shell v4 marker, `<title>Prompts X</title>`, one old card per (id, tid, title)."""
+    body = "".join(f'<section class="card" id="{i}">\n<header class="card-h"><div><span class="tid">{t}</span> '
+                   f'<span class="badge pending">☐</span>\n<h2>{h}</h2></div></header>\n</section>\n' for i, t, h in cards)
+    return (f'<!DOCTYPE html><html lang="es"><head><title>Prompts {project}</title>\n<!-- prompts-html shell v4 -->\n'
+            f'<style>body{{margin:0}}</style></head><body>{extra}<main>{body}</main></body></html>\n')
 
 
 # ------------------------------------------------------------------ output helpers
-def card(out, low):
-    m = re.search(rf'<section class="card" id="{re.escape(low)}">.*?</section>', out, re.S)
-    return m.group(0) if m else ""
+BLOB = re.compile(r'<script type="application/json" id="prompts-data">(.*?)</script>', re.S)
 
 
-def card_ids(out):
-    return re.findall(r'<section class="card" id="([^"]+)"', out)
+def blob(text):
+    m = BLOB.search(text or "")
+    return json.loads(m.group(1)) if m else None
 
 
-def nav(out):
-    return re.findall(r'<a class="nav-a" href="#([^"]+)">(.*?)</a>', out)
+def W(d, wid):
+    return next((w for w in (d or {}).get("waves", []) if w["id"] == wid), None)
 
 
-def pres(card_html):
-    """[(id, body)] of the <pre> blocks of one card."""
-    return re.findall(r'<pre[^>]*\bid="([^"]+)"[^>]*>\s*<code>(.*?)</code>\s*</pre>', card_html, re.S)
+def texts(w):
+    return [x["text"] for ph in w["phases"] for x in ph["deliveries"]]
 
 
-def copy_targets(card_html):
-    tags = re.findall(r"<button\b[^>]*>", card_html)
-    return [re.search(r'data-target="([^"]+)"', b).group(1) for b in tags
-            if "copy" in b and re.search(r'data-target="([^"]+)"', b)]
-
-
-def badge(card_html):
-    m = re.search(r'<span class="badge [^"]*">(.*?)</span>', card_html, re.S)
-    return m.group(1) if m else None
-
-
-def build(ctx, ids, md, name="brain", out="prompts.html", *flags):
-    r = ctx.run(ids, out, ctx.brain(name, md), "--init", *flags)
-    return r, ctx.read(out)
+def build(ctx, ids, md, name="brain", out="prompts.html", *flags, plan="auto"):
+    r = ctx.run(ids, out, ctx.brain(name, md), "--init", *flags, plan=plan)
+    t = ctx.read(out)
+    return r, blob(t), t
 
 
 # ------------------------------------------------------------------ cases
+def case_contract_hooks(ctx, t):
+    r, d, out = build(ctx, "W1", execute_md(wave("W1", "Alpha", "☐", "B")), "brain", "prompts.html", "--lang", "en",
+                      "--project", "Acme <Q> & Co")
+    t.eq(r.rc, 0, "exit code: " + r.text[:120])
+    t.has(out, '<html lang="en">', "{{LANG}} substituted")
+    t.has(out, "<title>Prompts Acme &lt;Q&gt; &amp; Co</title>", "{{PROJECT_NAME}} substituted, HTML-escaped")
+    t.ok(re.search(r"<!-- prompts-html shell v5 -->\s*<style>", out) is not None, "shell marker right before <style>")
+    for sec in ("intro", "timeline", "picker"):
+        t.has(out, f'id="{sec}"', f"section {sec}")
+    t.lacks(out, "{{", "no placeholder left")
+    t.lacks(out, "stand-in doc comment", "the template's leading doc comment is not part of the page")
+    t.eq(len(BLOB.findall(out)), 1, "exactly one data blob")
+    t.eq((d["v"], d["lang"], d["project"]), (5, "en", "Acme <Q> & Co"), "blob header")
+    t.eq(list(d), ["v", "lang", "project", "plan", "waves"], "blob key order")
+    t.eq(d["plan"], implicit_plan(["W1"]), "the session plan is embedded as given")
+
+
 def case_ids_lowercase_suffix(ctx, t):
-    md = execute_md(wave("W2a", "A", "✅", "BODY-A <1> & x"),
-                    wave("W2b", "B", "☐", "BODY-B"),
-                    wave("W2", "C", "🔄", "BODY-C"))
-    r, out = build(ctx, "W2a,W2b,W2", md)
-    t.eq(r.rc, 0, "exit code (default --closed)")
-    t.eq(nav(out), [("w2a", "W2a ✅"), ("w2b", "W2b"), ("w2", "W2 ★")], "nav entries: three distinct ids, in list order")
-    t.eq(card_ids(out), ["w2a", "w2b", "w2"], "card ids")
-    t.has(badge(card(out, "w2a")), "DONE", "W2a badge carries its own status")
-    t.has(card(out, "w2a"), "<h2>A</h2>", "W2a title")
-    t.eq([(i, b) for i, b in pres(card(out, "w2b"))], [("pre-w2b", "BODY-B")], "W2b prompt (pending: kept)")
-    t.eq([(i, b) for i, b in pres(card(out, "w2"))], [("pre-w2", "BODY-C")], "W2 prompt (in progress: kept)")
-    # full render: every id keeps its own pre, none borrows the neighbour's body
-    r, full = build(ctx, "W2a,W2b,W2", md, "brain-full", "full.html", "--closed", "full")
-    t.eq(r.rc, 0, "exit code (--closed full)")
-    t.eq([i for i, _ in pres(full)], ["pre-w2a", "pre-w2b", "pre-w2"], "pre ids (--closed full)")
-    t.eq(pres(card(full, "w2a")), [("pre-w2a", "BODY-A &lt;1&gt; &amp; x")], "W2a own prompt, escaped")
-    t.eq(copy_targets(card(full, "w2a")), ["pre-w2a"], "W2a copy button")
-    t.lacks(card(full, "w2"), "BODY-A", "W2 does not absorb W2a's prompt")
-    t.lacks(card(full, "w2"), "BODY-B", "W2 does not absorb W2b's prompt")
+    md = execute_md(wave("W2a", "A", "✅", "BODY-A <1> & x"), wave("W2b", "B", "☐", "BODY-B"), wave("W2", "C", "🔄", "BODY-C"))
+    r, d, out = build(ctx, "W2a,W2b,W2", md, "brain", "prompts.html", "--closed", "full")
+    t.eq(r.rc, 0, "exit code")
+    t.eq([w["id"] for w in d["waves"]], ["W2a", "W2b", "W2"], "three distinct waves, in list order")
+    t.eq([w["status"] for w in d["waves"]], ["✅", "☐", "🔄"], "own statuses")
+    t.eq([texts(W(d, i)) for i in ("W2a", "W2b", "W2")], [["BODY-A <1> & x"], ["BODY-B"], ["BODY-C"]],
+         "each wave keeps its own prompt (full)")
+    t.eq([W(d, i)["title"] for i in ("W2a", "W2b", "W2")], ["A", "B", "C"], "titles")
+    t.eq(W(d, "W2")["phases"][0]["p"], None, "legacy wave: one phase with p null")
+    t.eq(W(d, "W2")["open"], None, "legacy wave: open null")
 
 
 def case_multi_delivery(ctx, t):
-    w3, w5 = "BODY-W3 <x> & y", "BODY-W5"
     md = execute_md(
-        wave("W3", "Gamma", "☐", w3),
+        wave("W3", "Gamma", "☐", "BODY-W3"),
         wave("W4", "Delta", "☐", ("## Entrega 1 — backend", "BODY-W4-A"), ("## Entrega 2 — frontend", "BODY-W4-B")),
         "## Notas\n\nNotes about W4.\n\n" + fence("NOTES-FENCE-MARKER"),
-        wave("W5", "Omega", "☐", w5),
+        wave("W5", "Omega", "☐", "BODY-W5"),
         "## 8. Apéndice\n\n" + fence("APPENDIX-FENCE-MARKER"))
-    r, out = build(ctx, "W3,W4,W5", md)
+    r, d, out = build(ctx, "W3,W4,W5", md)
     t.eq(r.rc, 0, "exit code")
-    c4 = card(out, "w4")
-    p4 = pres(c4)
-    t.eq([b for _, b in p4], ["BODY-W4-A", "BODY-W4-B"], "W4: two <pre>, one per delivery, in order")
-    ids = [i for i, _ in p4]
-    t.ok(len(set(ids)) == len(ids) == 2, f"W4: pre ids are distinct, got {ids}")
-    targets = copy_targets(c4)
-    t.ok(all(targets.count(i) == 1 for i in ids), f"W4: each <pre> has exactly one copy button targeting it, got {targets}")
-    t.ok(all(x in ids for x in targets), f"W4: every copy button targets a <pre> of the card, got {targets}")
-    heads = [re.sub(r"<[^>]+>", "", h) for h in re.findall(r"<h3[^>]*>(.*?)</h3>", c4, re.S)]
-    t.ok(any("Entrega 1" in h for h in heads) and any("Entrega 2" in h for h in heads),
-         f"W4: an <h3> per delivery heading, got {heads}")
-    if "Entrega 1" in c4 and "Entrega 2" in c4 and "BODY-W4-A" in c4 and "BODY-W4-B" in c4:
-        t.ok(c4.index("Entrega 1") < c4.index("BODY-W4-A") < c4.index("Entrega 2") < c4.index("BODY-W4-B"),
-             "W4: heading, prompt, heading, prompt order")
-    t.has(c4, "<h2>Delta</h2>", "W4 keeps its title in the <h2>")
+    t.eq(W(d, "W4")["phases"][0]["deliveries"],
+         [{"heading": "Entrega 1 — backend", "text": "BODY-W4-A"}, {"heading": "Entrega 2 — frontend", "text": "BODY-W4-B"}],
+         "W4: one delivery per heading, in order")
+    t.eq(W(d, "W3")["phases"][0]["deliveries"], [{"heading": None, "text": "BODY-W3"}], "W3: one headingless delivery")
+    t.eq(texts(W(d, "W5")), ["BODY-W5"], "W5 is not affected by the appendix")
     t.lacks(out, "NOTES-FENCE-MARKER", "a following `## Notas` fence is not absorbed")
     t.lacks(out, "APPENDIX-FENCE-MARKER", "a following `## 8.` fence is not absorbed")
-    # single headingless fence: byte-identical to the pre-change card
-    t.eq(card(out, "w3"), legacy_card("W3", "Gamma", "☐", w3), "W3 (one headingless fence) == pre-change card")
-    t.eq(card(out, "w5"), legacy_card("W5", "Omega", "☐", w5), "W5 (one fence, followed by an appendix) == pre-change card")
 
 
-def case_bold_status_badge(ctx, t):
+def case_bold_status(ctx, t):
     md = execute_md(wave("W3", "F", "🔄", "BODY-F", status="🔄 **IN PROGRESS** (phase 2)"))
-    r, out = build(ctx, "W3", md)
+    r, d, out = build(ctx, "W3", md)
     t.eq(r.rc, 0, "exit code")
-    b = badge(card(out, "w3")) or ""
-    t.eq(b.count("<strong>IN PROGRESS</strong>"), 1, "badge holds the <strong> exactly once")
-    t.lacks(b, "&lt;", "badge has no escaped markup")
-    t.lacks(b, "**", "badge has no raw ** markers")
-    t.lacks(out, "&lt;strong&gt;", "page has no escaped <strong> anywhere")
+    t.eq(W(d, "W3")["status"], "🔄", "wave glyph")
+    t.ok(W(d, "W3")["phases"][0]["status"].startswith("🔄"), "phase status text starts with its glyph")
 
 
 def case_leading_nontext_fence(ctx, t):
     body1 = "BODY-W1 prompt\n## SCOPE inside the prompt\nitem"
-    md = execute_md(
-        "### Wave W1 — Alpha — ☐ pending\n\nSetup first:\n\n```bash\n## not a heading, inside a fence\necho hi\n```\n\n" + fence(body1),
-        wave("W2", "Beta", "☐", "BODY-W2"))
-    r, out = build(ctx, "W1,W2", md)
+    md = execute_md("### Wave W1 — Alpha — ☐ pending\n\nSetup first:\n\n```bash\n## not a heading, inside a fence\necho hi\n```\n\n"
+                    + fence(body1), wave("W2", "Beta", "☐", "BODY-W2"))
+    r, d, out = build(ctx, "W1,W2", md)
     t.eq(r.rc, 0, "exit code")
-    c1 = card(out, "w1")
-    t.eq(pres(c1), [("pre-w1", body1)], "W1: the card body is the ```text prompt, whole (its own '## ' line included)")
-    t.lacks(c1, "```", "W1: no fence marker leaks into the card")
-    t.lacks(c1, "echo hi", "W1: the ```bash block is not the prompt")
-    t.eq(card(out, "w2"), legacy_card("W2", "Beta", "☐", "BODY-W2"), "W2 is not affected by W1's fences")
+    t.eq(texts(W(d, "W1")), [body1], "W1: the ```text prompt, whole")
+    t.lacks(out, "echo hi", "the ```bash block is not the prompt")
+    t.eq(texts(W(d, "W2")), ["BODY-W2"], "W2 not affected by W1's fences")
 
 
-def case_summary_badge_promptless(ctx, t):
+def case_summary_promptless_from_wave_map(ctx, t):
     task = ("# Acme — Task tracker\n\n## Wave map\n\n"
             "| Status | Wave | Tasks | Gate | Skills | Base branch | Depends on |\n|---|---|---|---|---|---|---|\n"
             "| ✅ | **W1** | T-W1-1 | — | acme-ctx | main | — |\n| ☐ | **W2** | T-W2-1 | — | acme-ctx | main | W1 |\n")
     md = execute_md("### Wave W1 — Alpha\n\nExecuted under a previous flow.", wave("W2", "Beta", "☐", "BODY-W2"))
-    brain = ctx.brain("b", md, task)
-    r = ctx.run("W1,W2", "prompts.html", brain, "--init")
-    t.eq(r.rc, 0, "exit code (default --closed summary)")
-    out = ctx.read("prompts.html")
-    t.eq(nav(out), [("w1", "W1 ✅"), ("w2", "W2")], "nav: W1 carries the ✅ mark from the wave map")
-    c1 = card(out, "w1")
-    t.has(c1, '<span class="badge ok">', "W1 badge class is ok")
-    t.has(badge(c1), "✅", "W1 badge shows ✅")
-    t.lacks(badge(c1) or "", "☐", "W1 badge no longer shows the default ☐")
-    t.lacks(c1, "<pre", "W1 (closed, prompt-less): no <pre>")
-    t.eq(pres(card(out, "w2")), [("pre-w2", "BODY-W2")], "W2 (pending) keeps its prompt")
+    r = ctx.run("W1,W2", "prompts.html", ctx.brain("b", md, task), "--init")
+    t.eq(r.rc, 0, "exit code")
+    d = blob(ctx.read("prompts.html"))
+    t.eq((W(d, "W1")["status"], W(d, "W1")["phases"][0]["status"]), ("✅", "✅"), "W1 takes ✅ from the wave map")
+    t.eq(W(d, "W1")["phases"][0]["deliveries"], [], "W1: no prompt")
+    t.eq(texts(W(d, "W2")), ["BODY-W2"], "W2 (pending) keeps its prompt")
 
 
 def case_closed_summary(ctx, t):
     md = execute_md(
         wave("W1", "Alpha", "✅", "BODY-W1-MARKER\n" + BIG),
         wave("W2", "Beta", "✅", ("## Entrega 1 — a", "BODY-W2-A"), ("## Entrega 2 — b", "BODY-W2-B")),
-        wave("W3", "Gamma", "☐", "BODY-W3"),
-        wave("W4", "Delta", "🔄", "BODY-W4"),
-        wave("W5", "Omega", "⛔", "BODY-W5"))
+        wave("W3", "Gamma", "☐", "BODY-W3"), wave("W4", "Delta", "🔄", "BODY-W4"), wave("W5", "Omega", "⛔", "BODY-W5"))
     ids = "W1,W2,W3,W4,W5"
-    r, summ = build(ctx, ids, md, "b-summary", "summary.html")
+    r, ds, summ = build(ctx, ids, md, "b-summary", "summary.html")
     t.eq(r.rc, 0, "exit code (default)")
-    t.eq(nav(summ), [("w1", "W1 ✅"), ("w2", "W2 ✅"), ("w3", "W3"), ("w4", "W4 ★"), ("w5", "W5 ⛔")],
-         "nav keeps every wave, closed ones included")
-    for low in ("w1", "w2"):
-        c = card(summ, low)
-        t.ok(bool(c), f"{low}: card present")
-        t.lacks(c, "<pre", f"{low} (closed): no <pre>")
-        t.lacks(c, 'class="copy"', f"{low} (closed): no copy button")
-        t.has(badge(c), "DONE", f"{low} (closed): badge kept")
-        t.has(c.lower(), "ola cerrada", f"{low} (closed): ES closed-wave text")
+    t.eq([w["status"] for w in ds["waves"]], ["✅", "✅", "☐", "🔄", "⛔"], "every wave stays listed with its status")
+    for wid in ("W1", "W2"):
+        ph = W(ds, wid)["phases"][0]
+        t.eq((ph["deliveries"], ph["collapsed"]), ([], True), f"{wid} (done): deliveries [] and collapsed")
     t.lacks(summ, "BODY-W1-MARKER", "closed W1 prompt is not inlined")
-    t.lacks(summ, "BODY-W2-A", "closed W2 deliveries are not inlined")
-    for low, body in (("w3", "BODY-W3"), ("w4", "BODY-W4"), ("w5", "BODY-W5")):
-        c = card(summ, low)
-        t.eq(pres(c), [(f"pre-{low}", body)], f"{low} (pending): full <pre>")
-        t.eq(copy_targets(c), [f"pre-{low}"], f"{low} (pending): copy button")
-        t.lacks(c.lower(), "ola cerrada", f"{low} (pending): no closed-wave text")
-    r, explicit = build(ctx, ids, md, "b-explicit", "explicit.html", "--closed", "summary")
-    t.eq(r.rc, 0, "exit code (--closed summary)")
+    for wid, body in (("W3", "BODY-W3"), ("W4", "BODY-W4"), ("W5", "BODY-W5")):
+        t.eq((texts(W(ds, wid)), W(ds, wid)["phases"][0]["collapsed"]), ([body], False), f"{wid} keeps its prompt")
+    r, _, explicit = build(ctx, ids, md, "b-explicit", "explicit.html", "--closed", "summary")
     t.ok(explicit == summ, "--closed summary is the default (byte-identical)")
-    r, en = build(ctx, ids, md, "b-en", "en.html", "--lang", "en")
-    t.has(card(en, "w1").lower(), "closed wave", "EN closed-wave text")
-    t.lacks(card(en, "w1").lower(), "ola cerrada", "EN page has no ES closed-wave text")
-    r, full = build(ctx, ids, md, "b-full", "full.html", "--closed", "full")
+    r, df, full = build(ctx, ids, md, "b-full", "full.html", "--closed", "full")
     t.eq(r.rc, 0, "exit code (--closed full)")
-    t.eq(nav(full), nav(summ), "nav is the same in full and summary")
-    t.eq(card(full, "w1"), legacy_card("W1", "Alpha", "✅", "BODY-W1-MARKER\n" + BIG), "full: closed W1 == pre-change card")
-    t.eq(card(full, "w3"), legacy_card("W3", "Gamma", "☐", "BODY-W3"), "full: W3 == pre-change card")
-    t.eq(card(full, "w4"), legacy_card("W4", "Delta", "🔄", "BODY-W4"), "full: W4 == pre-change card")
-    t.eq(card(full, "w5"), legacy_card("W5", "Omega", "⛔", "BODY-W5"), "full: W5 == pre-change card")
-    t.eq([b for _, b in pres(card(full, "w2"))], ["BODY-W2-A", "BODY-W2-B"], "full: closed W2 keeps its two deliveries")
+    t.eq(texts(W(df, "W1")), ["BODY-W1-MARKER\n" + BIG], "full: done W1 keeps its prompt")
+    t.eq(texts(W(df, "W2")), ["BODY-W2-A", "BODY-W2-B"], "full: done W2 keeps both deliveries")
+    t.eq([w["status"] for w in df["waves"]], [w["status"] for w in ds["waves"]], "statuses are the same in full and summary")
     t.ok(len(summ) + 20000 < len(full), f"summary page is much smaller than full ({len(summ)} vs {len(full)} bytes)")
-    # nothing closed: summary == full
-    open_md = execute_md(wave("W1", "Alpha", "☐", "BODY-A"), wave("W2", "Beta", "🔄", "BODY-B"), wave("W3", "Gamma", "⛔", "BODY-C"))
-    r1, s_out = build(ctx, "W1,W2,W3", open_md, "b-open-s", "open-s.html", "--closed", "summary")
-    r2, f_out = build(ctx, "W1,W2,W3", open_md, "b-open-f", "open-f.html", "--closed", "full")
-    t.ok(r1.rc == 0 and r2.rc == 0, f"exit codes with no closed wave: {r1.rc}/{r2.rc}")
-    t.ok(bool(s_out) and s_out == f_out, "with no closed wave, --closed summary == --closed full byte-for-byte")
+    open_md = execute_md(wave("W1", "Alpha", "☐", "BODY-A"), wave("W2", "Beta", "🔄", "BODY-B"))
+    _, _, s_out = build(ctx, "W1,W2", open_md, "b-open-s", "open-s.html", "--closed", "summary")
+    _, _, f_out = build(ctx, "W1,W2", open_md, "b-open-f", "open-f.html", "--closed", "full")
+    t.ok(bool(s_out) and s_out == f_out, "with no done wave, summary == full byte-for-byte")
 
 
 def case_init_template_missing(ctx, t):
@@ -353,104 +321,279 @@ def case_init_template_missing(ctx, t):
     t.ok(not os.path.exists(ctx.path("prompts.html")), "no output file is created")
 
 
-def case_init_check_no_write(ctx, t):
+def case_init_cases(ctx, t):
     brain = ctx.brain("b", execute_md(wave("W1", "Alpha", "☐", "BODY")))
     r = ctx.run("W1", "prompts.html", brain, "--init", "--check")
     t.ok(r.rc != 0, f"--init --check on a missing output is not 'up to date', exit {r.rc}")
     t.ok(not os.path.exists(ctx.path("prompts.html")), "--check never creates the output (even with --init)")
     t.lacks(r.text, "Traceback", "no traceback")
+    r = ctx.run("W1", "prompts.html", brain)
+    t.eq(r.rc, 1, "no --init and no output: exit 1")
+    t.has(r.text, "--init", "the message points at --init")
+    t.ok(not os.path.exists(ctx.path("prompts.html")), "nothing written without --init")
+    r = ctx.run("W1", "sub/dir/prompts.html", brain, "--init")
+    t.eq(r.rc, 0, "--init creates missing directories")
+    t.has(r.out, "--init: materialized", "the run says it materialized the page")
+    t.ok(blob(ctx.read("sub/dir/prompts.html")) is not None, "page has a blob")
 
 
 def case_check_idempotent(ctx, t):
-    md = execute_md(
-        wave("W2a", "A", "✅", "BODY-A"),
-        wave("W2b", "B", "☐", "BODY-B"),
-        wave("W2", "C", "🔄", "BODY-C"),
-        wave("W4", "D", "☐", ("## Entrega 1 — x", "BODY-D1"), ("## Entrega 2 — y", "BODY-D2")))
+    md = execute_md(wave("W2a", "A", "✅", "BODY-A"), wave("W2b", "B", "☐", "BODY-B"), wave("W2", "C", "🔄", "BODY-C"),
+                    wave("W4", "D", "☐", ("## Entrega 1 — x", "BODY-D1"), ("## Entrega 2 — y", "BODY-D2")))
     ids = "W2a,W2b,W2,W4"
     brain = ctx.brain("b", md)
-    r = ctx.run(ids, "prompts.html", brain, "--init")
-    t.eq(r.rc, 0, "first build exit code")
+    t.eq(ctx.run(ids, "prompts.html", brain, "--init").rc, 0, "first build exit code")
     first = ctx.read("prompts.html")
-    t.eq(card_ids(first), ["w2a", "w2b", "w2", "w4"], "first build: four distinct cards")
+    t.eq(ctx.run(ids, "prompts.html", brain, "--check").rc, 0, "--check right after a build is 0")
+    t.eq(ctx.run(ids, "prompts.html", brain).rc, 0, "rebuild exit code")
+    t.ok(ctx.read("prompts.html") == first, "two runs are byte-identical")
+    # change one wave's prompt: --check is 1 and names exactly that wave
+    ctx.write("b/execute.md", md.replace("BODY-B", "BODY-B-CHANGED"))
     r = ctx.run(ids, "prompts.html", brain, "--check")
-    t.eq(r.rc, 0, "--check right after a build")
-    r = ctx.run(ids, "prompts.html", brain)
-    t.eq(r.rc, 0, "rebuild exit code")
-    t.ok(ctx.read("prompts.html") == first, "rebuild is byte-identical")
+    t.eq(r.rc, 1, "--check is 1 after a change")
+    t.has(r.text, "['W2b']", "--check lists only the wave whose JSON object changed")
+    t.ok(ctx.read("prompts.html") == first, "--check writes nothing")
+    t.eq(ctx.run(ids, "prompts.html", brain).rc, 0, "rebuild after the change")
+    t.eq(ctx.run(ids, "prompts.html", brain, "--check").rc, 0, "--check is 0 again")
+    ctx.write("b/execute.md", ctx.read("b/execute.md") + "\n### Wave W6 — E — ☐ pending\n\n" + fence("BODY-E") + "\n")
+    t.eq(ctx.run(ids + ",W6", "prompts.html", brain, "--check").rc, 1, "--check is 1 once a wave is added")
+    # a byte-level difference outside any wave is still stale
+    ctx.write("prompts.html", ctx.read("prompts.html") + "\n")
     r = ctx.run(ids, "prompts.html", brain, "--check")
-    t.eq(r.rc, 0, "--check after the rebuild")
-    with open(os.path.join(brain, "execute.md"), "a", encoding="utf-8") as fh:
-        fh.write("\n### Wave W6 — E — ☐ pending\n\n" + fence("BODY-E") + "\n")
-    r = ctx.run(ids + ",W6", "prompts.html", brain, "--check")
-    t.eq(r.rc, 1, "--check is stale (1) once a wave is added to §7")
+    t.eq(r.rc, 1, "--check compares bytes (a trailing newline is stale)")
 
 
-def case_title_fallback_lowercase_suffix(ctx, t):
-    tmpl_path = os.path.join(os.path.dirname(ctx.script), "prompts-html.tmpl")
-    if not os.path.isfile(tmpl_path):
-        raise Skip("prompts-html.tmpl not found next to the script")
-    with open(tmpl_path, encoding="utf-8") as fh:
-        shell = fh.read().replace("{{PROJECT_NAME}}", "Acme")
-    c0 = shell.find('<section class="card"')
-    c1 = shell.rfind("</section>", 0, shell.find("</main>")) + len("</section>")
-    hand = ('<section class="card" id="w2a">\n<header class="card-h"><div><span class="tid">W2a</span> '
-            '<span class="badge pending">☐</span>\n<h2>Hand Title A</h2></div></header>\n</section>')
-    ctx.write("prompts.html", shell[:c0] + hand + shell[c1:])
-    md = execute_md("### Wave W2a — 🔄 IN PROGRESS (phase 1)\n\n" + fence("BODY-A"))
-    r = ctx.run("W2a", "prompts.html", ctx.brain("b", md))
+def case_title_fallbacks(ctx, t):
+    md = execute_md("### Wave W2a — 🔄 IN PROGRESS (phase 1)\n\n" + fence("BODY-A"),
+                    "### Wave W3 — ☐ pending\n\n" + fence("BODY-3"))
+    ctx.write("prompts.html", v4_page(cards=[("w2a", "W2a", "Hand Title A")]))
+    brain = ctx.brain("b", md)
+    r = ctx.run("W2a,W3", "prompts.html", brain)
     t.eq(r.rc, 0, "exit code")
-    t.has(card(ctx.read("prompts.html"), "w2a"), "<h2>Hand Title A</h2>",
-          "a header with no title falls back to the card's existing <h2> (id match is case-insensitive)")
+    d = blob(ctx.read("prompts.html"))
+    t.eq(W(d, "W2a")["title"], "Hand Title A", "no title: falls back to the old card's <h2> (case-insensitive id)")
+    t.eq(W(d, "W3")["title"], "W3", "no title anywhere: the wave id")
+    # a v5 page's JSON titles are the fallback too, and prompts-titles.json beats both
+    r = ctx.run("W2a,W3", "prompts.html", brain)
+    d = blob(ctx.read("prompts.html"))
+    t.eq(W(d, "W2a")["title"], "Hand Title A", "second run: the title now comes from the old JSON blob")
+    ctx.write("b/prompts-titles.json", json.dumps({"W2a": "From Titles File"}))
+    ctx.run("W2a,W3", "prompts.html", brain)
+    t.eq(W(blob(ctx.read("prompts.html")), "W2a")["title"], "From Titles File", "prompts-titles.json wins")
 
 
-def case_shell_rebuild_on_version(ctx, t):
+def case_v4_rebuilt_to_v5(ctx, t):
     md = execute_md(wave("W1", "Alpha", "☐", "BODY-1"), wave("W2", "Beta", "🔄", "BODY-2"))
     brain = ctx.brain("b", md)
-    r = ctx.run("W1,W2", "prompts.html", brain, "--init", "--project", "Acme")
-    t.has(r.text, "shell: current", "a fresh page reports the shell as current")
-    page = ctx.read("prompts.html")
-    old = re.sub(r"<!-- prompts-html shell v\d+ -->\n", "", page)
-    old = re.sub(r"@media \(max-width:768px\)\{.*?\n\}\n", "", old, count=1, flags=re.S)
-    old = old.replace("<h1>Prompts Acme</h1>", "<h1>Prompts Acme</h1><!-- hand-edited hero -->")
-    t.ok("max-width:768px" not in old and "shell v" not in old, "fixture: the page has an old (v1) shell")
+    old = v4_page("Acme-Old", [("w1", "W1", "Alpha"), ("w2", "W2", "Beta")], extra="<!-- hand-edited hero -->")
     ctx.write("prompts.html", old)
     r = ctx.run("W1,W2", "prompts.html", brain, "--check")
-    t.eq(r.rc, 1, "--check flags an old shell as stale")
+    t.eq(r.rc, 1, "--check flags a v4 page as stale")
+    t.has(r.text, "shell: would rebuild v4→v5", "--check names the shell change")
+    t.has(r.text, "['W1', 'W2']", "--check lists every wave of a page with no blob")
     t.eq(ctx.read("prompts.html"), old, "--check writes nothing")
     r = ctx.run("W1,W2", "prompts.html", brain)
-    t.eq(r.rc, 0, "regen exit code")
-    t.has(r.text, "shell: rebuilt v1→v4", "the run reports the rebuild")
+    t.eq(r.rc, 0, "rebuild exit code: " + r.text[:120])
+    t.has(r.text, "shell: rebuilt v4→v5", "the run reports the rebuild")
     new = ctx.read("prompts.html")
-    t.has(new, "<!-- prompts-html shell v4 -->", "marker written")
-    t.has(new, "max-width:768px", "new style block applied")
-    t.has(new, "<!-- hand-edited hero -->", "hand-edited hero kept")
-    for low in ("w1", "w2"):
-        t.eq(card(new, low), card(page, low), f"card {low} byte-identical after the shell rebuild")
-    t.eq(nav(new), nav(page), "nav unchanged")
+    t.has(new, "<!-- prompts-html shell v5 -->", "v5 marker written")
+    t.lacks(new, "shell v4", "old marker gone")
+    t.lacks(new, "hand-edited hero", "the page is rebuilt whole")
+    t.lacks(new, '<section class="card"', "no cards")
+    d = blob(new)
+    t.eq((d["v"], d["project"]), (5, "Acme-Old"), "project kept from the old <title>")
+    t.eq([texts(W(d, i)) for i in ("W1", "W2")], [["BODY-1"], ["BODY-2"]], "waves rebuilt from §7")
     r = ctx.run("W1,W2", "prompts.html", brain)
     t.has(r.text, "shell: current", "second run: shell current")
     t.eq(ctx.read("prompts.html"), new, "second run is byte-identical")
 
 
-def case_mobile_topbar_css(ctx, t):
-    tmpl_path = os.path.join(os.path.dirname(ctx.script), "prompts-html.tmpl")
-    if not os.path.isfile(tmpl_path):
-        raise Skip("prompts-html.tmpl not found next to the script")
-    with open(tmpl_path, encoding="utf-8") as fh:
-        tmpl = fh.read()
-    m = re.search(r"\.topbar\{position:sticky;([^}]*)\}", tmpl)
-    t.ok(bool(m), "template has a sticky .topbar rule")
-    if m:
-        for need in ("flex-wrap:nowrap", "overflow-x:auto", "-webkit-overflow-scrolling:touch",
-                     "scrollbar-width:thin"):
-            t.has(m.group(1), need, "single-row swipeable topbar at every width")
-    t.has(tmpl, ".topbar>*{flex:0 0 auto;white-space:nowrap}", "chips never wrap")
-    t.ok(re.search(r"@media \(max-width:768px\)\{[^}]*\.hero", tmpl) is not None, "<=768px rule keeps the smaller hero padding")
-    t.ok(re.search(r"<!-- prompts-html shell v\d+ -->\s*<style>", tmpl) is not None, "shell marker sits right before <style>")
+def case_v5_page_accepted_and_junk_rejected(ctx, t):
+    brain = ctx.brain("b", execute_md(wave("W1", "Alpha", "☐", "BODY")))
+    t.eq(ctx.run("W1", "prompts.html", brain, "--init").rc, 0, "build")
+    t.lacks(ctx.read("prompts.html"), '<section class="card"', "a v5 page has no cards")
+    r = ctx.run("W1", "prompts.html", brain)
+    t.eq(r.rc, 0, "a v5 page (no cards) is accepted: " + r.text[:100])
+    ctx.write("junk.html", "<html>hello</html>\n")
+    r = ctx.run("W1", "junk.html", brain)
+    t.eq(r.rc, 1, "a page with neither cards nor a blob is rejected")
+    t.has(r.text, "not a regen page", "message")
+    t.eq(ctx.read("junk.html"), "<html>hello</html>\n", "nothing written")
 
 
-# ------------------------------------------------------------------ plan-audit gate and phase cards
+def case_project_precedence(ctx, t):
+    md = execute_md(wave("W1", "Alpha", "☐", "BODY"))
+    brain = ctx.brain("acme-container/brain", md)
+    r = ctx.run("W1", "a.html", brain, "--init")
+    t.eq(blob(ctx.read("a.html"))["project"], "acme-container", "container name is the last resort")
+    ctx.write("b.html", v4_page("Title-Proj", [("w1", "W1", "Alpha")]))
+    ctx.run("W1", "b.html", brain)
+    t.eq(blob(ctx.read("b.html"))["project"], "Title-Proj", "old <title> beats the container name")
+    page = v4_page("Title-Proj").replace("</body>", '<script type="application/json" id="prompts-data">'
+                                         '{"v":5,"project":"Json-Proj","waves":[]}</script></body>')
+    ctx.write("c.html", page)
+    ctx.run("W1", "c.html", brain)
+    t.eq(blob(ctx.read("c.html"))["project"], "Json-Proj", "old JSON project beats the old <title>")
+    ctx.write("d.html", page)
+    ctx.run("W1", "d.html", brain, "--project", "Flag-Proj")
+    t.eq(blob(ctx.read("d.html"))["project"], "Flag-Proj", "--project beats everything")
+    t.has(ctx.read("d.html"), "<title>Prompts Flag-Proj</title>", "and reaches {{PROJECT_NAME}}")
+    r = ctx.run("W1", "d.html", brain)
+    t.eq(blob(ctx.read("d.html"))["project"], "Flag-Proj", "the name survives the next run without the flag")
+
+
+def case_script_escape(ctx, t):
+    nasty = "echo '</script><!-- x -->' && a<b>c & {{PROJECT_NAME}} {{DATA_JSON}} {{LANG}}\n</SCRIPT>"
+    md = execute_md(wave("W1", "Alpha <b> & co", "☐", nasty))
+    r, d, out = build(ctx, "W1", md)
+    t.eq(r.rc, 0, "exit code")
+    t.eq(texts(W(d, "W1")), [nasty], "the prompt round-trips through the blob, placeholders inside it untouched")
+    t.eq(W(d, "W1")["title"], "Alpha <b> & co", "title round-trips")
+    t.eq(len(re.findall(r"</script>", out, re.I)), 1, "only the blob's own closing tag in the page")
+    t.lacks(out, "<!-- x", "no raw comment opener from the data")
+    m = BLOB.search(out)
+    t.ok(m is not None and "<" not in m.group(1) and ">" not in m.group(1) and "&" not in m.group(1),
+         "blob has no raw < > &")
+    t.has(out, "\\u003c/script\\u003e", "escaped like design-board")
+
+
+def case_phase_cards(ctx, t):
+    md = execute_md(
+        "### W1 · a — Implement — ✅ DONE\n\n```text\nStart a clean session — W1 · PHASE a\n```",
+        "### W1 · b — Gate — ☐ pending\n\nLAUNCH: /model opus · /effort high\n\n```text\nStart a clean session — W1 · PHASE b <x>\n```",
+        "### W1 · c — Fixes — ☐ pending\n\n```text\nPHASE c\n```",
+        "### Wave W2 — Legacy — ☐ pending\n\n```text\nlegacy body\n```")
+    plan = implicit_plan(["W1", "W2"])
+    plan["waves"][0].update(cwd="~/acme/projects/Acme-Quoter/acme-api", session="Acme-Quoter")
+    r, d, out = build(ctx, "W1,W2", md, plan=plan)
+    t.eq(r.rc, 0, "build: " + r.text[:120])
+    w1, w2 = W(d, "W1"), W(d, "W2")
+    t.eq([p["p"] for p in w1["phases"]], ["a", "b", "c"], "one phase per header, in order")
+    t.eq(w1["open"], "b", "open is the first phase not done")
+    t.eq(w1["session"], "Acme-Quoter", "session from the plan")
+    t.eq({p["cd"] for p in w1["phases"]}, {"~/acme/projects/Acme-Quoter/acme-api"}, "cd = the wave's cwd from the plan")
+    t.eq(w2["phases"][0]["cd"], "~/acme/brain", "legacy wave cd from the plan")
+    a, b, c = w1["phases"]
+    t.eq((a["deliveries"], a["collapsed"]), ([], True), "done phase collapses")
+    t.eq(texts({"phases": [b]}), ["Start a clean session — W1 · PHASE b <x>"], "open phase keeps its prompt")
+    t.eq((b["launch"], a["launch"], c["launch"]), ("/model opus · /effort high", None, None), "LAUNCH carried per phase")
+    t.eq(w1["status"], "☐", "aggregate of ✅ ☐ ☐ is ☐")
+    t.eq((w2["phases"][0]["p"], w2["open"]), (None, None), "legacy wave: phases [{p:null}], open null")
+    t.eq(texts(w2), ["legacy body"], "legacy body")
+    t.eq(ctx.run("W1,W2", "prompts.html", ctx.path("brain"), "--check", plan=plan).rc, 0, "phase page is idempotent")
+    _, df, _ = build(ctx, "W1,W2", md, "brain2", "full.html", "--closed", "full", plan=plan)
+    t.eq(len(W(df, "W1")["phases"][0]["deliveries"]), 1, "--closed full keeps the done phase prompt")
+    t.eq(W(df, "W1")["open"], "b", "open does not depend on --closed")
+
+
+def case_phase_aggregate(ctx, t):
+    done = lambda ph: f"### W1 · {ph} — T — ✅ DONE\n\n```text\nx\n```"
+    _, d, _ = build(ctx, "W1", execute_md(done("a"), done("b")))
+    t.eq((W(d, "W1")["status"], W(d, "W1")["open"]), ("✅", None), "all phases done: ✅ and open null")
+    mixed = execute_md(done("a"), "### W1 · b — T — 🔄 IN PROGRESS\n\n```text\ny\n```")
+    _, d, _ = build(ctx, "W1", mixed, "brain2", "p2.html")
+    t.eq((W(d, "W1")["status"], W(d, "W1")["open"]), ("🔄", "b"), "any phase in progress: 🔄, open b")
+    blocked = execute_md(done("a"), "### W1 · b — T — ⛔ BLOCKED\n\n```text\ny\n```", "### W1 · c — T — 🔄 x\n\n```text\nz\n```")
+    _, d, _ = build(ctx, "W1", blocked, "brain3", "p3.html")
+    t.eq(W(d, "W1")["status"], "⛔", "⛔ outranks 🔄")
+    gated = execute_md("### W1 · a — Gate ⚠ — ☐ pending\n\n```text\nx\n```", wave("W2", "Plain", "☐", "y"))
+    _, d, _ = build(ctx, "W1,W2", gated, "brain4", "p4.html")
+    t.eq((W(d, "W1")["gate"], W(d, "W2")["gate"]), (True, False), "gate flag from ⚠")
+    r = ctx.run("W1,W9", "p2.html", ctx.path("brain2"))
+    t.ok(r.rc != 0 and "W9" in r.text, "unknown wave still reported")
+
+
+def case_wave_title_precedence(ctx, t):
+    phased = lambda w: (f"### {w} \u00b7 a \u2014 Implement + DoD \u2014 \u2610 pending\n\n```text\nx\n```\n\n"
+                        f"### {w} \u00b7 d \u2014 Doc-sync \u2014 \u2610 pending\n\n```text\ny\n```")
+    md = execute_md(phased("W1"), phased("W2"), phased("W3"), wave("W4", "Legacy heading", "\u2610", "z"),
+                    wave("W5", "Legacy five", "\u2610", "z"))
+    plan = implicit_plan(["W1", "W2", "W3", "W4", "W5"])
+    for w, ttl in zip(plan["waves"], ["Plan one", "Plan two", "", "Plan four", ""]):
+        w["title"] = ttl
+    brain = ctx.brain("brain", md)
+    ctx.write("brain/prompts-titles.json", json.dumps({"W1": "File one"}))
+    r = ctx.run("W1,W2,W3,W4,W5", "prompts.html", brain, "--init", plan=plan)
+    t.eq(r.rc, 0, "build: " + r.text[:120])
+    d = blob(ctx.read("prompts.html"))
+    t.eq([w["title"] for w in d["waves"]], ["File one", "Plan two", "Implement + DoD", "Plan four", "Legacy five"],
+         "wave title: titles file > plan title > legacy heading > first phase title")
+    t.eq([p["title"] for p in W(d, "W2")["phases"]], ["Implement + DoD", "Doc-sync"], "phase tabs keep their own titles")
+
+
+def case_summary_wording_follows_wave_status(ctx, t):
+    md = execute_md("### W1 \u00b7 a \u2014 Impl \u2014 \u2705 DONE\n\n```text\nx\n```\n\n### W1 \u00b7 b \u2014 Gate \u2014 \U0001f504 IN PROGRESS\n\n```text\ny\n```",
+                    wave("W2", "Beta", "\u2705", "z"))
+    r, d, _ = build(ctx, "W1,W2", md)
+    t.eq(r.rc, 0, "build")
+    t.has(r.out, "done waves carried as summaries (1): W2", "a done wave is called done")
+    t.has(r.out, "waves in progress with closed phases carried as summaries (1): W1", "an in-progress wave is not called done")
+    t.lacks(r.out, "done waves carried as summaries (2)", "W1 is not counted as a done wave")
+
+
+# ------------------------------------------------------------------ session-plan gate and flag
+def case_session_json_flag(ctx, t):
+    ids = ["W1", "W2"]
+    plan = implicit_plan(ids, implicit=False, max_sessions=2, warnings=["Acme-Docs has no repo clone"])
+    plan["waves"][1].update(session="Acme-Docs", cwd="~/acme/brain", ready=False, waits=["W1"])
+    md = execute_md(wave("W1", "A", "☐", "x"), wave("W2", "B", "☐", "y"))
+    r, d, out = build(ctx, "W1,W2", md, plan=plan)
+    t.eq(r.rc, 0, "exit code")
+    t.eq(d["plan"], plan, "the plan is embedded verbatim")
+    t.eq([w["session"] for w in d["waves"]], ["Acme", "Acme-Docs"], "per-wave session from the plan")
+    t.has(r.text, "session-plan warning: Acme-Docs has no repo clone", "plan warnings are printed")
+    ctx.write("bad.json", "not json")
+    r = ctx.run("W1,W2", "o.html", ctx.path("brain"), "--init", "--session-json", ctx.path("bad.json"), plan=None)
+    t.ok(r.rc == 1 and "session-plan gate:" in r.text, "unreadable plan blocks")
+    r = ctx.run("W1,W2", "o.html", ctx.path("brain"), "--init", "--session-json", ctx.path("nope.json"), plan=None)
+    t.ok(r.rc == 1 and "session-plan gate:" in r.text, "missing plan file blocks")
+    t.ok(not os.path.exists(ctx.path("o.html")), "nothing written")
+
+
+def case_session_gate_errors(ctx, t):
+    md = execute_md(wave("W1", "A", "☐", "x"))
+    brain = ctx.brain("brain", md)
+    bad = implicit_plan(["W1"], errors=["dependency cycle W1 -> W2 -> W1", "unknown session Acme-Nope"])
+    r = ctx.run("W1", "prompts.html", brain, "--init", plan=bad)
+    t.eq(r.rc, 1, "plan errors: exit 1")
+    t.has(r.text, "session-plan gate:", "message names the gate")
+    t.has(r.text, "dependency cycle W1 -> W2 -> W1; unknown session Acme-Nope", "every error listed")
+    t.ok(not os.path.exists(ctx.path("prompts.html")), "nothing written on --init")
+    ctx.write("prompts.html", v4_page())
+    r = ctx.run("W1", "prompts.html", brain, plan=bad)
+    t.ok(r.rc == 1 and ctx.read("prompts.html") == v4_page(), "an existing page is left untouched")
+    r = ctx.run("W1", "prompts.html", brain, "--check", plan=bad)
+    t.eq(r.rc, 1, "--check is blocked by errors too")
+
+
+def case_session_sibling(ctx, t):
+    brain = ctx.brain("brain", execute_md(wave("W1", "A", "☐", "x")))
+    r = ctx.run("W1", "prompts.html", brain, "--init", plan=None)
+    t.eq(r.rc, 1, "sibling session_plan.py missing: exit 1")
+    t.has(r.text, "renovate the brain", "message tells to renovate")
+    t.has(r.text, "session-plan gate:", "message names the gate")
+    t.ok(not os.path.exists(ctx.path("prompts.html")), "nothing written")
+    ctx.write("bin/session_plan.py", STUB_PLAN_PY)
+    good = implicit_plan(["W1"], warnings=[])
+    good["waves"][0]["cwd"] = "~/acme/from-stub"
+    ctx.write("bin/stub-plan.json", json.dumps(good))
+    r = ctx.run("W1", "prompts.html", brain, "--init", plan=None)
+    t.eq(r.rc, 0, "stub sibling runs by subprocess: " + r.text[:120])
+    d = blob(ctx.read("prompts.html"))
+    t.eq(d["plan"], good, "the subprocess plan is embedded")
+    t.eq(W(d, "W1")["phases"][0]["cd"], "~/acme/from-stub", "cd from the subprocess plan")
+    ctx.write("bin/stub-plan.json", json.dumps(implicit_plan(["W1"], errors=["boom"])))
+    ctx.env["STUB_RC"] = "1"
+    before = ctx.read("prompts.html")
+    r = ctx.run("W1", "prompts.html", brain, plan=None)
+    t.ok(r.rc == 1 and "session-plan gate: boom" in r.text, "stub JSON with errors blocks even with a nonzero exit")
+    t.eq(ctx.read("prompts.html"), before, "nothing rewritten")
+    ctx.write("bin/stub-plan.json", "garbage")
+    r = ctx.run("W1", "prompts.html", brain, plan=None)
+    t.ok(r.rc == 1 and "session-plan gate:" in r.text, "unparsable subprocess output blocks")
+
+
+# ------------------------------------------------------------------ plan-audit gate
 TASK_MD = ("# Acme — Task tracker\n\n## Wave map\n\n| Status | Wave | Tasks |\n|---|---|---|\n"
            "| ☐ | **W1** | T-W1-1 |\n| ☐ | **W2** | T-W2-1 |\n")
 
@@ -463,14 +606,13 @@ def protocol_md(version, *blocks):
 
 def seal_audit(ctx, brain):
     ctx.write("brain/qa/plan-audit.md", "PLAN-AUDIT: PASS · contradictions 0 · open 0\n")
-    p = subprocess.run([sys.executable, os.path.join(os.path.dirname(ctx.script), "plan_audit.py"), "--brain", brain,
-                        "--seal"], capture_output=True, text=True, env=ctx.env)
+    p = subprocess.run([sys.executable, os.path.join(ctx.bin, "plan_audit.py"), "--brain", brain, "--seal"],
+                       capture_output=True, text=True, env=ctx.env)
     assert p.returncode == 0, p.stdout + p.stderr
 
 
 def case_gate_blocks(ctx, t):
-    md = protocol_md("0.22.0", wave("W1", "Intake", "☐", "do it"))
-    b = ctx.brain("brain", md, TASK_MD)
+    b = ctx.brain("brain", protocol_md("0.22.0", wave("W1", "Intake", "☐", "do it")), TASK_MD)
     r = ctx.run("W1", "prompts.html", b, "--init")
     t.ok(r.rc != 0, "no audit report must block (rc != 0)")
     t.has(r.text, "plan-audit gate", "message names the gate")
@@ -510,11 +652,11 @@ def case_gate_legacy_untouched(ctx, t):
 
 
 def case_gate_missing_sibling_blocks(ctx, t):
-    bindir = ctx.path("bin")
-    os.makedirs(bindir)
+    lone_dir = ctx.path("lone")
+    os.makedirs(lone_dir)
     for f in ("prompts-regen.py", "prompts-html.tmpl"):
-        shutil.copy(os.path.join(os.path.dirname(ctx.script), f), bindir)
-    lone = os.path.join(bindir, "prompts-regen.py")
+        shutil.copy(os.path.join(ctx.bin, f), lone_dir)
+    lone = os.path.join(lone_dir, "prompts-regen.py")
     b = ctx.brain("brain", protocol_md("0.22.0", wave("W1", "Intake", "☐", "do it")), TASK_MD)
     r = ctx.run("W1", "prompts.html", b, "--init", script=lone)
     t.ok(r.rc != 0, "missing plan_audit.py blocks")
@@ -522,82 +664,75 @@ def case_gate_missing_sibling_blocks(ctx, t):
     t.ok(not os.path.exists(ctx.path("prompts.html")), "nothing written")
     b2 = ctx.brain("brain2", protocol_md("0.21.0", wave("W1", "Intake", "☐", "do it")), TASK_MD)
     r = ctx.run("W1", "p2.html", b2, "--init", script=lone)
-    t.eq(r.rc, 0, "legacy protocol does not need the sibling")
+    t.eq(r.rc, 0, "legacy protocol does not need the plan_audit sibling")
 
 
-def case_phase_glyph_after_title(ctx, t):
-    md = execute_md("### W2 · a — Implement + DoD ✅ DONE\n\n```text\nx\n```",
-                    "### W2 · b — Gate ☐\n\n```text\ny\n```")
-    r, out = build(ctx, "W2", md)
-    t.eq(r.rc, 0, r.text[:100])
-    t.has(card(out, "w2-a"), "<h2>Implement + DoD</h2>", "glyph is not part of the title")
-    t.eq(badge(card(out, "w2-a")), "✅ DONE", "status read from the glyph without a dash")
-    t.eq(pres(card(out, "w2-a")), [], "✅ phase collapses")
-    t.eq(badge(card(out, "w2-b")), "☐", "pending phase")
+def case_gate_cell_dash_values_are_not_gates(ctx, t):
+    for sib in ("session_plan.py", "status_digest.py"):
+        shutil.copyfile(os.path.join(HERE, sib), os.path.join(ctx.bin, sib))
+    task = ("# Acme — Task tracker\n\n## Wave map\n\n"
+            "| Status | Wave | Tasks | Gate | Skills to load | Base branch | Depends on |\n|---|---|---|---|---|---|---|\n"
+            "| ☐ | **W1** | T-1 | – | x | main | — |\n| ☐ | **W2** | T-2 | n/a | x | main | W1 |\n"
+            "| ☐ | **W3** | T-3 | ⚠ gate: verifier | x | main | W2 |\n")
+    md = execute_md(*("### %s · a — T — ☐ pending\n" % w + fence(w) for w in ("W1", "W2", "W3")))
+    brain = ctx.brain("brain", md, task)
+    r = ctx.run("W1,W2,W3", "prompts.html", brain, "--init", plan=None)
+    t.eq(r.rc, 0, "build: " + r.text[:200])
+    d = blob(ctx.read("prompts.html"))
+    t.eq([W(d, w)["gate"] for w in ("W1", "W2", "W3")], [False, False, True], "en dash and n/a are not gates, a warning-sign cell is")
 
 
-def case_phase_cards(ctx, t):
-    md = execute_md(
-        "### W1 · a — Implement — ✅ DONE\n\n```text\nStart a clean session — W1 · PHASE a\n```",
-        "### W1 · b — Gate — ☐ pending\n\n```text\nStart a clean session — W1 · PHASE b <x>\n```",
-        "### Wave W2 — Legacy — ☐ pending\n\n```text\nlegacy body\n```")
-    r, out = build(ctx, "W1,W2", md)
-    t.eq(r.rc, 0, "build: " + r.text[:120])
-    t.eq(card_ids(out), ["w1-a", "w1-b", "w2"], "one card per phase, legacy keeps its id")
-    t.eq([n[0] for n in nav(out)], ["w1-a", "w2"], "one nav entry per wave")
-    a, b = card(out, "w1-a"), card(out, "w1-b")
-    t.has(a, 'class="tid">W1 · a<', "phase tid")
-    t.has(a, "Implement", "phase title")
-    t.eq(pres(a), [], "closed phase collapses to a summary")
-    t.eq([i for i, _ in pres(b)], ["pre-w1-b"], "open phase keeps its pre")
-    t.eq(copy_targets(b), ["pre-w1-b"], "copy button targets the phase pre")
-    t.has(b, "&lt;x&gt;", "prompt escaped")
-    t.eq(card(out, "w2"), legacy_card("W2", "Legacy", "☐", "legacy body"), "legacy card byte-identical")
-    t.ok("LAUNCH:" not in b, "a phase without a launch line shows none")
-    md_l = execute_md("### W1 · b — Gate — ☐ pending\n\nLAUNCH: /model opus · /effort high\n\n```text\nStart a clean session — W1 · PHASE b\n```")
-    rl, outl = build(ctx, "W1", md_l, "brain-launch", "launch.html")
-    t.eq(rl.rc, 0, "build with a launch line: " + rl.text[:120])
-    bl = card(outl, "w1-b")
-    t.has(bl, "LAUNCH: /model opus · /effort high", "the LAUNCH line is carried into the card")
-    t.ok(bl.index("LAUNCH:") < bl.index("<pre"), "the LAUNCH line sits above the prompt")
-    r2 = ctx.run("W1,W2", "prompts.html", ctx.path("brain"), "--check")
-    t.eq(r2.rc, 0, "phase page is idempotent: " + r2.text[:100])
-    full, outf = build(ctx, "W1,W2", md, "brain2", "full.html", "--closed", "full")
-    t.eq([i for i, _ in pres(card(outf, "w1-a"))], ["pre-w1-a"], "--closed full keeps the closed phase prompt")
-
-
-def case_phase_nav_aggregate(ctx, t):
-    done = lambda ph: f"### W1 · {ph} — T — ✅ DONE\n\n```text\nx\n```"
-    r, out = build(ctx, "W1", execute_md(done("a"), done("b")))
-    t.eq(nav(out), [("w1-a", "W1 ✅")], "all phases done → ✅")
-    mixed = execute_md(done("a"), "### W1 · b — T — 🔄 IN PROGRESS\n\n```text\ny\n```")
-    r, out = build(ctx, "W1", mixed, "brain2", "p2.html")
-    t.eq(nav(out), [("w1-a", "W1 ★")], "any phase in progress → ★")
-    r = ctx.run("W1,W9", "p2.html", ctx.path("brain2"))
-    t.ok(r.rc != 0 and "W9" in r.text, "unknown wave still reported")
+def case_real_sibling_and_gate_cell(ctx, t):
+    for sib in ("session_plan.py", "status_digest.py"):
+        shutil.copyfile(os.path.join(HERE, sib), os.path.join(ctx.bin, sib))
+    task = ("# Acme — Task tracker\n\n## Wave map\n\n"
+            "| Status | Wave | Tasks | Gate | Skills to load | Base branch | Depends on |\n|---|---|---|---|---|---|---|\n"
+            "| ☐ | **W1** | T-1 | — | x | main | — |\n| ☐ | **W2** | T-2 | ⚠ gate: verifier | x | main | W1 |\n")
+    md = execute_md("### W1 · a — Alpha — ☐ pending\n" + fence("one"), "### W2 · a — Bravo — ☐ pending\n" + fence("two"))
+    brain = ctx.brain("brain", md, task)
+    r = ctx.run("W1,W2", "prompts.html", brain, "--init", plan=None)
+    t.eq(r.rc, 0, "the real session_plan.py runs as the sibling: " + r.text[:200])
+    d = blob(ctx.read("prompts.html"))
+    t.eq((W(d, "W1")["gate"], W(d, "W2")["gate"]), (False, True), "gate flag from the wave map's Gate cell")
+    t.eq([w["id"] for w in d["plan"]["waves"]], ["W1", "W2"], "the plan came from the real script")
+    os.remove(os.path.join(ctx.bin, "status_digest.py"))
+    r = ctx.run("W1,W2", "prompts.html", brain, plan=None)
+    t.ok(r.rc == 1 and "renovate the brain" in r.text and "Traceback" not in r.text,
+         "status_digest.py missing: one line, no traceback: " + r.text[:200])
+    ctx.write("bin/session_plan.py", "import sys\nsys.stderr.write('x' * 500 + 'THE-END')\nsys.exit(1)\n")
+    r = ctx.run("W1,W2", "prompts.html", brain, plan=None)
+    t.ok(r.rc == 1 and "THE-END" in r.text, "the end of the child's stderr is shown, not the start")
 
 
 CASES = [
+    ("gate_cell_dash_values_are_not_gates", case_gate_cell_dash_values_are_not_gates),
+    ("real_sibling_and_gate_cell", case_real_sibling_and_gate_cell),    ("contract-hooks", case_contract_hooks),
     ("ids_lowercase_suffix", case_ids_lowercase_suffix),
     ("multi_delivery", case_multi_delivery),
-    ("bold_status_badge", case_bold_status_badge),
+    ("bold_status", case_bold_status),
     ("leading_nontext_fence", case_leading_nontext_fence),
-    ("summary_badge_promptless", case_summary_badge_promptless),
+    ("summary_promptless_from_wave_map", case_summary_promptless_from_wave_map),
     ("closed_summary", case_closed_summary),
     ("init_template_missing", case_init_template_missing),
-    ("init_check_no_write", case_init_check_no_write),
+    ("init_cases", case_init_cases),
     ("check_idempotent", case_check_idempotent),
-    ("title_fallback_lowercase_suffix", case_title_fallback_lowercase_suffix),
-    ("shell-rebuild-on-version", case_shell_rebuild_on_version),
-    ("mobile-topbar-css", case_mobile_topbar_css),
+    ("title_fallbacks", case_title_fallbacks),
+    ("v4_rebuilt_to_v5", case_v4_rebuilt_to_v5),
+    ("v5_accepted_junk_rejected", case_v5_page_accepted_and_junk_rejected),
+    ("project_precedence", case_project_precedence),
+    ("script_escape", case_script_escape),
+    ("phase_cards", case_phase_cards),
+    ("phase_aggregate", case_phase_aggregate),
+    ("wave_title_precedence", case_wave_title_precedence),
+    ("summary_wording_follows_wave_status", case_summary_wording_follows_wave_status),
+    ("session_json_flag", case_session_json_flag),
+    ("session_gate_errors", case_session_gate_errors),
+    ("session_sibling", case_session_sibling),
     ("gate-blocks", case_gate_blocks),
     ("gate-passes-sealed", case_gate_passes_sealed),
     ("gate-warns-stale", case_gate_warns_stale),
     ("gate-legacy-untouched", case_gate_legacy_untouched),
     ("gate-missing-sibling-blocks", case_gate_missing_sibling_blocks),
-    ("phase-glyph-after-title", case_phase_glyph_after_title),
-    ("phase-cards", case_phase_cards),
-    ("phase-nav-aggregate", case_phase_nav_aggregate),
 ]
 
 

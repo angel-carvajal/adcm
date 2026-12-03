@@ -17,10 +17,16 @@ only through that digest.
 
 ## Wave map
 
-| Status | Wave | Tasks | Gate | Skills to load | Base branch | Depends on |
-|---|---|---|---|---|---|---|
-| ☐ | **W1** | T-W1-1 + T-W1-2 | — | {{project_context_skill}} | {{branch}} | — |
-| ☐ | **W2** | {{task_ids}} | ⚠ | {{skills}} | {{branch}} | W1 |
+| Status | Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |
+|---|---|---|---|---|---|---|---|---|
+| ☐ | **W1** | T-W1-1 + T-W1-2 | — | {{project_context_skill}} | {{branch}} | Acme-Base | H1 | — |
+| ☐ | **W2** | {{task_ids}} | ⚠ | {{skills}} | {{branch}} | Acme-Quoter | H2 | W1 |
+
+{{Sessions (optional). A single-session plan OMITS the Session and Milestone columns (and, in
+execute.md §5, the Sessions and Milestones tables): implicit mode, behaves as before. With the
+columns, EVERY wave carries a Session and a Milestone, done waves included. Both go immediately
+BEFORE `Depends on`. Session name = `<Project>-<Goal>` (also its folder name). Milestones are
+H1, H2, …; H0 is the implicit start. A wave belongs to the stage whose milestone closes it.}}
 
 UI task rows also carry `Evidence: <spec|none>` (spec path or none; asked in phase a step 3a, `orchestrator-rule.md` "MR evidence").
 

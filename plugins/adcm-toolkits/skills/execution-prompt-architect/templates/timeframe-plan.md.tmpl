@@ -37,13 +37,16 @@ plan-timeframe.md).
 
 ## 1. Schedule per wave
 
-| Wave | Duration (sessions) | Duration (days) | Depends on | Parallel with | Estimated week |
-|---|---|---|---|---|---|
-| **W1 — {{wave_title}}** | {{n}} | {{n}} | — | {{waves_or_—}} | {{week_n_or_date_range}} |
-| **W2 — {{wave_title}}** | {{n}} | {{n}} | W1 | {{waves_or_—}} | {{week_n_or_date_range}} |
+| Wave | Duration (sessions) | Duration (days) | Depends on | Session | Milestone | Estimated week |
+|---|---|---|---|---|---|---|
+| **W1 — {{wave_title}}** | {{n}} | {{n}} | — | {{session_or_—}} | {{H1}} | {{week_n_or_date_range}} |
+| **W2 — {{wave_title}}** | {{n}} | {{n}} | W1 | {{session_or_—}} | {{H2}} | {{week_n_or_date_range}} |
 
 {{Calendar days = sessions ÷ sessions-per-week, rounded to real working days.
-"Parallel with" only lists waves with DISJOINT scope (see execute.md WORKFLOW rules);
+Session and Milestone come from the wave map (execute.md §5); waves in different sessions of
+one stage run in parallel and must have DISJOINT scope. A single-session plan omits both
+columns. ES header: `| Ola | Duración (sesiones) | Duración (días) | Depende de | Sesión | Hito | Semana estimada |`.
+`Duration (sessions)` sets the width (1 if missing);
 every wave adds its code-simplifier pass + the DoD-auto re-run to its duration, and
 ⚠gate waves add the adversarial-verification pass on top.}}
 

@@ -477,7 +477,7 @@ def case_shell_rebuild_on_version(ctx, t):
     t.eq(ctx.read("plans.html"), old, "--check writes nothing")
     r = ctx.run("plans.html", brain)
     t.eq(r.rc, 0, "regen exit code")
-    t.has(r.text, "shell: rebuilt v1→v4", "the run reports the rebuild")
+    t.has(r.text, "shell: rebuilt v1→v5", "the run reports the rebuild")
     new = ctx.read("plans.html")
     for k in KEYS:
         t.eq(article(new, k), article(page, k), f"article doc-{k} byte-identical after the shell rebuild")
@@ -502,6 +502,75 @@ def case_mobile_topbar_css(ctx, t):
     t.has(tmpl, ".topbar>*{flex:0 0 auto;white-space:nowrap}", "chips never wrap")
 
 
+def tf_tables(hdr, rows):
+    sep = "|" + "---|" * (hdr.count("|") - 1)
+    body = "\n".join(rows)
+    return ("# Acme — Plan timeframe\n\n## 0. Resumen\n\nStart 2026-01-05.\n\n"
+            f"## 1. Tabla de olas\n\n{hdr}\n{sep}\n{body}\n\n## 2. Ruta crítica\n\nPath text.\n")
+
+
+def gantt_of(ctx, name, tf):
+    d = build_docs("es", SMALL)
+    d["timeframe"] = tf
+    ctx.run("plans.html", ctx.brain(name, d))
+    return article(ctx.read("plans.html"), "timeframe")
+
+
+def case_gantt_lanes_by_session(ctx, t):
+    hdr = "| Ola | Duración (sesiones) | Semana | Sesión | Hito | Depende de |"
+    tf = tf_tables(hdr, ["| W1 — Alpha | 2 | 1 | Acme-Base | H1 | — |",
+                         "| W2 — Beta | 1 | 2 | Acme-Quoter | H1 | W1 |",
+                         "| W3 — Gamma | 1 | 3 | Acme-Base | H2 | W2 |"])
+    g = gantt_of(ctx, "g1", tf)
+    bars = re.findall(r'<div class="g-bar (s\d)"[^>]*title="([^"]*)"', g)
+    t.eq([b[0] for b in bars], ["s1", "s2", "s1"], "lanes follow the Session column (W1 and W3 share one)")
+    t.has(bars[0][1], "2 sesiones", "Duration (sessions) still feeds the tooltip")
+    t.has(bars[0][1], "H1", "the Milestone column is added to the tooltip")
+    t.has(g, "Acme-Base", "legend shows the session names")
+    t.has(g, "Acme-Quoter", "legend shows every session name")
+    t.lacks(g, "Flujo", "legend has no generic stream label")
+
+
+def case_gantt_no_session_unchanged(ctx, t):
+    hdr = "| Ola | Duración (sesiones) | Semana | Flujo | Depende de |"
+    tf = tf_tables(hdr, ["| W1 — Alpha | 2 | 1 | Core | — |", "| W2 — Beta | 1 | 2 | Core | W1 |",
+                         "| W3 — Gamma | 1 | 3 | Ops | W2 |"])
+    g = gantt_of(ctx, "g2", tf)
+    bars = re.findall(r'<div class="g-bar (s\d)"[^>]*title="([^"]*)"', g)
+    t.eq([b[0] for b in bars], ["s1", "s1", "s2"], "stream column lanes unchanged")
+    t.has(bars[0][1], "2 sesiones", "tooltip keeps the duration")
+    t.has(g, "Core", "legend keeps stream names")
+
+
+def case_gantt_session_wins_over_stream(ctx, t):
+    hdr = "| Ola | Duración (sesiones) | Semana | Flujo | Sesión | Depende de |"
+    tf = tf_tables(hdr, ["| W1 — Alpha | 2 | 1 | Core | Acme-Base | — |",
+                         "| W2 — Beta | 1 | 2 | Core | Acme-Quoter | W1 |",
+                         "| W3 — Gamma | 1 | 3 | Ops | Acme-Base | W2 |"])
+    g = gantt_of(ctx, "g3", tf)
+    bars = re.findall(r'<div class="g-bar (s\d)"[^>]*title="([^"]*)"', g)
+    t.eq([b[0] for b in bars], ["s1", "s2", "s1"], "with both columns the Session lanes win")
+    t.has(g, "Acme-Quoter", "legend shows session names")
+
+
+def case_shell_v4_to_v5(ctx, t):
+    brain = ctx.brain("c11", build_docs("es", WAVES))
+    ctx.run("plans.html", brain)
+    page = ctx.read("plans.html")
+    v4 = page.replace("<!-- plans-html shell v5 -->", "<!-- plans-html shell v4 -->")
+    v4 = re.sub(r"\.sec p,\.sec li,\.sec blockquote\{[^}]*\}\n", "", v4)
+    t.ok(v4 != page and "shell v4" in v4, "fixture: the page has a v4 shell")
+    ctx.write("plans.html", v4)
+    r = ctx.run("plans.html", brain)
+    t.has(r.text, "shell: rebuilt v4→v5", "the run reports v4→v5")
+    new = ctx.read("plans.html")
+    for k in KEYS:
+        t.eq(article(new, k), article(page, k), f"article doc-{k} byte-identical after v4→v5")
+    t.has(new, "max-width:75ch", "v5 prose cap applied")
+    t.lacks(new, "max-width:1180px", "layout cap gone")
+    t.lacks(new, "text-align:center", "no centred text in the page")
+
+
 CASES = [
     ("code_span_comment_opener", case_code_span_comment_opener),
     ("fence_and_real_comments", case_fence_and_real_comments),
@@ -515,6 +584,10 @@ CASES = [
     ("en_docs_set", case_en_docs_set),
     ("shell-rebuild-on-version", case_shell_rebuild_on_version),
     ("mobile-topbar-css", case_mobile_topbar_css),
+    ("gantt-lanes-by-session", case_gantt_lanes_by_session),
+    ("gantt-no-session-unchanged", case_gantt_no_session_unchanged),
+    ("gantt-session-wins-over-stream", case_gantt_session_wins_over_stream),
+    ("shell-v4-to-v5", case_shell_v4_to_v5),
 ]
 
 

@@ -33,7 +33,7 @@ whitespace or code span in the URL, and non-http(s)/mailto schemes, stay plain t
 §0/§1 are located by their leading number ("1. T", "1) T" or "1 T"; first match wins).
 §0+§1 become one "Schedule" section: §0 table, pure-CSS Gantt, §1 table. Weeks come from
 §1's week column ("1-2", "Wk 3"), else §4 (one row = one period, wave ids in its waves
-cell), else the dependency graph; streams from a §1 "stream" column, else lanes inherited
+cell), else the dependency graph; lanes from a §1 column headed exactly "Session" (else "stream"), else lanes inherited
 along dependency chains; milestones from §3; .g-today only if task.md shows execution
 started. Everything else is mini-markdown (nested lists, [ ]/[x], pipe tables, fenced
 code, blockquotes, inline code/bold/italic/strike/links).
@@ -451,8 +451,14 @@ def gantt(sec0, sec1, sec3, sec4, waves, L, wat):
     if not ws:
         return ''
     known = [w['id'] for w in ws]
+    ses_keys = ('session', 'sesion', 'sesión')
     ci = {k: col_of(rows[0], *v) for k, v in {'wk': ('week', 'semana'), 'st': ('stream', 'flujo', 'carril', 'track'),
-                                              'ses': ('session', 'sesion', 'sesión'), 'dep': ('depend',)}.items()}
+                                              'ses': ses_keys, 'dep': ('depend',),
+                                              'mil': ('milestone', 'hito')}.items()}
+    lane = next((i for i, h in enumerate(rows[0]) if plain(h).lower() in ses_keys), None)
+    if lane is not None:  # a Session column is the lane (priority over stream); "Duration (sessions)" stays the tooltip count
+        ci['st'] = lane
+        ci['ses'] = next((i for i, h in enumerate(rows[0]) if i != lane and any(k in h.lower() for k in ses_keys)), None)
 
     def at(w, k):
         return w['row'][ci[k]] if ci[k] is not None and ci[k] < len(w['row']) else ''
@@ -515,7 +521,9 @@ def gantt(sec0, sec1, sec3, sec4, waves, L, wat):
     for i, w in enumerate(ws, 2):
         st = waves.get(w['id'])
         ses = re.sub(r'[*`]', '', at(w, 'ses')).strip()
-        tip = ' · '.join(filter(None, [w['id'], f'{ses} {L["ses"]}' if ses else '', L['st'][STATUS[st][1]] if st else '']))
+        mil = re.sub(r'[*`]', '', at(w, 'mil')).strip()
+        tip = ' · '.join(filter(None, [w['id'], f'{ses} {L["ses"]}' if ses else '', mil,
+                                       L['st'][STATUS[st][1]] if st else '']))
         mark = {'✅': ' ✓', '⛔': ' ⛔', '⏸': ' ⏸'}.get(st, '')
         g.append(f'<div class="g-lab" style="grid-row:{i}">{esc(w["label"])}{mark}</div>')
         g.append(f'<div class="g-bar s{(w["lane"] - 1) % 5 + 1}" style="grid-row:{i};grid-column:{w["span"][0] + 1}/{w["span"][1] + 2}" title="{attr(tip)}"></div>')

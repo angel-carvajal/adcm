@@ -10,9 +10,13 @@ they carry the executable bit, no manifest key. Where that hook does not run (cl
 `plans-regen.py` and `prompts-regen.py` of `skills/execution-prompt-architect/templates/`; `map-refresh` runs
 `skills/code-project-context-generator/scripts/map_refresh.py`.
 
-`check-memory-index` runs `scripts/check-memory-index.py` (the memory-index limits: line length and token estimate; `--file`, `--all`, `--brief`, `--json`; exits 0/1/64).
+`check-memory-index` runs `scripts/check-memory-index.py` (the memory-index limits: line length and token estimate; `--file`, `--all`, `--brief`, `--json`; exits 0/1/64, or 75 when the brain lock times out).
 
 `plan-audit` and `docsync-apply` run `plan_audit.py` (the contradiction-audit seal and check of a brain's plan before prompts are rendered) and `docsync_apply.py` (the two-phase doc-sync sheet: `--check`, then `--write`) of `skills/execution-prompt-architect/templates/`.
+
+`session-plan` runs `session_plan.py` of `skills/execution-prompt-architect/templates/` (lanes, milestones and layout of a brain's waves: `--brain DIR [--module M] [--root DIR]` with one of `--check` (errors and warnings, exit 0/1), `--json` (the layout the prompts page reads) or `--stamp` (writes the `SESSION:` line and the session's repo paths into the pending section-7 prompts, under the brain lock; refuses on errors or in implicit mode); exits 0/1/64, or 75 when the brain lock times out).
+
+`brain-lock` runs `brain_lock.py` of the same folder: `--brain DIR [--timeout 120] run -- CMD...` runs CMD under the brain's flock (`<git-common-dir>/adcm-brain.lock`) and `commit (-m MSG | -F FILE) [--push] -- PATH...` does an explicit-pathspec add + commit (+ push) inside it; nothing to commit exits 0 (with `--push`, commits left unpushed are still pushed), `ADCM_BRAIN_LOCK` is exported by `run` and a child that inherits it for the same lock skips the lock, a busy lock exits 75, usage 64.
 
 `spend-report` runs `spend_report.py` of `skills/execution-prompt-architect/templates/` (read-only, stdout only, at most 10 lines: handoff line, one row per model family, one `ALARM` line per alarm; `--session`, `--project`, `--until`, `--phase`, `--selftest`).
 

@@ -1,65 +1,42 @@
 <!--
-Template: prompts.html — standalone shell for the wave-execution-prompts page that
-`templates/prompts-regen.py` patches in place, every time §7 of execute.md changes.
+Template: prompts.html — data-driven page for the wave-execution prompts.
+`templates/prompts-regen.py` re-materializes the whole file on every run: it fills
+the placeholders below and nothing else; all rendering happens in the inline JS.
 
-CAUTION for anyone editing this comment: the script finds its three hooks with a
-plain, HTML-oblivious text search (no parser), so it matches the FIRST occurrence
-of each marker string anywhere in the file — including inside this comment. Never
-spell out the literal marker strings themselves in here (an anchor tag opening
-with the nav class, a button opening with the theme id, a section tag opening
-with the card class, or the main region's closing tag): doing so once corrupted
-a real materialized page during testing, because the script patched THIS comment
-instead of the topbar and the placeholder card below it. Describe the hooks only
-in prose, the way the rest of this comment does.
+Placeholders (written in the body as double-brace tokens):
+  PROJECT_NAME  (double-brace token in the body) project/product name (title, kicker, h1), already HTML-escaped.
+  LANG          (double-brace token) "es" or "en"; selects the strings dict in the script.
+  DATA_JSON     (double-brace token) the page data, one JSON document inside the application/json
+                    script element (id prompts-data), with & < > escaped as &
+                    < >. Shape: {"v":5,"lang","project","plan":<session-plan
+                    --json>,"waves":[{"id","title","status","gate","session","open",
+                    "phases":[{"p","title","status","launch","cd","collapsed",
+                    "deliveries":[{"heading","text"}]}]}]}. The first delivery of a
+                    phase is its prompt; further ones are extra deliveries.
 
-This file carries exactly the three hooks the script keys on:
-  1. the nav placeholder — a topbar link (anchor element, nav class) for wave W1,
-     immediately followed by the theme-toggle button (its id names the toggle).
-     The script replaces everything from the start of that first topbar link up
-     to (not including) the toggle button with one link per wave (id + status
-     mark).
-  2. the first placeholder wave card — a section element (card class) below the
-     protocol box. The script replaces everything from the start of that section
-     up to (not including) the end of the main content region with one card per
-     wave (badge, title, and either the wave's own fenced prompt or a "no prompt
-     in §7" fallback).
-  3. the close of the main content region, right after hook 2's card — the right
-     edge of the replacement. Never remove or duplicate it.
-Do not rename these elements' classes/ids, and never reproduce their literal
-opening/closing tag text elsewhere earlier in this file (comments included).
-
-Placeholder: {{PROJECT_NAME}} — the project/product name shown in the page title
-and hero. `prompts-regen.py --init` fills it automatically (from --project, or
-the brain directory's parent directory name) the first time it materializes this
-file into <out>; after that first run the script only ever touches hooks 1 and 2
-above, so {{PROJECT_NAME}} is never touched again — edit the hero by hand if the
-name changes later.
+Fixed hooks other tools rely on: the shell marker right before the style block,
+the data script id, the section ids intro, timeline and picker.
 
 Self-contained by design: the only external resource is the Google Fonts
-stylesheet below (Montserrat + Inter); everything else — CSS, the copy-to-
-clipboard buttons, the light/dark toggle — is inline so the page works from a
-plain file:// open with no build step.
-
-The hero copy, protocol box and copy/theme-toggle strings below are written in
-Spanish to match this script's default --lang es; if a project runs --lang en,
-edit those by hand too (the script only localizes the strings it generates per
-wave — the copy-button label, the "no prompt in §7" fallback sentence, and the
-"real status" line — via its LANG dict, not this static shell).
+stylesheet below (Montserrat + Inter); CSS, renderer, copy buttons and the
+light/dark toggle are inline, so the page works from a plain file:// open.
+No frameworks, no CDNs.
 Shell versioning: bump the version in the shell marker (before the style block) whenever the style block changes; regen refreshes older pages.
 -->
 <!doctype html>
-<html lang="es">
+<html lang="{{LANG}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Prompts {{PROJECT_NAME}}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-<!-- prompts-html shell v4 -->
+<!-- prompts-html shell v5 -->
 <style>
 :root{--bg:#0f0d09;--surface:#16140f;--raised:#1c1913;--text:#f2ebdd;--muted:#a89f8d;
 --border:#2a2620;--border-strong:#3d382e;--gold:#c9a227;--gold-hi:#e3bc45;
---ok:#4fa36b;--warn:#d9a54f;--danger:#d9534f;--code-bg:#14110b;--glass:rgba(15,13,9,.78);--r:12px}
+--ok:#4fa36b;--warn:#d9a54f;--danger:#d9534f;--code-bg:#14110b;--glass:rgba(15,13,9,.78);--r:10px;
+--tb:46px;--nw:156px;--gut:20px}
 @media (prefers-color-scheme: light){
 :root:not([data-theme="dark"]){--bg:#faf7ef;--surface:#ffffff;--raised:#f4efe2;--text:#1c1913;
 --muted:#6b6353;--border:#e6dfcd;--border-strong:#cfc6ab;--gold:#a8871f;--gold-hi:#8a6f16;
@@ -68,96 +45,385 @@ Shell versioning: bump the version in the shell marker (before the style block) 
 --muted:#6b6353;--border:#e6dfcd;--border-strong:#cfc6ab;--gold:#a8871f;--gold-hi:#8a6f16;
 --ok:#2f7d4e;--warn:#9c6f1e;--danger:#b23c38;--code-bg:#f5f0e0;--glass:rgba(250,247,239,.82)}
 *{box-sizing:border-box}
+html{scroll-padding-top:calc(var(--tb) + 8px)}
 body{margin:0;background:var(--bg);color:var(--text);
 font:15px/1.65 'Inter',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 a{color:var(--gold);text-decoration:none}a:hover{text-decoration:underline}
-h1,h2{font-family:'Montserrat',system-ui,sans-serif;letter-spacing:-.01em}
+h1,h2,h3{font-family:'Montserrat',system-ui,sans-serif;letter-spacing:-.01em}
 code{font:.9em ui-monospace,SFMono-Regular,monospace}
-.hero{padding:52px 24px 32px;text-align:center;border-bottom:1px solid var(--border);
-background:linear-gradient(180deg,color-mix(in srgb,var(--gold) 9%,var(--bg)),var(--bg))}
-.hero .kicker{font:600 11.5px 'Montserrat',sans-serif;text-transform:uppercase;
-letter-spacing:.18em;color:var(--gold)}
-.hero h1{margin:6px 0 8px;font-size:clamp(26px,4vw,36px)}
-.hero p{margin:0 auto;max-width:680px;color:var(--muted)}
-.topbar{position:sticky;top:0;z-index:9;display:flex;gap:8px;align-items:center;
-justify-content:flex-start;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;-webkit-overflow-scrolling:touch;scrollbar-width:thin;
-padding:6px 16px;backdrop-filter:blur(12px);
-background:var(--glass);border-bottom:1px solid var(--border)}
+button{font:inherit;color:inherit;text-align:start}
+:focus-visible{outline:2px solid var(--gold-hi);outline-offset:2px}
+.topbar{position:sticky;top:0;z-index:20;height:var(--tb);display:flex;gap:8px;align-items:center;
+overflow-x:auto;padding:0 var(--gut);backdrop-filter:blur(12px);background:var(--glass);border-bottom:1px solid var(--border)}
 .topbar>*{flex:0 0 auto;white-space:nowrap}
-.topbar #theme{position:sticky;right:0;margin-left:auto;box-shadow:-10px 0 8px -2px var(--bg)}
-.nav-a,.btn{cursor:pointer;border:1px solid var(--border);background:var(--surface);
-color:var(--text);border-radius:999px;padding:7px 14px;font:500 13px 'Inter',sans-serif}
-.nav-a:hover,.btn:hover{border-color:var(--border-strong);text-decoration:none}
-.btn:focus-visible,.copy:focus-visible{outline:2px solid var(--gold);outline-offset:2px}
-main{max-width:1080px;margin:0 auto;padding:32px 24px 96px}
-.proto{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);
-padding:20px 26px;margin:0 0 24px;font-size:14px}
-.proto h2{margin:0 0 10px;font-size:17px}
-.proto ul{margin:6px 0;padding-left:20px}
-.card{background:var(--surface);border:1px solid var(--border);border-radius:var(--r);
-margin:0 0 26px;overflow:hidden}
-.card-h{display:flex;justify-content:space-between;align-items:flex-start;gap:16px;
-padding:18px 24px 14px;border-bottom:1px solid var(--border)}
-.card-h h2{margin:6px 0 0;font-size:19px}
-.tid{font:700 13px ui-monospace,monospace;color:var(--gold-hi);margin-right:10px}
-.badge{display:inline-block;border-radius:999px;padding:2px 10px;font-size:11.5px;
-font-weight:600;border:1px solid var(--border);background:var(--raised);color:var(--muted)}
-.badge.gate{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,transparent);
-background:color-mix(in srgb,var(--warn) 10%,transparent)}
-.badge.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,transparent);
-background:color-mix(in srgb,var(--ok) 10%,transparent)}
-.copy{cursor:pointer;flex-shrink:0;border:1px solid var(--gold);background:transparent;
-color:var(--gold);border-radius:8px;padding:8px 14px;font:600 12.5px 'Inter',sans-serif}
+.topbar .grow{flex:1 1 auto}
+.pill{cursor:pointer;border:1px solid var(--border);background:var(--surface);color:var(--text);
+border-radius:999px;padding:6px 14px;font:500 13px 'Inter',sans-serif}
+.pill:hover{border-color:var(--border-strong);text-decoration:none}
+.pill[aria-pressed="true"],.pill[aria-selected="true"]{border-color:var(--gold);color:var(--gold-hi);
+background:color-mix(in srgb,var(--gold) 10%,transparent)}
+section.sec{padding:36px var(--gut) 8px}
+.prose{max-width:75ch;margin-inline:auto;text-align:justify}
+.sec-h{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin:0 0 16px}
+.sec-h h2{margin:0;font-size:20px}
+.sec-h .note{color:var(--muted);font-size:13px}
+/* intro */
+#intro{padding-top:44px;border-bottom:1px solid var(--border);padding-bottom:28px;
+background:linear-gradient(180deg,color-mix(in srgb,var(--gold) 8%,var(--bg)),var(--bg))}
+#intro>*{max-width:44.5rem;margin-inline:auto}/* one column: rem, not ch, so the 42px h1 and the 12px kicker share the paragraph's measure */
+#intro .kicker{font:600 12px 'Montserrat',sans-serif;letter-spacing:.06em;color:var(--gold)}
+#intro h1{margin-top:4px;margin-bottom:14px;font-size:clamp(28px,4.4vw,42px);line-height:1.1}
+#intro p{margin-top:0;margin-bottom:0;color:var(--muted)}
+/* timeline */
+.legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0 0 12px;font-size:12.5px;color:var(--muted)}
+.legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px;border:1px solid transparent}
+.tl-scroll{overflow-x:auto;border:1px solid var(--border);border-radius:var(--r);background:var(--surface)}
+.tl-inner{position:relative;min-width:100%}
+.tl-row{display:flex;align-items:stretch;border-bottom:1px solid var(--border)}
+.tl-row:last-child{border-bottom:0}
+.tl-name{position:sticky;left:0;z-index:3;flex:0 0 var(--nw);width:var(--nw);padding:8px 12px;background:var(--surface);
+border-right:1px solid var(--border-strong);display:flex;flex-direction:column;justify-content:center;min-width:0}
+.tl-name b{font:600 13px/1.25 'Montserrat',sans-serif;overflow-wrap:anywhere}
+.tl-name small{color:var(--muted);font-size:11.5px;line-height:1.3;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
+.tl-track{position:relative;flex:0 0 auto;min-height:52px}
+.tl-head .tl-track{height:48px;min-height:48px}
+.tl-head .tl-name{align-items:flex-end;color:var(--muted);font-size:12px;background:var(--raised)}
+.tl-head{background:var(--raised)}
+.ms{position:absolute;top:6px;bottom:6px;display:flex;justify-content:space-between;align-items:center;gap:8px;
+padding:0 10px;border:1px solid var(--border-strong);border-radius:8px;background:var(--surface);font-size:12px;min-width:0}
+.ms span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.ms em{font-style:normal;color:var(--muted)}
+.ms strong{flex:0 0 auto;font:700 12px ui-monospace,monospace;color:var(--gold-hi)}
+.ms.reached{border-color:color-mix(in srgb,var(--ok) 55%,transparent)}
+.ms.reached strong{color:var(--ok)}
+.bar{position:absolute;top:50%;transform:translateY(-50%);height:30px;border-radius:7px;border:1px solid var(--bst,var(--border-strong));
+background:color-mix(in srgb,var(--bst,var(--muted)) 20%,var(--surface));color:var(--text);
+padding:0 8px;display:flex;align-items:center;gap:6px;cursor:pointer;font:600 12px 'Inter',sans-serif;
+white-space:nowrap;overflow:hidden;min-width:0;z-index:1}
+.bar .bid{flex:0 0 auto}
+.bar .bt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.bar:hover{background:color-mix(in srgb,var(--bst,var(--muted)) 32%,var(--surface))}
+.bar[aria-pressed="true"]{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--gold-hi)}
+.bar.ready{border-style:dashed;border-width:2px;box-shadow:0 0 12px color-mix(in srgb,var(--gold) 45%,transparent)}
+.bar.off,.bar.off:hover{cursor:default;opacity:.55;background:color-mix(in srgb,var(--bst,var(--muted)) 8%,var(--surface));border-style:dotted;border-width:1px;box-shadow:none}
+.st-done{--bst:var(--ok)}.st-prog{--bst:var(--gold)}.st-block{--bst:var(--danger)}.st-hold{--bst:var(--warn)}.st-pend{--bst:var(--muted)}
+.tl-svg{position:absolute;left:0;top:0;pointer-events:none;z-index:2;overflow:visible}
+.tl-svg path{fill:none;stroke:var(--muted);stroke-width:1.4;opacity:.75}
+.tl-svg line{stroke:var(--border-strong);stroke-dasharray:3 4}
+.tl-svg marker path{fill:var(--muted);stroke:none;opacity:1}
+/* picker */
+.modes{display:flex;gap:8px;margin:0 0 14px;flex-wrap:wrap}
+.ta{position:relative;max-width:560px}
+.ta input{width:100%;padding:10px 14px;border-radius:var(--r);border:1px solid var(--border-strong);
+background:var(--surface);color:var(--text);font:500 14px 'Inter',sans-serif}
+.ta ul{position:absolute;z-index:10;left:0;right:0;top:calc(100% + 4px);margin:0;padding:4px;list-style:none;
+max-height:320px;overflow-y:auto;background:var(--raised);border:1px solid var(--border-strong);border-radius:var(--r)}
+.ta li{display:flex;gap:10px;align-items:baseline;padding:8px 10px;border-radius:7px;cursor:pointer;font-size:13.5px}
+.ta li[aria-selected="true"],.ta li:hover{background:color-mix(in srgb,var(--gold) 14%,transparent)}
+.ta li .m{color:var(--muted);font-size:12px;margin-left:auto;white-space:nowrap}
+.ta li.none{cursor:default;color:var(--muted)}
+.tid{font:700 13px ui-monospace,monospace;color:var(--gold-hi)}
+.sess-list{display:grid;gap:10px}
+.sess-card{display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--border);
+border-radius:var(--r);background:var(--surface)}
+.sess-card .nm{flex:0 0 190px;min-width:0}
+.sess-card .nm b{font:600 14px 'Montserrat',sans-serif;display:block}
+.sess-card .nm small{color:var(--muted)}
+.chips{display:flex;gap:6px;flex-wrap:wrap}
+.chip{cursor:pointer;border:1px solid var(--bst,var(--border-strong));background:color-mix(in srgb,var(--bst,var(--muted)) 14%,transparent);
+border-radius:999px;padding:4px 12px;font:600 12.5px 'Inter',sans-serif}
+.chip.hl{border-width:2px;box-shadow:0 0 10px color-mix(in srgb,var(--gold) 45%,transparent);background:color-mix(in srgb,var(--bst,var(--muted)) 28%,transparent)}
+.chip[aria-pressed="true"]{outline:2px solid var(--gold-hi);outline-offset:2px}
+.badge{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600;
+border:1px solid color-mix(in srgb,var(--bst,var(--muted)) 60%,transparent);background:color-mix(in srgb,var(--bst,var(--muted)) 14%,transparent)}
+.badge.gate{--bst:var(--warn)}
+.empty{color:var(--muted);margin:18px 0}
+/* wave panel */
+#panel{margin-top:22px}
+.wp{border:1px solid var(--border);border-radius:var(--r);background:var(--surface)}
+.wp-h{padding:16px 20px;border-bottom:1px solid var(--border);display:grid;gap:8px}
+.wp-h h3{margin:0;font-size:18px;line-height:1.3}
+.wp-h .crumb{color:var(--muted);font-size:13px}
+.wp-meta{display:flex;gap:8px 16px;flex-wrap:wrap;align-items:center;font-size:13px;color:var(--muted)}
+.cwd{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.cwd code{background:var(--code-bg);border:1px solid var(--border);border-radius:7px;padding:5px 10px;overflow-wrap:anywhere;color:var(--text)}
+.tabs{display:flex;gap:6px;padding:12px 20px 0;border-bottom:1px solid var(--border);overflow-x:auto;overflow-y:hidden}
+.tab{cursor:pointer;border:1px solid var(--border);border-bottom:0;border-radius:8px 8px 0 0;background:var(--raised);
+padding:8px 16px;font:600 13px 'Inter',sans-serif;white-space:nowrap;position:relative;top:1px}
+.tab[aria-selected="true"]{background:var(--surface);border-color:var(--border-strong);color:var(--gold-hi);border-bottom:1px solid var(--surface)}
+.tp{padding:16px 20px 22px}
+.tp h4{margin:0 0 10px;font:600 15px 'Montserrat',sans-serif}
+.launch{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 14px;font-size:13px}
+.launch code{background:var(--code-bg);border:1px solid var(--border);border-radius:7px;padding:5px 10px;overflow-wrap:anywhere}
+.note-muted{color:var(--muted);font-style:italic;margin:6px 0}
+.pbar{position:sticky;top:var(--tb);z-index:5;display:flex;gap:10px;align-items:center;justify-content:space-between;
+padding:8px 12px;background:var(--raised);border:1px solid var(--border);border-radius:8px 8px 0 0;font-size:13px}
+.pbar .h{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dl{margin:0 0 18px}
+pre{margin:0;padding:16px 18px;background:var(--code-bg);border:1px solid var(--border);border-top:0;border-radius:0 0 8px 8px;overflow-x:auto;
+font:12.2px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;tab-size:2;max-height:70vh;overflow-y:auto}
+pre code{font:inherit}
+.copy{cursor:pointer;flex-shrink:0;border:1px solid var(--gold);background:transparent;color:var(--gold);
+border-radius:8px;padding:6px 14px;font:600 12.5px 'Inter',sans-serif}
 .copy:hover{background:color-mix(in srgb,var(--gold) 12%,transparent)}
 .copy.done{color:var(--ok);border-color:var(--ok)}
-pre{margin:0;padding:20px 24px;background:var(--code-bg);overflow-x:auto;
-font:12.2px/1.55 ui-monospace,SFMono-Regular,Menlo,monospace;tab-size:2}
-pre code{font:inherit}
+footer{padding:28px var(--gut) 72px}
 @media (max-width:768px){
-.hero{padding:28px 16px 20px}
+:root{--nw:96px;--gut:14px}
+.tl-name{padding:8px 8px}.tl-name small{display:none}
+section.sec{padding-top:26px}
+.sess-card .nm{flex-basis:100%}
+.wp-h,.tp{padding-left:14px;padding-right:14px}.tabs{padding-left:14px;padding-right:14px}
 }
-@media (prefers-reduced-motion: reduce){*{transition:none!important;scroll-behavior:auto!important}}
+@media (prefers-reduced-motion: reduce){*{transition:none!important;animation:none!important;scroll-behavior:auto!important}}
 </style>
 </head>
 <body>
-<header class="hero">
-  <div class="kicker">{{PROJECT_NAME}} · Prompts de ejecución</div>
-  <h1>Prompts {{PROJECT_NAME}}</h1>
-  <p>Los prompts copy-paste de cada ola, listos para correr en una sesión limpia en modo ejecución.
-  Fuente canónica: <code>execute.md §7</code> — si esta página y execute.md difieren, manda execute.md.</p>
-</header>
-<div class="topbar">
-  <a class="nav-a" href="#w1">W1</a>
-  <button class="btn" id="theme" aria-label="Cambiar tema">◐</button>
-</div>
+<nav class="topbar" aria-label="Sections">
+  <a class="pill" href="#intro" data-i="nav_intro"></a>
+  <a class="pill" href="#timeline" data-i="nav_timeline"></a>
+  <a class="pill" href="#picker" data-i="nav_picker"></a>
+  <span class="grow"></span>
+  <button class="pill" id="theme" type="button" data-i="theme" aria-label="Theme">◐</button>
+</nav>
 <main>
-  <section class="proto">
-    <h2>Cómo se corre una ola (el protocolo en breve)</h2>
-    <ul>
-      <li><strong>Sesión limpia en MODO EJECUCIÓN</strong> (auto-accept edits); nunca plan mode — el plan ES el prompt.</li>
-      <li>El <strong># SCOPE</strong> embebe la investigación; el <strong>census corre PRIMERO</strong>: si diverge, STOP y re-scope — jamás re-derivar listas.</li>
-      <li>El loop sale por <strong>DoD-auto verificable por comando</strong>, no por cansancio (máx 5 rondas; fallos repetidos → reportar).</li>
-      <li>Las olas ⚠gate cierran con <strong>verificación adversarial</strong> de alguien que no implementó.</li>
-      <li>El cierre corre el doc-sync completo: bitácora + flips de estado + manifests + links.</li>
-    </ul>
-  </section>
-
-  <section class="card" id="w1">
-<header class="card-h"><div><span class="tid">W1</span> <span class="badge pending">☐</span>
-<h2>Placeholder — reemplazado por prompts-regen.py</h2></div>
-<button class="copy" data-target="pre-w1">Copiar prompt</button></header>
-<pre id="pre-w1"><code>Este contenido lo reemplaza prompts-regen.py en cada corrida.</code></pre>
+<section class="sec" id="intro">
+  <div class="kicker">{{PROJECT_NAME}}</div>
+  <h1>Prompts {{PROJECT_NAME}}</h1>
+  <p class="prose" id="howto"></p>
+</section>
+<section class="sec" id="timeline" aria-labelledby="tl-h">
+  <div class="sec-h"><h2 id="tl-h" data-i="tl_h"></h2><span class="note" data-i="tl_note"></span></div>
+  <div class="legend" id="legend"></div>
+  <div class="tl-scroll" id="tl" tabindex="-1"></div>
+</section>
+<section class="sec" id="picker" aria-labelledby="pk-h">
+  <div class="sec-h"><h2 id="pk-h" data-i="pk_h"></h2></div>
+  <div class="modes" role="group" id="modes"></div>
+  <div id="pk-body"></div>
+  <div id="panel" aria-live="polite"></div>
 </section>
 </main>
+<footer></footer>
+<script type="application/json" id="prompts-data">{{DATA_JSON}}</script>
 <script>
+(()=>{
+const D=JSON.parse(document.getElementById('prompts-data').textContent);
+const P=D.plan||{sessions:[],milestones:[],waves:[],edges:[],total:1,implicit:true};
+const S={es:{nav_intro:'Intro',nav_timeline:'Timeline',nav_picker:'Olas',theme:'Cambiar tema',
+howto:'Cada fila del timeline es una sesión de trabajo y cada barra una ola. Elige una ola con un clic en su barra, con el buscador o por sesión; luego abre la fase pendiente, copia su línea LAUNCH y el prompt, y pégalos en una sesión limpia en modo ejecución. Fuente canónica: execute.md §7; si esta página y execute.md difieren, manda execute.md.',
+tl_h:'Sesiones y olas',tl_note:'Las barras ocupan su duración estimada; los hitos cierran cada etapa.',tl_sess:'Sesión',tl_ms:'Hitos',
+ses:n=>n+(n===1?' sesión':' sesiones'),reached:'alcanzado',ready:'lista para arrancar',off:'Sus prompts no están en esta página',
+pk_h:'Elegir una ola',by_wave:'Por ola',by_session:'Por sesión',ph:'Buscar por id o título…',nores:'Ninguna ola coincide.',
+pick:'Elige una ola para ver sus prompts.',waits:'Espera a',none:'nada',cwd:'Carpeta',copy:'Copiar',copied:'Copiado ✓',manual:'Selecciona y copia (Cmd+C)',
+launch:'LAUNCH',phase:'Fase',nodel:'Fase cerrada: sin entregas guardadas.',noprompt:'Esta fase no tiene prompt en §7.',gate:'⚠gate',
+st:{done:'mergeada',prog:'en curso',block:'bloqueada',hold:'en pausa',pend:'pendiente'},
+copyprompt:'Copiar prompt',extra:'Entrega adicional'},
+en:{nav_intro:'Intro',nav_timeline:'Timeline',nav_picker:'Waves',theme:'Toggle theme',
+howto:'Each timeline row is a working session and each bar a wave. Pick a wave by clicking its bar, with the search box, or by session; then open the pending phase, copy its LAUNCH line and the prompt, and paste them into a clean session in execution mode. Canonical source: execute.md §7; if this page and execute.md differ, execute.md wins.',
+tl_h:'Sessions and waves',tl_note:'Bars span their estimated duration; milestones close each stage.',tl_sess:'Session',tl_ms:'Milestones',
+ses:n=>n+(n===1?' session':' sessions'),reached:'reached',ready:'ready to start',off:'Its prompts are not on this page',
+pk_h:'Pick a wave',by_wave:'By wave',by_session:'By session',ph:'Search by id or title…',nores:'No wave matches.',
+pick:'Pick a wave to see its prompts.',waits:'Waits for',none:'nothing',cwd:'Folder',copy:'Copy',copied:'Copied ✓',manual:'Select and copy (Cmd+C)',
+launch:'LAUNCH',phase:'Phase',nodel:'Closed phase: no deliveries kept.',noprompt:'This phase has no prompt in §7.',gate:'⚠gate',
+st:{done:'merged',prog:'in progress',block:'blocked',hold:'on hold',pend:'pending'},
+copyprompt:'Copy prompt',extra:'Extra delivery'}};
+const T=S[D.lang]||S.en;
+const $=(s,r=document)=>r.querySelector(s);
+const el=(t,a={},...k)=>{const e=document.createElement(t);
+for(const[n,v]of Object.entries(a)){if(v==null||v===false)continue;
+if(n==='class')e.className=v;else if(n.startsWith('on'))e.addEventListener(n.slice(2),v);else e.setAttribute(n,v===true?'':v)}
+k.flat().forEach(c=>{if(c!=null&&c!==false)e.append(c)});return e};
+const sk=s=>{s=String(s||'');return s.includes('✅')?'done':s.includes('🔄')?'prog':s.includes('⛔')?'block':s.includes('⏸')?'hold':'pend'};
+const G={done:'✅',prog:'🔄',block:'⛔',hold:'⏸',pend:'☐'};
+const glyph=s=>G[sk(s)];
+const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+document.querySelectorAll('[data-i]').forEach(n=>{const v=T[n.dataset.i];if(typeof v==='string'){
+if(n.tagName==='BUTTON')n.setAttribute('aria-label',v);else n.textContent=v}});
+$('#howto').textContent=T.howto;
 document.getElementById('theme').onclick=()=>{const h=document.documentElement;
-h.dataset.theme=h.dataset.theme==='light'?'dark':'light'};
-document.querySelectorAll('.copy').forEach(b=>b.onclick=async()=>{
-const pre=document.getElementById(b.dataset.target);
-try{await navigator.clipboard.writeText(pre.textContent);b.textContent='Copiado ✓';b.classList.add('done');
-setTimeout(()=>{b.textContent='Copiar prompt';b.classList.remove('done')},2000)}catch(e){
-const r=document.createRange();r.selectNodeContents(pre);const sel=getSelection();
-sel.removeAllRanges();sel.addRange(r);b.textContent='Selecciona y copia (Cmd+C)'}});
+const dark=h.dataset.theme?h.dataset.theme==='dark':!matchMedia('(prefers-color-scheme: light)').matches;
+h.dataset.theme=dark?'light':'dark'};
+async function copyText(text,btn,label){
+const done=m=>{btn.textContent=m;btn.classList.add('done');setTimeout(()=>{btn.textContent=label;btn.classList.remove('done')},2000)};
+try{await navigator.clipboard.writeText(text);done(T.copied)}catch(e){
+const ta=el('textarea',{style:'position:fixed;opacity:0;left:0;top:0'});ta.value=text;document.body.append(ta);ta.select();
+let ok=false;try{ok=document.execCommand('copy')}catch(_){}ta.remove();
+if(ok)done(T.copied);else{btn.textContent=T.manual;setTimeout(()=>{btn.textContent=label},3000)}}}
+const copyBtn=(getText,label)=>{const b=el('button',{class:'copy',type:'button'},label);b.onclick=()=>copyText(getText(),b,label);return b};
+
+/* legend */
+const lg=$('#legend');
+['done','prog','block','hold','pend'].forEach(k=>lg.append(el('span',{class:'st-'+k},el('i',{style:'background:color-mix(in srgb,var(--bst) 30%,var(--surface));border-color:var(--bst)'}),G[k]+' '+T.st[k])));
+lg.append(el('span',{},el('i',{style:'border:2px dashed var(--gold)'}),T.ready));
+
+/* ---------- timeline ---------- */
+const wavesById=Object.fromEntries((P.waves||[]).map(w=>[w.id,w]));
+const dataById=Object.fromEntries((D.waves||[]).map(w=>[w.id,w]));
+const sessions=(P.sessions||[]).slice().sort((a,b)=>a.lane-b.lane);
+const total=Math.max(1,P.total||1);
+const showMs=!P.implicit&&(P.milestones||[]).length>0;
+const tl=$('#tl');let inner,svg,bars={},tracks=[],msBoxes=[];
+function buildTimeline(){
+tl.replaceChildren();bars={};tracks=[];msBoxes=[];
+inner=el('div',{class:'tl-inner'});
+if(showMs){
+const tr=el('div',{class:'tl-track'});tracks.push(tr);
+P.milestones.forEach(m=>{const n=new Set(m.waves.map(id=>wavesById[id]&&wavesById[id].session).filter(Boolean)).size;
+const b=el('div',{class:'ms'+(m.reached?' reached':''),title:m.exit||''},
+el('span',{},m.title||'',' ',el('em',{},'· '+T.ses(n))),el('strong',{},(m.reached?'✓ ':'')+m.id));
+b._m=m;msBoxes.push(b);tr.append(b)});
+inner.append(el('div',{class:'tl-row tl-head'},el('div',{class:'tl-name'},el('span',{},'H0 ▸')),tr))}
+sessions.forEach(s=>{
+const tr=el('div',{class:'tl-track'});tracks.push(tr);
+(P.waves||[]).filter(w=>w.session===s.id).forEach(w=>{
+const k=sk(w.status);
+const off=!dataById[w.id];const lab=`${w.id} - ${w.title} · ${T.st[k]}${w.ready?' · '+T.ready:''}`;
+const b=el('button',{type:'button',class:'bar st-'+k+(w.ready?' ready':'')+(off?' off':''),'aria-pressed':off?null:'false',disabled:off,'aria-disabled':off?'true':null,
+title:off?lab+' · '+T.off:lab,'aria-label':off?lab+' · '+T.off:lab,onclick:off?null:()=>select(w.id,null,true)},
+el('span',{class:'bid'},glyph(w.status)+' '+w.id),el('span',{class:'bt'},w.title));
+b._w=w;bars[w.id]=b;tr.append(b)});
+inner.append(el('div',{class:'tl-row'},
+el('div',{class:'tl-name',title:s.goal||''},el('b',{},s.id),el('small',{},s.goal||(s.repos&&s.repos.length?s.repos.join(', '):''))),tr))});
+svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('class','tl-svg');svg.setAttribute('aria-hidden','true');
+inner.append(svg);tl.append(inner)}
+function layout(){
+const nw=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--nw'))||150;
+const unit=Math.max(72,Math.floor((tl.clientWidth-nw-2)/total));
+tracks.forEach(t=>t.style.width=unit*total+'px');
+inner.style.minWidth=(nw+unit*total)+'px';
+Object.values(bars).forEach(b=>{const w=b._w;b.style.left=(w.start*unit+1)+'px';b.style.width=Math.max(24,(w.end-w.start)*unit-2)+'px'});
+msBoxes.forEach(b=>{const m=b._m;b.style.left=(m.start*unit+1)+'px';b.style.width=Math.max(24,(m.end-m.start)*unit-2)+'px'});
+drawLinks(nw,unit)}
+function drawLinks(nw,unit){
+const ir=inner.getBoundingClientRect(),W=inner.scrollWidth,H=inner.scrollHeight;
+svg.setAttribute('width',W);svg.setAttribute('height',H);svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+let h='<defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z"/></marker></defs>';
+(P.milestones||[]).forEach(m=>{if(!showMs)return;const x=Math.round(nw+m.end*unit);h+=`<line x1="${x}" x2="${x}" y1="0" y2="${H}"/>`});
+(P.edges||[]).forEach(([a,b])=>{const A=bars[a],B=bars[b];if(!A||!B)return;
+const ar=A.getBoundingClientRect(),br=B.getBoundingClientRect();
+const x1=ar.right-ir.left,y1=ar.top+ar.height/2-ir.top,x2=br.left-ir.left,y2=br.top+br.height/2-ir.top;
+const dx=Math.max(14,Math.abs(x2-x1)/2);
+h+=`<path d="M${x1} ${y1}C${x1+dx} ${y1} ${x2-dx} ${y2} ${x2-1} ${y2}" marker-end="url(#ah)"/>`});
+svg.innerHTML=h}
+let rt;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(layout,60)});
+if(document.fonts&&document.fonts.ready)document.fonts.ready.then(layout);
+
+/* ---------- picker ---------- */
+let mode='wave',cur=null;const pkBody=$('#pk-body'),panel=$('#panel');
+const modes=$('#modes');
+[['wave',T.by_wave],['session',T.by_session]].forEach(([k,l])=>{
+const b=el('button',{type:'button',class:'pill','aria-pressed':String(k===mode),'data-m':k,onclick:()=>{mode=k;syncModes();renderMode()}},l);modes.append(b)});
+function syncModes(){modes.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.m===mode)))}
+const allWaves=()=>(D.waves||[]);
+function renderMode(){pkBody.replaceChildren();mode==='wave'?renderTypeahead():renderSessions()}
+function renderTypeahead(){
+const inp=el('input',{type:'text',role:'combobox','aria-expanded':'false','aria-controls':'ta-list','aria-autocomplete':'list',
+placeholder:T.ph,autocomplete:'off','aria-label':T.by_wave});
+const ul=el('ul',{id:'ta-list',role:'listbox',hidden:true});
+const box=el('div',{class:'ta'},inp,ul);pkBody.append(box);
+let items=[],act=-1;
+const close=()=>{ul.hidden=true;inp.setAttribute('aria-expanded','false');inp.removeAttribute('aria-activedescendant');act=-1};
+const mark=()=>{[...ul.children].forEach((li,i)=>li.setAttribute('aria-selected',String(i===act)));
+if(act>=0){inp.setAttribute('aria-activedescendant','ta-o'+act);ul.children[act].scrollIntoView({block:'nearest'})}};
+const choose=w=>{inp.value=w.id+' - '+w.title;close();select(w.id,null,true)};
+const open=()=>{const q=inp.value.trim().toLowerCase();
+items=allWaves().filter(w=>!q||(w.id+' '+w.title).toLowerCase().includes(q));
+ul.replaceChildren();act=items.length?0:-1;
+if(!items.length)ul.append(el('li',{class:'none'},T.nores));
+items.forEach((w,i)=>ul.append(el('li',{role:'option',id:'ta-o'+i,'aria-selected':String(i===act),
+onmousedown:e=>{e.preventDefault();choose(w)}},glyph(w.status),el('span',{class:'tid'},w.id),el('span',{},w.title),el('span',{class:'m'},w.session||''))));
+ul.hidden=false;inp.setAttribute('aria-expanded','true');mark()};
+inp.addEventListener('input',open);inp.addEventListener('focus',open);inp.addEventListener('blur',close);
+inp.addEventListener('keydown',e=>{
+if(e.key==='ArrowDown'){e.preventDefault();if(ul.hidden)open();else{act=Math.min(items.length-1,act+1);mark()}}
+else if(e.key==='ArrowUp'){e.preventDefault();act=Math.max(0,act-1);mark()}
+else if(e.key==='Enter'){if(!ul.hidden&&items[act]){e.preventDefault();choose(items[act])}}
+else if(e.key==='Escape'){close()}});
+if(cur){const w=dataById[cur.id];if(w)inp.value=w.id+' - '+w.title}}
+function renderSessions(){
+const list=el('div',{class:'sess-list'});
+const names=sessions.length?sessions.map(s=>s.id):[...new Set(allWaves().map(w=>w.session))];
+names.forEach(n=>{const s=sessions.find(x=>x.id===n)||{id:n};
+const ws=allWaves().filter(w=>w.session===n);
+const hl=ws.find(w=>sk(w.status)==='prog')||ws.find(w=>(wavesById[w.id]||{}).ready);
+const chips=el('div',{class:'chips'});
+ws.forEach(w=>{const k=sk(w.status);chips.append(el('button',{type:'button',class:'chip st-'+k+(hl===w?' hl':''),
+'aria-pressed':String(!!cur&&cur.id===w.id),title:w.title+' · '+T.st[k],'data-w':w.id,onclick:()=>select(w.id,null,true)},glyph(w.status)+' '+w.id))});
+list.append(el('div',{class:'sess-card'},el('div',{class:'nm'},el('b',{},n),el('small',{},s.goal||'')),chips))});
+pkBody.append(list)}
+
+/* ---------- panel ---------- */
+const PH='abcde';
+function defaultPhase(w){const ph=w.phases||[];if(ph.length&&ph[0].p==null)return null;
+return w.open||(ph[0]&&ph[0].p)||null}
+function setHash(id,p){const h='#'+id+(p?'-'+p:'');if(location.hash!==h)history.replaceState(null,'',h)}
+function select(id,p,scroll){
+const w=dataById[id];if(!w)return;
+const phase=p||defaultPhase(w);
+cur={id,p:phase};
+Object.entries(bars).forEach(([k,b])=>{if(!b.disabled)b.setAttribute('aria-pressed',String(k===id))});
+pkBody.querySelectorAll('.chip').forEach(c=>c.setAttribute('aria-pressed',String(c.dataset.w===id)));
+const inp=$('.ta input');if(inp)inp.value=w.id+' - '+w.title;
+renderPanel(w,phase);setHash(id,phase);
+if(scroll)panel.scrollIntoView({behavior:reduced?'auto':'smooth',block:'start'})}
+function renderPanel(w,phase){
+panel.replaceChildren();
+const pw=wavesById[w.id]||{};const k=sk(w.status);
+const waits=(pw.waits&&pw.waits.length)?pw.waits.join(', '):T.none;
+const phases=w.phases||[];const legacy=!phases.length||phases[0].p==null;
+const head=el('div',{class:'wp-h'},
+el('div',{class:'crumb'},(w.session||pw.session||'')+' ›'),
+el('h3',{},w.id+' - '+w.title),
+el('div',{class:'wp-meta'},el('span',{class:'badge st-'+k},glyph(w.status)+' '+T.st[k]),
+w.gate?el('span',{class:'badge gate'},T.gate):null,el('span',{},T.waits+': ',el('code',{},waits))));
+const wp=el('div',{class:'wp'},head);
+const firstCd=(phases.find(x=>x.cd)||{}).cd||pw.cwd;
+if(firstCd){const cdLine=/^cd\s/.test(firstCd)?firstCd:'cd '+firstCd;const c=el('div',{class:'cwd'},el('span',{class:'wp-meta'},T.cwd),el('code',{},cdLine),copyBtn(()=>cdLine,T.copy));
+head.append(c)}
+const body=el('div',{class:'tp',role:legacy?null:'tabpanel',id:'tp'});
+if(!legacy){
+const tabs=el('div',{class:'tabs',role:'tablist','aria-label':T.phase});
+const btns=phases.map(ph=>{const b=el('button',{type:'button',class:'tab',role:'tab',id:'tab-'+ph.p,
+'aria-selected':String(ph.p===phase),'aria-controls':'tp',tabindex:ph.p===phase?'0':'-1',title:ph.title||''},
+glyph(ph.status)+' '+ph.p);
+b.onclick=()=>{select(w.id,ph.p,false);const nb=$('#tab-'+ph.p);if(nb)nb.focus()};
+b.onkeydown=e=>{const i=btns.indexOf(b);let j=null;
+if(e.key==='ArrowRight')j=(i+1)%btns.length;else if(e.key==='ArrowLeft')j=(i-1+btns.length)%btns.length;
+else if(e.key==='Home')j=0;else if(e.key==='End')j=btns.length-1;
+if(j!=null){e.preventDefault();select(w.id,phases[j].p,false);const nb=$('#tab-'+phases[j].p);if(nb)nb.focus()}};
+return b});
+btns.forEach(b=>tabs.append(b));wp.append(tabs);
+body.setAttribute('aria-labelledby','tab-'+phase)}
+wp.append(body);panel.append(wp);
+const ph=legacy?phases[0]:phases.find(x=>x.p===phase)||phases[0];
+if(ph)renderPhase(body,ph,legacy);
+}
+function renderPhase(body,ph,legacy){
+if(!legacy&&ph.title)body.append(el('h4',{},ph.title));
+if(ph.launch)body.append(el('div',{class:'launch'},el('span',{class:'tid'},T.launch),el('code',{},ph.launch),copyBtn(()=>ph.launch,T.copy)));
+const dl=ph.deliveries||[];
+if(!dl.length){body.append(el('p',{class:'note-muted'},sk(ph.status)==='done'||ph.collapsed?T.nodel:T.noprompt));return}
+dl.forEach((d,i)=>{
+const pre=el('pre',{},el('code',{},d.text));
+const label=i===0?T.copyprompt:T.copy;
+body.append(el('div',{class:'dl'},
+el('div',{class:'pbar'},el('span',{class:'h'},d.heading||(i===0?'':T.extra)),copyBtn(()=>d.text,label)),pre))})}
+
+/* ---------- hash ---------- */
+function fromHash(){
+const m=/^#(.+?)(?:-([a-e]))?$/.exec(location.hash);if(!m)return false;
+let id=m[1],p=m[2]||null;
+if(!dataById[id]&&m[2]){id=m[1]+'-'+m[2];p=null}
+if(!dataById[id])return false;
+const w=dataById[id];if(p&&!(w.phases||[]).some(x=>x.p===p))p=null;
+select(id,p,false);return true}
+addEventListener('hashchange',()=>{const m=/^#(.+?)(?:-([a-e]))?$/.exec(location.hash);
+if(m&&cur&&cur.id===m[1]&&cur.p===m[2])return;fromHash()});
+
+buildTimeline();renderMode();layout();
+if(!fromHash())panel.replaceChildren(el('p',{class:'empty'},T.pick));
+})();
 </script>
 </body>
 </html>
