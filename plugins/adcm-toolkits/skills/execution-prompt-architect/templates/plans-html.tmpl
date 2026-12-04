@@ -31,7 +31,7 @@ Shell versioning: bump the version in the shell marker (before the style block) 
 <title>{{project_name}} · Plans</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net">
 <link href="https://cdn.jsdelivr.net/npm/geist@1/dist/fonts/geist-sans/style.css" rel="stylesheet">
-<!-- plans-html shell v5 -->
+<!-- plans-html shell v6 -->
 <style>
 :root{--bg:#FAFAFF;--surface:#F8F8FC;--raised:#F0F0F8;--text:#09090F;--muted:#74748A;
 --border:#E4E4EF;--border-strong:#C7C7D6;--primary:#6366F1;--ring:#6366F1;
@@ -117,6 +117,14 @@ font-weight:600;color:#EF4444;white-space:nowrap}
 article[hidden]{display:none}
 @media(max-width:840px){.layout{grid-template-columns:1fr}.toc{display:none}}
 @media (max-width:768px){
+.hero p,.sec p,.sec li,.sec blockquote{text-align:start;-webkit-hyphens:auto;hyphens:auto}/* narrow columns: no justified word gaps */
+.topbar{/* edge cue: one opaque strip colour, so the local covers are invisible and the shadow shows only on the side with hidden tabs; the plain background-color is the fallback without color-mix */
+background:linear-gradient(var(--bg),var(--bg)) 0 0/12px 100% local no-repeat,
+linear-gradient(var(--bg),var(--bg)) 100% 0/12px 100% local no-repeat,
+linear-gradient(90deg,color-mix(in srgb,var(--text) 30%,transparent),transparent) 0 0/12px 100% scroll no-repeat,
+linear-gradient(270deg,color-mix(in srgb,var(--text) 30%,transparent),transparent) 100% 0/12px 100% scroll no-repeat,
+var(--bg);background-color:var(--bg)}
+.topbar #theme{order:-1;position:static;margin-left:0;box-shadow:none}/* the button leads the strip as a plain item, so it never sits over a tab */
 .hero{padding:36px 16px 24px}
 .gantt{grid-template-columns:96px repeat(var(--gw),minmax(48px,1fr));padding:10px 10px 14px}
 .g-lab{position:sticky;left:0;z-index:4;background:var(--raised);padding:0 8px 0 0;font-size:11.5px;line-height:1.25;

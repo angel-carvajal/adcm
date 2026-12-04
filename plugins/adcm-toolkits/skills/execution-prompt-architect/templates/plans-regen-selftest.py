@@ -477,7 +477,7 @@ def case_shell_rebuild_on_version(ctx, t):
     t.eq(ctx.read("plans.html"), old, "--check writes nothing")
     r = ctx.run("plans.html", brain)
     t.eq(r.rc, 0, "regen exit code")
-    t.has(r.text, "shell: rebuilt v1→v5", "the run reports the rebuild")
+    t.has(r.text, "shell: rebuilt v1→v6", "the run reports the rebuild")
     new = ctx.read("plans.html")
     for k in KEYS:
         t.eq(article(new, k), article(page, k), f"article doc-{k} byte-identical after the shell rebuild")
@@ -553,20 +553,20 @@ def case_gantt_session_wins_over_stream(ctx, t):
     t.has(g, "Acme-Quoter", "legend shows session names")
 
 
-def case_shell_v4_to_v5(ctx, t):
+def case_shell_v5_to_v6(ctx, t):
     brain = ctx.brain("c11", build_docs("es", WAVES))
     ctx.run("plans.html", brain)
     page = ctx.read("plans.html")
-    v4 = page.replace("<!-- plans-html shell v5 -->", "<!-- plans-html shell v4 -->")
-    v4 = re.sub(r"\.sec p,\.sec li,\.sec blockquote\{[^}]*\}\n", "", v4)
-    t.ok(v4 != page and "shell v4" in v4, "fixture: the page has a v4 shell")
-    ctx.write("plans.html", v4)
+    style = lambda h: re.search(r"<style>.*?</style>", h, re.S).group(0)
+    v5 = page.replace("<!-- plans-html shell v6 -->", "<!-- plans-html shell v5 -->").replace(style(page), "<style>.stub{}</style>")
+    t.ok(v5 != page and "shell v5" in v5 and style(v5) == "<style>.stub{}</style>", "fixture: the page has a v5 shell with a stub style block")
+    ctx.write("plans.html", v5)
     r = ctx.run("plans.html", brain)
-    t.has(r.text, "shell: rebuilt v4→v5", "the run reports v4→v5")
+    t.has(r.text, "shell: rebuilt v5→v6", "the run reports v5→v6")
     new = ctx.read("plans.html")
     for k in KEYS:
-        t.eq(article(new, k), article(page, k), f"article doc-{k} byte-identical after v4→v5")
-    t.has(new, "max-width:75ch", "v5 prose cap applied")
+        t.eq(article(new, k), article(page, k), f"article doc-{k} byte-identical after v5→v6")
+    t.eq(style(new), style(page), "the refreshed <style> equals a fresh v6 page's, byte for byte")
     t.lacks(new, "max-width:1180px", "layout cap gone")
     t.lacks(new, "text-align:center", "no centred text in the page")
 
@@ -587,7 +587,7 @@ CASES = [
     ("gantt-lanes-by-session", case_gantt_lanes_by_session),
     ("gantt-no-session-unchanged", case_gantt_no_session_unchanged),
     ("gantt-session-wins-over-stream", case_gantt_session_wins_over_stream),
-    ("shell-v4-to-v5", case_shell_v4_to_v5),
+    ("shell-v5-to-v6", case_shell_v5_to_v6),
 ]
 
 

@@ -1,5 +1,17 @@
 # Changelog — adcm-toolkits
 
+## 0.25.1 — 2026-12-03
+
+- **Fix: justified prose on narrow screens.** At 768px and below, prose in `plans.html` and `prompts.html` is left-aligned with automatic hyphenation, which removes the wide word gaps of justified text. Wider screens keep justified prose.
+- **Fix: scroll shadow on tab strips.** At 768px and below the strips show a shadow on the side that has hidden tabs (the `plans.html` top bar and the `prompts.html` phase tabs), in both themes; wider layouts are unchanged.
+- **Fix: plans.html theme button.** At 768px and below the theme button leads the tab strip instead of sticking to the right edge, so it no longer covers a tab.
+- **Fix: prompts.html session names.** A session name never breaks inside itself. The timeline's name column fits the widest name up to 45vw, then truncates with an ellipsis and keeps the full name in `title`.
+- **Fix: prompts.html state glyphs.** The glyphs in the legend and in the phase tabs sit in a fixed box, so the gap to the label is the same everywhere.
+- **Shell versions.** `plans.html` is now shell v6 (CSS only): a page built by 0.25.0 receives it on the next `plans-regen` run with the brain's refreshed copy of the template (`shell: rebuilt v5→v6`). `prompts.html` stays shell v5, because every `prompts-regen` run rebuilds the whole page from the brain's template copy.
+- **Version constants.** `plugin.json`, the `execute.md.tmpl` Protocol line and the version strings of `courier_preflight.py`, `renovate_check.py`, `status_digest.py` and the renovate selftest read 0.25.1.
+- **Docs: renovation keeps old generators.** The documented renovation copied only missing scripts and kept every `custom:` copy, so a brain on 0.24.x ended up-to-date with its old generators and templates and its pages on the old shell. `renovate.md` and `SKILL.md` now say to run `--copy-scripts --force-outdated` when the Protocol line is older than the target (a `custom:` copy stays only when the Protocol line already equals the target), then both regens; the README gains the upgrade section.
+- **Upgrade.** A brain regenerates with its own copies of the generators and templates under `scripts/`, so updating the plugin alone changes nothing in its pages. For a brain on 0.24.x or older, run the renovation with `--copy-scripts --force-outdated` and then both regens (`plans-regen` prints `shell: rebuilt v4→v6`). For a brain on 0.25.0, run `renovate-check --brain <docs_dir> --copy-scripts --force-outdated` (it lists `plans-html.tmpl` and `prompts-html.tmpl` as `custom:`, so the flag is needed) or copy the two templates by hand, change the `> **Protocol:**` line of `execute.md` to `adcm-toolkits 0.25.1`, run the stored `regen` commands (`python3 scripts/plans-regen.py --brain . --lang <lang> plans.html` prints `shell: rebuilt v5→v6`; `prompts-regen` as registered), then let the courier republish.
+
 ## 0.25.0 — 2026-12-03
 
 - **Parallel sessions.** A plan can split its waves into session lanes named `<Project>-<Goal>`. The wave map gains `Session` and `Milestone` columns,

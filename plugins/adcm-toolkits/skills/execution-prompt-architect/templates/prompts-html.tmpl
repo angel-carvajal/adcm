@@ -77,13 +77,14 @@ background:linear-gradient(180deg,color-mix(in srgb,var(--gold) 8%,var(--bg)),va
 /* timeline */
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0 0 12px;font-size:12.5px;color:var(--muted)}
 .legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px;border:1px solid transparent}
+.gl{display:inline-block;width:1.5em;margin-right:4px;text-align:center}/* the ONE emoji-to-label gap: a fixed glyph box (legend and tabs); its trailing space collapses */
 .tl-scroll{overflow-x:auto;border:1px solid var(--border);border-radius:var(--r);background:var(--surface)}
 .tl-inner{position:relative;min-width:100%}
 .tl-row{display:flex;align-items:stretch;border-bottom:1px solid var(--border)}
 .tl-row:last-child{border-bottom:0}
 .tl-name{position:sticky;left:0;z-index:3;flex:0 0 var(--nw);width:var(--nw);padding:8px 12px;background:var(--surface);
 border-right:1px solid var(--border-strong);display:flex;flex-direction:column;justify-content:center;min-width:0}
-.tl-name b{font:600 13px/1.25 'Montserrat',sans-serif;overflow-wrap:anywhere}
+.tl-name b{font:600 13px/1.25 'Montserrat',sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}/* a name never breaks inside itself */
 .tl-name small{color:var(--muted);font-size:11.5px;line-height:1.3;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
 .tl-track{position:relative;flex:0 0 auto;min-height:52px}
 .tl-head .tl-track{height:48px;min-height:48px}
@@ -127,7 +128,7 @@ max-height:320px;overflow-y:auto;background:var(--raised);border:1px solid var(-
 .sess-card{display:flex;gap:16px;align-items:center;flex-wrap:wrap;padding:12px 14px;border:1px solid var(--border);
 border-radius:var(--r);background:var(--surface)}
 .sess-card .nm{flex:0 0 190px;min-width:0}
-.sess-card .nm b{font:600 14px 'Montserrat',sans-serif;display:block}
+.sess-card .nm b{font:600 14px 'Montserrat',sans-serif;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sess-card .nm small{color:var(--muted)}
 .chips{display:flex;gap:6px;flex-wrap:wrap}
 .chip{cursor:pointer;border:1px solid var(--bst,var(--border-strong));background:color-mix(in srgb,var(--bst,var(--muted)) 14%,transparent);
@@ -170,6 +171,13 @@ border-radius:8px;padding:6px 14px;font:600 12.5px 'Inter',sans-serif}
 footer{padding:28px var(--gut) 72px}
 @media (max-width:768px){
 :root{--nw:96px;--gut:14px}
+.prose{text-align:start;-webkit-hyphens:auto;hyphens:auto}/* narrow column: no justified word gaps */
+.tabs{/* edge cue: one opaque strip colour, so the local covers are invisible and the shadow shows only on the side with hidden tabs; the plain background-color is the fallback without color-mix */
+background:linear-gradient(var(--surface),var(--surface)) 0 0/12px 100% local no-repeat,
+linear-gradient(var(--surface),var(--surface)) 100% 0/12px 100% local no-repeat,
+linear-gradient(90deg,color-mix(in srgb,var(--text) 30%,transparent),transparent) 0 0/12px 100% scroll no-repeat,
+linear-gradient(270deg,color-mix(in srgb,var(--text) 30%,transparent),transparent) 100% 0/12px 100% scroll no-repeat,
+var(--surface);background-color:var(--surface)}
 .tl-name{padding:8px 8px}.tl-name small{display:none}
 section.sec{padding-top:26px}
 .sess-card .nm{flex-basis:100%}
@@ -254,7 +262,7 @@ const copyBtn=(getText,label)=>{const b=el('button',{class:'copy',type:'button'}
 
 /* legend */
 const lg=$('#legend');
-['done','prog','block','hold','pend'].forEach(k=>lg.append(el('span',{class:'st-'+k},el('i',{style:'background:color-mix(in srgb,var(--bst) 30%,var(--surface));border-color:var(--bst)'}),G[k]+' '+T.st[k])));
+['done','prog','block','hold','pend'].forEach(k=>lg.append(el('span',{class:'st-'+k},el('i',{style:'background:color-mix(in srgb,var(--bst) 30%,var(--surface));border-color:var(--bst)'}),el('span',{class:'gl'},G[k]+' '),T.st[k])));
 lg.append(el('span',{},el('i',{style:'border:2px dashed var(--gold)'}),T.ready));
 
 /* ---------- timeline ---------- */
@@ -284,11 +292,16 @@ title:off?lab+' · '+T.off:lab,'aria-label':off?lab+' · '+T.off:lab,onclick:off
 el('span',{class:'bid'},glyph(w.status)+' '+w.id),el('span',{class:'bt'},w.title));
 b._w=w;bars[w.id]=b;tr.append(b)});
 inner.append(el('div',{class:'tl-row'},
-el('div',{class:'tl-name',title:s.goal||''},el('b',{},s.id),el('small',{},s.goal||(s.repos&&s.repos.length?s.repos.join(', '):''))),tr))});
+el('div',{class:'tl-name',title:s.goal||''},el('b',{title:s.id},s.id),el('small',{},s.goal||(s.repos&&s.repos.length?s.repos.join(', '):''))),tr))});
 svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('class','tl-svg');svg.setAttribute('aria-hidden','true');
 inner.append(svg);tl.append(inner)}
 function layout(){
-const nw=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--nw'))||150;
+/* the name column fits the widest lane name, between the breakpoint width and 45vw */
+const base=parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--nw'))||150,cell=tl.querySelector('.tl-name');
+const pad=cell?parseFloat(getComputedStyle(cell).paddingLeft)*2+1:0;
+const want=Math.max(0,...[...tl.querySelectorAll('.tl-row:not(.tl-head) .tl-name b')].map(b=>{const r=document.createRange();r.selectNodeContents(b);return Math.ceil(r.getBoundingClientRect().width)}))+pad;
+const nw=Math.round(Math.max(base,Math.min(want,document.documentElement.clientWidth*.45)));
+tl.style.setProperty('--nw',nw+'px');
 const unit=Math.max(72,Math.floor((tl.clientWidth-nw-2)/total));
 tracks.forEach(t=>t.style.width=unit*total+'px');
 inner.style.minWidth=(nw+unit*total)+'px';
@@ -350,7 +363,7 @@ const hl=ws.find(w=>sk(w.status)==='prog')||ws.find(w=>(wavesById[w.id]||{}).rea
 const chips=el('div',{class:'chips'});
 ws.forEach(w=>{const k=sk(w.status);chips.append(el('button',{type:'button',class:'chip st-'+k+(hl===w?' hl':''),
 'aria-pressed':String(!!cur&&cur.id===w.id),title:w.title+' · '+T.st[k],'data-w':w.id,onclick:()=>select(w.id,null,true)},glyph(w.status)+' '+w.id))});
-list.append(el('div',{class:'sess-card'},el('div',{class:'nm'},el('b',{},n),el('small',{},s.goal||'')),chips))});
+list.append(el('div',{class:'sess-card'},el('div',{class:'nm'},el('b',{title:n},n),el('small',{},s.goal||'')),chips))});
 pkBody.append(list)}
 
 /* ---------- panel ---------- */
@@ -386,7 +399,7 @@ if(!legacy){
 const tabs=el('div',{class:'tabs',role:'tablist','aria-label':T.phase});
 const btns=phases.map(ph=>{const b=el('button',{type:'button',class:'tab',role:'tab',id:'tab-'+ph.p,
 'aria-selected':String(ph.p===phase),'aria-controls':'tp',tabindex:ph.p===phase?'0':'-1',title:ph.title||''},
-glyph(ph.status)+' '+ph.p);
+el('span',{class:'gl'},glyph(ph.status)+' '),ph.p);
 b.onclick=()=>{select(w.id,ph.p,false);const nb=$('#tab-'+ph.p);if(nb)nb.focus()};
 b.onkeydown=e=>{const i=btns.indexOf(b);let j=null;
 if(e.key==='ArrowRight')j=(i+1)%btns.length;else if(e.key==='ArrowLeft')j=(i-1+btns.length)%btns.length;
