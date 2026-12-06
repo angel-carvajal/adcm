@@ -13,8 +13,7 @@ Deterministic first, model second. `{{skill_dir}}` = this skill's base dir; `<do
 
 ## 1. Scripts (deterministic, 0 agents)
 `renovate-check --brain <docs_dir> --all-modules --copy-scripts` copies the missing SCRIPTS files into
-`<docs_dir>/scripts/` and nothing else. A differing copy is informational (`SCRIPTS ok · custom: <file>`) and never
-blocks `up-to-date`. Decide at the first check, before the Protocol line is corrected: when the brain's Protocol line is older than the target, every `custom:` copy is an old plugin copy (the page generators and templates among them), so run `--copy-scripts --force-outdated` unless the owner names a real customisation; when the Protocol line already equals the target, a `custom:` copy is the owner's and stays. After the refresh, run plans-regen and prompts-regen so the pages take the new shells. Only `cache-dep: <file>` (a script reading `plugins/cache/`) needs an executor.
+`<docs_dir>/scripts/` and replaces the `outdated` ones (an untouched copy of an older release, known from `script-releases.json`; the block is `needed`): plain `--copy-scripts` refreshes missing and known-release copies. Any other differing copy is `custom` (`SCRIPTS ok · custom: <file>`): informational, never blocks `up-to-date`, never touched. LIST every `custom:` copy to the owner and ASK before `--copy-scripts --force-custom` (the old `--force-outdated` is a deprecated alias), whatever the Protocol line says; never force silently. A copy taken from a plugin newer than the installed one also reads as custom. After the refresh, run plans-regen and prompts-regen so the pages take the new shells. Only `cache-dep: <file>` (a script reading `plugins/cache/`) needs an executor.
 
 ## 1b. Map (deterministic, 0 agents)
 On `MAP missing` or `MAP partial` (or `MAP ok` with `review: map has no project block`), in the block order after

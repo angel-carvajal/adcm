@@ -35,7 +35,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RELEASE = "0.25.1"  # what plugin.json, the template Protocol line and __version__ must all say
+RELEASE = "0.25.2"  # what plugin.json, the template Protocol line and __version__ must all say
 VERSION = RELEASE  # the checker's own __version__ (read in main) drives the fixtures
 FILES = ("status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl",
          "prompts-regen.py", "prompts-html.tmpl", "courier_preflight.py", "plan_audit.py", "docsync_apply.py",
@@ -136,6 +136,7 @@ class Ctx:
         self.skill = os.path.join(root, "skilltpl")
         for n in FILES:
             self.write("skilltpl/templates/" + n, tpl(n))
+        self.write("skilltpl/templates/script-releases.json", "{}\n")  # a readable, empty table: every differing copy reads as custom
         self.write("skilltpl/templates/artifact-guard.py", GUARD_TPL)  # the hook template (not a scripts/ file)
         self.write("cfg/hooks/artifact-guard.py", GUARD_TPL)  # default: both hooks installed, the guard current
         self.write("cfg/hooks/merge-guard.py", MERGE_GUARD)
@@ -573,20 +574,21 @@ def case_legacy_011(ctx, t):
         t.eq(d.get("needed"), ["scripts", "artifacts", "execute"], "needed (task is ok in its legacy shape)")
         t.eq(dig(d, "protocol", "found"), None, "protocol.found")
         t.eq(dig(d, "protocol", "inferred"), "0.11", "protocol.inferred (code-simplifier / prompts-regen mentioned)")
-        t.eq(blk(d, "scripts", "outdated"), ["prompts-regen.py"], "scripts.outdated (same file name, different sha256)")
+        t.eq([blk(d, "scripts", "custom"), blk(d, "scripts", "outdated")], [["prompts-regen.py"], []],
+             "scripts.custom (same file name, different sha256, not in the table)")
         t.eq(sorted(blk(d, "scripts", "missing") or []),
              sorted(["status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl", "courier_preflight.py",
                      "plan_audit.py", "docsync_apply.py", "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md",
                      "spend_report.py", "session_plan.py", "brain_lock.py"]),
              "scripts.missing")
-        t.eq(blk(d, "scripts", "state"), "missing", "scripts.state (missing wins; outdated is informational)")
+        t.eq(blk(d, "scripts", "state"), "missing", "scripts.state (missing wins; custom is informational)")
         t.eq([blk(d, "artifacts", "state"), blk(d, "artifacts", "total")], ["missing", 2], "artifacts state/total")
         t.eq(blk(d, "artifacts", "rows_without_regen"), [{"file": "plans.html", "suggest": plans_cmd("es")}],
              "rows_without_regen (a regen of another shape counts ok; Spanish docs set -> --lang es)")
         t.eq(blk(d, "execute", "state"), "missing", "execute.state")
         t.eq([blk(d, "task", "state"), blk(d, "task", "shape")], ["ok", "legacy"], "task state/shape")
         t.has(blk(d, "task", "heading") or "", "Pendientes humanos", "task.heading")
-    # Only a differing copy: informational, never needed; --force-outdated still overwrites it.
+    # Only a differing copy: informational, never needed; --force-custom still overwrites it.
     t.tag = "(only outdated) "
     only = {n: tpl(n) for n in FILES}
     only["prompts-regen.py"] = custom("prompts-regen.py")
@@ -595,13 +597,13 @@ def case_legacy_011(ctx, t):
     d = both(ctx, t, a)
     if d:
         t.eq(d.get("needed"), [], "needed (a customised copy never puts scripts in needed)")
-        t.eq([blk(d, "scripts", k) for k in ("state", "missing", "outdated")], ["ok", [], ["prompts-regen.py"]], "scripts block")
+        t.eq([blk(d, "scripts", k) for k in ("state", "missing", "outdated", "custom")], ["ok", [], [], ["prompts-regen.py"]], "scripts block")
         t.ok("SCRIPTS ok · custom: prompts-regen.py" in (d.get("text") or []), "plain line 'SCRIPTS ok · custom: prompts-regen.py'")
-    d = both(ctx, t, a, "--copy-scripts", "--force-outdated", twin=b, ro=False)
+    d = both(ctx, t, a, "--copy-scripts", "--force-custom", twin=b, ro=False)
     if d:
-        t.eq(blk(d, "scripts", "copied"), ["prompts-regen.py"], "scripts.copied (--force-outdated still overwrites)")
+        t.eq(blk(d, "scripts", "copied"), ["prompts-regen.py"], "scripts.copied (--force-custom overwrites)")
         t.eq(read(os.path.join(b, "scripts", "prompts-regen.py")), tpl("prompts-regen.py"), "the copy now equals the template")
-        t.eq([blk(d, "scripts", "state"), blk(d, "scripts", "outdated")], ["ok", []], "scripts block after the force")
+        t.eq([blk(d, "scripts", "state"), blk(d, "scripts", "custom")], ["ok", []], "scripts block after the force")
     # 0.13 shape: digest line + LAST LOG, no role types, no Protocol line.
     t.tag = "(0.13) "
     ex = exec_doc(waves, sim=True, **{**LEGACY_FLAGS, "digest": True, "last_log": "s4"})
@@ -838,24 +840,24 @@ def case_copy_scripts(ctx, t):
     keep = {"prompts-regen.py": mine, "custom-builder.py": "print('mine')\n"}
     c1 = legacy_08(ctx, "brain", under="c1", scripts=keep)
     c2 = legacy_08(ctx, "brain", under="c2", scripts=keep)
-    t.tag = "(outdated) "
+    t.tag = "(custom) "
     d = both(ctx, t, c1, "--copy-scripts", rc=1, twin=c2, ro=False)
     if d:
         rest = [n for n in FILES if n != "prompts-regen.py"]
         t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(rest), "scripts.copied (every missing file except the differing copy)")
-        t.eq(blk(d, "scripts", "outdated"), ["prompts-regen.py"], "scripts.outdated")
-        t.eq(blk(d, "scripts", "state"), "ok", "scripts.state (nothing missing; the differing copy is informational)")
-        t.eq(d.get("needed"), ["artifacts", "execute", "task"], "needed (a differing copy never puts scripts in needed)")
-        t.eq(read(os.path.join(c2, "scripts", "prompts-regen.py")), mine, "the differing copy is NOT overwritten")
+        t.eq(blk(d, "scripts", "custom"), ["prompts-regen.py"], "scripts.custom")
+        t.eq(blk(d, "scripts", "state"), "ok", "scripts.state (nothing missing; the custom copy is informational)")
+        t.eq(d.get("needed"), ["artifacts", "execute", "task"], "needed (a custom copy never puts scripts in needed)")
+        t.eq(read(os.path.join(c2, "scripts", "prompts-regen.py")), mine, "the custom copy is NOT overwritten")
         t.eq(read(os.path.join(c2, "scripts", "custom-builder.py")), keep["custom-builder.py"], "other scripts/ files untouched")
         t.ok(files_ok(c2, rest), "the other missing files carry the template content")
     t.tag = "(force) "
-    d = both(ctx, t, c1, "--copy-scripts", "--force-outdated", rc=1, twin=c2, ro=False)
+    d = both(ctx, t, c1, "--copy-scripts", "--force-custom", rc=1, twin=c2, ro=False)
     if d:
         t.eq(blk(d, "scripts", "copied"), ["prompts-regen.py"], "scripts.copied (the overwritten one)")
-        t.eq(read(os.path.join(c2, "scripts", "prompts-regen.py")), tpl("prompts-regen.py"), "--force-outdated overwrites")
+        t.eq(read(os.path.join(c2, "scripts", "prompts-regen.py")), tpl("prompts-regen.py"), "--force-custom overwrites")
         t.eq(read(os.path.join(c2, "scripts", "custom-builder.py")), keep["custom-builder.py"], "other scripts/ files untouched")
-        t.eq([blk(d, "scripts", "state"), blk(d, "scripts", "outdated")], ["ok", []], "scripts ok after the force")
+        t.eq([blk(d, "scripts", "state"), blk(d, "scripts", "custom")], ["ok", []], "scripts ok after the force")
 
     # the real tree: courier_preflight.py lives in the sibling skill artifact-courier, not next to the templates
     def mirror(sub):
@@ -993,6 +995,40 @@ def case_version_consistency(ctx, t):
     t.eq([v_plugin, v_tmpl, v_check], [RELEASE] * 3, f"plugin.json == execute.md.tmpl Protocol line == __version__ == {RELEASE}")
 
 
+def case_table_deep_nesting(ctx, t):
+    """A table nested 200000 deep overflows the JSON parser's recursion: it reads as "no table" (custom + one warning), never unparsed."""
+    sc = {n: tpl(n) for n in FILES}
+    sc.update({"prompts-regen.py": "# an older release (selftest)\n"})
+    ctx.write("skilltpl/templates/script-releases.json", "[" * 200000 + "]" * 200000)
+    d = both(ctx, t, fresh(ctx, "deep", scripts=sc))
+    if d:
+        t.eq([blk(d, "scripts", "outdated"), blk(d, "scripts", "custom")], [[], ["prompts-regen.py"]], "the differing copy is custom")
+        t.eq(len([x for x in d.get("text") or [] if "script-releases.json" in x]), 1, "exactly one warning line")
+
+
+def case_copy_hardlink(ctx, t):
+    """An outdated copy hard-linked to a file outside scripts/ is unlinked before the copy: the outside file is never written through."""
+    old_body = "# an older release of prompts-regen.py (selftest)\n"
+    h = hashlib.sha256(old_body.encode("utf-8")).hexdigest()
+    ctx.write("skilltpl/templates/script-releases.json", json.dumps({"prompts-regen.py": {h: "0.24.1"}}))
+    sc = {n: tpl(n) for n in FILES}
+    sc.update({"prompts-regen.py": old_body})
+    b = fresh(ctx, "hl", scripts=sc)
+    outside = ctx.path("outside-hl.py")
+    ctx.write("outside-hl.py", old_body)
+    dst = os.path.join(b, "scripts", "prompts-regen.py")
+    os.remove(dst)
+    try:
+        os.link(outside, dst)
+    except (OSError, NotImplementedError, AttributeError):
+        raise Skip("hard links not supported here")
+    d = ctx.run(b, "--json", "--copy-scripts").data
+    if d:
+        t.eq(blk(d, "scripts", "copied"), ["prompts-regen.py"], "scripts.copied")
+        t.eq(read(dst), tpl("prompts-regen.py"), "the brain copy equals the current template")
+        t.eq(read(outside), old_body, "the outside file is byte-identical to before")
+
+
 def case_usage_error(ctx, t):
     b = fresh(ctx, "ok")
     for flags, what in ((["--bogus"], "unknown flag"),
@@ -1000,6 +1036,8 @@ def case_usage_error(ctx, t):
                         (["--module"], "--module without a value")):
         t.eq(ctx.run(b, *flags).rc, 64, f"{what} -> exit 64")
     t.eq(ctx.run(None).rc, 64, "no --brain -> exit 64")
+    r = ctx.run(b, "--force-custom")
+    t.ok(r.rc == 64 and "--force-custom/--force-outdated needs --copy-scripts" in r.out + r.err, "force flag without --copy-scripts names both flags")
 
 
 def case_no_execute(ctx, t):
@@ -1573,13 +1611,13 @@ def case_scripts_cache_dep(ctx, t):
            {".build/data.json": "{\"p\": \"plugins/cache/x\"}\n"}, rc=0)
     if d:
         t.eq(blk(d, "scripts", "cache_dep"), [], "cache_dep (a .md and a .json are not scripts)")
-    # (e) --copy-scripts (with or without --force-outdated) never touches those files
+    # (e) --copy-scripts (with or without --force-custom) never touches those files
     t.tag = "(e copy-scripts) "
     scripts = {n: tpl(n) for n in FILES if n != "plans-html.tmpl"}
     scripts["build-plans.py"] = bp
     a = fresh(ctx, "cd-e", under="a", scripts=scripts, extra={".build/verify.sh": vf})
     b = fresh(ctx, "cd-e", under="b", scripts=scripts, extra={".build/verify.sh": vf})
-    for flags in (("--copy-scripts",), ("--copy-scripts", "--force-outdated")):
+    for flags in (("--copy-scripts",), ("--copy-scripts", "--force-custom"), ("--copy-scripts", "--force-outdated")):
         d = both(ctx, t, a, *flags, rc=1, twin=b, ro=False)
         if d:
             t.eq(blk(d, "scripts", "cache_dep"), [".build/verify.sh", "scripts/build-plans.py"], f"cache_dep after {' '.join(flags)}")
@@ -1846,6 +1884,9 @@ def real_skill(ctx):
             raise Skip(f"real template {n} not found")
         dst = os.path.join(base, "artifact-courier", "scripts") if n == "courier_preflight.py" else tdir
         put(os.path.join(dst, n), read(src))
+    table = os.path.join(HERE, "script-releases.json")
+    if os.path.isfile(table):
+        put(os.path.join(tdir, "script-releases.json"), read(table))
     put(os.path.join(tdir, "artifact-guard.py"), GUARD_TPL)
     return os.path.join(base, "execution-prompt-architect")
 
@@ -1854,7 +1895,11 @@ def case_session_protocol(ctx, t):
     """0.25.0: a 0.24.x brain lacks the two session scripts and `session-rule, brain-lock`; the copy step brings only those two
     (never session_workspace.py); the renovated brain is up to date and stays IMPLICIT (session_plan.py --json -> implicit true)."""
     sd = real_skill(ctx)
-    old = {n: read(real_template(n)) for n in FILES if n not in ("session_plan.py", "brain_lock.py")}
+    try:
+        old = old_release_scripts()  # the 0.24.1 copies, as a real 0.24.x brain holds them
+        t.eq(sorted(set(FILES) - set(old)), ["brain_lock.py", "session_plan.py"], "0.24.1 lacks exactly the two session scripts")
+    except Skip:  # no git (the plugin cache): the current templates stand in for the 0.24.1 copies, minus the two session scripts
+        old = {n: read(real_template(n)) for n in FILES if n not in ("brain_lock.py", "session_plan.py")}
     fx = {"skills": {"W2", "W3"}}
     ex = dict(fx, session_rule=False, brain_lock=False)
     a = ctx.brain("old", under="a", execute=exec_doc(W3, **ex), task=task_doc(W3), art=ok_rows(), scripts=old)
@@ -1862,9 +1907,11 @@ def case_session_protocol(ctx, t):
     t.tag = "(0.24.x brain) "
     d = both(ctx, t, a, "--skill-dir", sd, "--invariants", rc=1)
     inv_before = (d or {}).get("invariants")
+    known = sorted(blk(d, "scripts", "outdated") or []) if d else []  # the untouched 0.24.1 copies the plain copy replaces
     if d:
         t.eq(d.get("needed"), ["scripts", "execute"], "needed")
         t.eq(sorted(blk(d, "scripts", "missing") or []), ["brain_lock.py", "session_plan.py"], "scripts.missing")
+        t.eq(blk(d, "scripts", "custom"), [], "scripts.custom (an untouched 0.24.1 copy is a known release)")
         markers_check(t, d, session_rule=False, brain_lock=False)
         line = exec_line(d)
         t.ok("lacks session-rule, brain-lock" in line, f"EXECUTE line says 'lacks session-rule, brain-lock', got {line!r}")
@@ -1872,7 +1919,9 @@ def case_session_protocol(ctx, t):
              "plain SCRIPTS line names both files")
     d = both(ctx, t, a, "--skill-dir", sd, "--copy-scripts", "--invariants", rc=1, twin=b, ro=False)
     if d:
-        t.eq(sorted(blk(d, "scripts", "copied") or []), ["brain_lock.py", "session_plan.py"], "scripts.copied: only the two session scripts")
+        t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(known + ["brain_lock.py", "session_plan.py"]),
+             "scripts.copied: the two session scripts plus the known-release copies")
+        t.eq(blk(d, "scripts", "custom"), [], "no custom copy in an untouched 0.24.1 brain")
         t.ok(not os.path.exists(os.path.join(b, "scripts", "session_workspace.py")), "session_workspace.py is never copied to a brain")
         t.eq([blk(d, "scripts", "state"), d.get("needed")], ["ok", ["execute"]], "after the copy only execute is left")
     # the executor adds the two literals: the brain is up to date and renovation changed no identity counter
@@ -1899,6 +1948,142 @@ def case_session_protocol(ctx, t):
         text = read(path)
         t.ok("previous wave of its own session" in text and "brain-lock commit" in text,
              "the shipped execute.md.tmpl carries both literals the check looks for")
+
+
+OLD_REL = "57a5b02"  # adcm-toolkits 0.24.1: the last release before the session scripts
+
+
+def git_out(*args):
+    """stdout of `git -C <this dir> args`, or None when git, the checkout or the object is not there."""
+    try:
+        p = subprocess.run(["git", "-C", HERE, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def old_release_scripts():
+    """{file: content} of the scripts/ files as 0.24.1 shipped them (`git show`); Skip without a .git or without that commit.
+    session_plan.py and brain_lock.py did not exist then, so they are absent from the result."""
+    top = (git_out("rev-parse", "--show-toplevel") or "").strip()
+    if not top or git_out("cat-file", "-t", OLD_REL) is None:
+        raise Skip(f"no .git or no commit {OLD_REL} in this tree")
+    out = {}
+    for n in FILES:
+        rel = os.path.relpath(os.path.realpath(real_template(n)), os.path.realpath(top))
+        body = git_out("show", f"{OLD_REL}:{rel}")
+        if body is not None:
+            out[n] = body
+    return out
+
+
+def case_table_current(ctx, t):
+    """(a) no git: script-releases.json lists the sha256 of every current template (courier_preflight.py included)."""
+    path = os.path.join(HERE, "script-releases.json")
+    try:
+        table = json.loads(read(path) or "")
+    except ValueError:
+        table = None
+    t.ok(isinstance(table, dict), f"{path} is a JSON object")
+    if not isinstance(table, dict):
+        return
+    t.eq(sorted(table), sorted(FILES), "the table has exactly the fifteen SCRIPTS files")
+    for n in FILES:
+        src = real_template(n)
+        if not os.path.isfile(src):
+            raise Skip(f"real template {n} not found")
+        with open(src, "rb") as fh:
+            h = hashlib.sha256(fh.read()).hexdigest()
+        t.ok(h in (table.get(n) or {}), f"{n}: the current sha256 is in the table")
+    t.ok(all(re.fullmatch(r"\d+\.\d+\.\d+", v) for n in table for v in table[n].values()), "every value is a version")
+
+
+def case_table_generator_check(ctx, t):
+    """(b) with .git: scripts/script_releases.py --check agrees with the committed table."""
+    gen = os.path.join(HERE, "..", "..", "..", "scripts", "script_releases.py")
+    if not os.path.isfile(gen):
+        raise Skip("script_releases.py not found")
+    if git_out("rev-parse", "--show-toplevel") is None:
+        raise Skip("no .git")
+    r = subprocess.run([sys.executable, "-B", gen, "--check"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                       env=ctx.env, cwd=ctx.root, timeout=120)
+    t.eq(r.returncode, 0, f"script_releases.py --check exit code ({(r.stdout + r.stderr)[-120:]!r})")
+
+
+def case_release_aware(ctx, t):
+    """(c) fake table: a copy whose hash is in it is `outdated` (plain --copy-scripts replaces it); any other differing copy is
+    `custom` (listed, survives, only --force-custom or its alias replaces it); no readable table -> custom + one warning line."""
+    old_body = "# an older release of prompts-regen.py (selftest)\n"
+    h = hashlib.sha256(old_body.encode("utf-8")).hexdigest()
+    ctx.write("skilltpl/templates/script-releases.json", json.dumps({"prompts-regen.py": {h: "0.24.1"}}))
+    mine = custom("plans-regen.py")
+    sc = {n: tpl(n) for n in FILES}
+    sc.update({"prompts-regen.py": old_body, "plans-regen.py": mine})
+    t.tag = "(read-only) "
+    d = both(ctx, t, fresh(ctx, "ra", scripts=sc), rc=1)
+    if d:
+        t.eq([blk(d, "scripts", k) for k in ("state", "outdated", "custom")], ["needed", ["prompts-regen.py"], ["plans-regen.py"]], "scripts block")
+        t.eq(d.get("needed"), ["scripts"], "needed (a known-release copy makes the block needed)")
+        t.ok("SCRIPTS needed · outdated prompts-regen.py · custom: plans-regen.py" in (d.get("text") or []), "plain SCRIPTS line has the split")
+    t.tag = "(plain copy) "
+    a, b = fresh(ctx, "ra", under="a", scripts=sc), fresh(ctx, "ra", under="b", scripts=sc)
+    d = both(ctx, t, a, "--copy-scripts", twin=b, ro=False)
+    if d:
+        t.eq(blk(d, "scripts", "copied"), ["prompts-regen.py"], "scripts.copied: only the known-release copy")
+        t.eq(read(os.path.join(b, "scripts", "prompts-regen.py")), tpl("prompts-regen.py"), "the outdated copy now equals the template")
+        t.eq(read(os.path.join(b, "scripts", "plans-regen.py")), mine, "the unknown copy survives")
+        t.eq([blk(d, "scripts", "state"), blk(d, "scripts", "outdated"), blk(d, "scripts", "custom")], ["ok", [], ["plans-regen.py"]], "after: ok, custom listed")
+    for flag in ("--force-custom", "--force-outdated"):
+        t.tag = f"({flag}) "
+        a, b = fresh(ctx, "rf", under=flag[2:] + "/a", scripts=sc), fresh(ctx, "rf", under=flag[2:] + "/b", scripts=sc)
+        d = both(ctx, t, a, "--copy-scripts", flag, twin=b, ro=False)
+        if d:
+            t.eq(sorted(blk(d, "scripts", "copied") or []), ["plans-regen.py", "prompts-regen.py"], "scripts.copied: both replaced")
+            t.eq(read(os.path.join(b, "scripts", "plans-regen.py")), tpl("plans-regen.py"), "the custom copy was replaced")
+    t.tag = "(no table) "
+    for how in ("missing", "unreadable"):
+        t.tag = f"({how} table) "
+        tp = ctx.path("skilltpl/templates/script-releases.json")
+        if how == "missing":
+            os.remove(tp)
+        else:
+            ctx.write("skilltpl/templates/script-releases.json", "{not json")
+        d = both(ctx, t, fresh(ctx, "nt-" + how, scripts=sc))
+        if d:
+            t.eq([blk(d, "scripts", "outdated"), blk(d, "scripts", "custom")], [[], ["plans-regen.py", "prompts-regen.py"]], "every differing copy is custom")
+            warn = [x for x in d.get("text") or [] if "script-releases.json" in x]
+            t.eq(len(warn), 1, "exactly one warning line")
+        r = ctx.run(fresh(ctx, "nt2-" + how, scripts=sc), "--copy-scripts")
+        t.ok("Traceback" not in r.out + r.err, "no traceback")
+
+
+def case_real_old_brain(ctx, t):
+    """(d) a brain seeded with the 0.24.1 scripts (git show) is read against the REAL table: the untouched copies are
+    outdated, not custom; plain --copy-scripts brings all fifteen to the current templates; a hand-edited copy reads custom."""
+    old = old_release_scripts()
+    sd = real_skill(ctx)
+    if not os.path.isfile(os.path.join(sd, "templates", "script-releases.json")):
+        raise Skip("script-releases.json not found")
+    unchanged = ["handoff.md.tmpl", "spend_report.py", "status-brief.md"]
+    a = fresh(ctx, "old", under="a", scripts=old)
+    b = fresh(ctx, "old", under="b", scripts=old)
+    t.tag = "(0.24.1 brain) "
+    d = both(ctx, t, a, "--skill-dir", sd, rc=1)
+    if d:
+        t.eq(sorted(blk(d, "scripts", "missing") or []), ["brain_lock.py", "session_plan.py"], "scripts.missing")
+        t.eq(sorted(blk(d, "scripts", "outdated") or []), sorted(n for n in FILES if n not in unchanged and n in old), "scripts.outdated: the other ten")
+        t.eq(blk(d, "scripts", "custom"), [], "scripts.custom")
+        t.ok(all(n in old and old[n] == read(real_template(n)) for n in unchanged), "the three unchanged files equal the current templates (ok)")
+    d = both(ctx, t, a, "--skill-dir", sd, "--copy-scripts", rc=0, twin=b, ro=False)
+    if d:
+        t.eq([blk(d, "scripts", k) for k in ("state", "missing", "outdated", "custom")], ["ok", [], [], []], "SCRIPTS ok after the plain copy")
+        t.ok(all(read(os.path.join(b, "scripts", n)) == read(real_template(n)) for n in FILES), "all fifteen equal the current templates")
+    t.tag = "(hand-edited) "
+    with open(os.path.join(b, "scripts", "plans-regen.py"), "a", encoding="utf-8") as fh:
+        fh.write("# my own tweak\n")
+    d = both(ctx, t, b, "--skill-dir", sd)
+    if d:
+        t.eq([blk(d, "scripts", "state"), blk(d, "scripts", "custom"), blk(d, "scripts", "outdated")], ["ok", ["plans-regen.py"], []], "one custom copy, up-to-date")
 
 
 STALE_LINEAR = {  # place -> (relative path from the container / brain, stale line)
@@ -2046,6 +2231,12 @@ CASES = [
     ("rules_targets", case_rules_targets),
     ("rules_cap", case_rules_cap),
     ("rules_round2", case_rules_round2),
+    ("table_current", case_table_current),
+    ("table_generator_check", case_table_generator_check),
+    ("release_aware", case_release_aware),
+    ("table_deep_nesting", case_table_deep_nesting),
+    ("copy_hardlink", case_copy_hardlink),
+    ("real_old_brain", case_real_old_brain),
     ("scripts_cache_dep", case_scripts_cache_dep),
     ("hooks_review", case_hooks_review),
     ("map_block", case_map_block),

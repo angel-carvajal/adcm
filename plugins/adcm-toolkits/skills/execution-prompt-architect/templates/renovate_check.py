@@ -2,23 +2,26 @@
 """renovate_check.py - what does an existing brain lack against the current execution protocol?
 
 Reads <brain>/execute.md, task.md, artifacts.json, scripts/ and map/ and reports, block by block, whether the
-brain carries the current protocol (adcm-toolkits 0.25.1) or what a renovation has to add. Read-only,
+brain carries the current protocol (adcm-toolkits 0.25.2) or what a renovation has to add. Read-only,
 stdlib only, Python >= 3.8, deterministic (no clock, stable ordering, UTF-8 stdout). The only write is
 --copy-scripts; execute.md, task.md, the registry and any memory/CLAUDE.md note are corrected by an executor
 from this report, never by this script.
 
 Usage
   renovate_check.py --brain DOCS_DIR [--all-modules | --module REL] [--skill-dir PATH]
-                    [--copy-scripts [--force-outdated]] [--memory-dir PATH] [--no-rules]
+                    [--copy-scripts [--force-custom]] [--memory-dir PATH] [--no-rules]
                     [--invariants] [--json] [--version]
   --module REL      check <brain>/REL instead of the root (scripts stay n/a)
   --all-modules     also check modules/*/task.md; `modules` joins needed when one lacks anything
   --skill-dir PATH  templates live in PATH/templates/<name>, then PATH/<name>; courier_preflight.py (skill
                     artifact-courier) in PATH/../artifact-courier/scripts, then PATH/../../artifact-courier/
                     scripts (default PATH: this script's dir)
-  --copy-scripts    copy the MISSING files of scripts/ from the templates; --force-outdated also
-                    overwrites files whose sha256 differs (a project copy may be customised); files
-                    flagged cache-dep are never touched
+  --copy-scripts    copy the MISSING files of scripts/ from the templates and replace the OUTDATED ones (an
+                    untouched copy of an older release, known from script-releases.json); files flagged
+                    cache-dep are never touched
+  --force-custom    with --copy-scripts: also replace the CUSTOM copies (a hash no release shipped). List every
+                    `custom:` copy to the owner and ask before using it; never force silently.
+                    --force-outdated is a deprecated alias of the same flag
   --memory-dir PATH memory dir to scan instead of the resolved one (see RULES); --no-rules skips RULES
   --invariants      counts renovation must not change: s7_wave_headers, h2_sections, logbook_entries,
                     wave_rows (fences and HTML comments ignored); the execute.md line count is
@@ -26,11 +29,16 @@ Usage
   --json            one object: version, target, brain, module, protocol, blocks, needed, invariants,
                     stats, text
 
-Blocks (ok | missing | partial | outdated | n/a)
+Blocks (ok | missing | partial | outdated | needed | n/a)
   SCRIPTS    the fifteen files of scripts/ (since 0.25.0 also session_plan.py and brain_lock.py, which
              are siblings: prompts-regen.py exits 1 without session_plan.py; status_digest.py falls back to
-             the single-session output; session_workspace.py is never copied to a brain); a file that differs from its template is a project copy
-             (`custom`, informational: only a missing file makes the block needed). `cache-dep` (fix):
+             the single-session output; session_workspace.py is never copied to a brain); a copy that differs from its
+             template is `outdated` when its sha256 is in script-releases.json (next to the templates: an untouched copy
+             of an older release; the block becomes needed and plain --copy-scripts replaces it) or `custom` otherwise
+             (the project's own; informational, never blocks up-to-date; only --force-custom replaces it). A table that
+             is missing or unreadable makes every differing copy `custom` plus one review line. A copy taken from a
+             plugin NEWER than the installed one also reads as custom. JSON blocks.scripts: missing, outdated, custom,
+             copied, failed, cache_dep, warning. `cache-dep` (fix):
              a *.py or *.sh directly under scripts/ or .build/ whose text contains the plugin-cache
              path reads a templates copy that a cache purge deletes; JSON `blocks.scripts.cache_dep`
              lists the sorted brain-relative paths (`.build/y.sh`, `scripts/x.py`) and the block is
@@ -91,13 +99,15 @@ import shutil
 import sys
 import unicodedata
 
-__version__ = "0.25.1"
+__version__ = "0.25.2"
 TARGET = __version__
 
 SCRIPTS = ("status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl",
            "prompts-regen.py", "prompts-html.tmpl", "courier_preflight.py", "plan_audit.py", "docsync_apply.py",
            "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md", "spend_report.py",
            "session_plan.py", "brain_lock.py")
+RELEASES = "script-releases.json"
+TABLE_WARN = 'review: %s missing or unreadable next to the templates → every differing copy reads as custom' % RELEASES
 CACHE_MARK = "plugins" + "/cache/"  # built from parts: this file must not trip its own cache-dep check
 CACHE_FIX = "point the script to the local scripts/*.tmpl copies"
 TYPES = ("executor", "auditor", "researcher", "courier", "digester")
@@ -529,6 +539,20 @@ def sha(path):
         return None
 
 
+def releases_table(skill_dir):
+    """script-releases.json ({file: {sha256: plugin.json version at the introducing commit}}) next to the templates, like their sources; None when it is
+    missing or unreadable (never from git: the plugin cache has no .git)."""
+    for p in (os.path.join(skill_dir, 'templates', RELEASES), os.path.join(skill_dir, RELEASES)):
+        if os.path.isfile(p):
+            try:
+                with open(p, encoding='utf-8') as fh:
+                    data = json.load(fh)
+            except (OSError, ValueError, RecursionError):  # a table nested too deep reads as no table
+                return None
+            return data if isinstance(data, dict) and all(isinstance(v, dict) for v in data.values()) else None
+    return None
+
+
 def scripts_block(brain, skill_dir, copy, force):
     """SCRIPTS block against the templates; --copy-scripts fills the gaps first and the state reflects the disk."""
     sdir = os.path.join(brain, 'scripts')
@@ -538,18 +562,23 @@ def scripts_block(brain, skill_dir, copy, force):
                        os.path.join(skill_dir, '..', '..', 'artifact-courier', 'scripts', n))
     source = lambda n: next((p for p in paths(n) if os.path.isfile(p)), None)
 
-    def scan():
-        miss = [n for n in SCRIPTS if not os.path.isfile(os.path.join(sdir, n))]
-        old = [n for n in SCRIPTS if n not in miss and source(n) and sha(source(n)) != sha(os.path.join(sdir, n))]
-        return miss, old
+    table = releases_table(skill_dir)
 
-    missing, outdated = scan()
+    def scan():
+        """(missing, outdated, custom): a copy equal to the template is ok; a hash the table knows is a release
+        (outdated); any other differing copy is the project's own (custom)."""
+        miss = [n for n in SCRIPTS if not os.path.isfile(os.path.join(sdir, n))]
+        diff = [n for n in SCRIPTS if n not in miss and source(n) and sha(source(n)) != sha(os.path.join(sdir, n))]
+        old = [n for n in diff if sha(os.path.join(sdir, n)) in (table or {}).get(n, {})]
+        return miss, old, [n for n in diff if n not in old]
+
+    missing, outdated, custom = scan()
     copied, failed, dep = [], [], cache_dep(brain)
     for n in SCRIPTS if copy else ():
         dst = os.path.join(sdir, n)
         if 'scripts/' + n in dep:  # a cache-dep file is edited by hand, never overwritten
             continue
-        if n in missing or (force and n in outdated):
+        if n in missing or n in outdated or (force and n in custom):
             if os.path.islink(dst) or os.path.islink(sdir) or os.path.dirname(os.path.realpath(dst)) != root:
                 failed.append(n + ' (symlink)')  # never write through a link or out of scripts/
                 continue
@@ -557,15 +586,18 @@ def scripts_block(brain, skill_dir, copy, force):
                 if source(n) is None:
                     raise OSError(n)
                 os.makedirs(sdir, exist_ok=True)
+                if os.path.lexists(dst) and os.stat(dst).st_nlink > 1:
+                    os.unlink(dst)  # a hard link would write through to a file outside scripts/
                 shutil.copy(source(n), dst)
                 copied.append(n)
             except OSError:
                 failed.append(n)
     if copied or failed:
-        missing, outdated = scan()
+        missing, outdated, custom = scan()
     dep = cache_dep(brain) if copied or failed else dep
-    return {'state': 'missing' if missing else 'cache-dep' if dep else 'ok', 'missing': missing,
-            'outdated': outdated, 'copied': copied, 'failed': failed, 'cache_dep': dep}
+    return {'state': 'missing' if missing else 'cache-dep' if dep else 'needed' if outdated else 'ok', 'missing': missing,
+            'outdated': outdated, 'custom': custom, 'copied': copied, 'failed': failed, 'cache_dep': dep,
+            'warning': TABLE_WARN if table is None and custom else None}
 
 
 def hooks_dir():
@@ -779,10 +811,12 @@ def render(brain, module, args, p, b, mods, inv, stats, needed):
     pre = ['RENOVATE %s%s · protocol %s → target %s' % (brain, ' · module ' + module if module else '', unk, TARGET)]
     s, a, e, t, c = (b[k] for k in ('scripts', 'artifacts', 'execute', 'task', 'context'))
     pre.append('SCRIPTS n/a (root only)' if s['state'] == 'n/a' else 'SCRIPTS %s' % s['state'] + ''.join(
-        ' · %s %s' % (lab, ', '.join(s[k])) for k, lab in (('missing', 'missing'), ('outdated', 'custom:'),
+        ' · %s %s' % (lab, ', '.join(s[k])) for k, lab in (('missing', 'missing'), ('outdated', 'outdated'), ('custom', 'custom:'),
                                                           ('copied', 'copied'), ('failed', 'failed'),
                                                           ('cache_dep', 'cache-dep:')) if s[k])
                + (' → ' + CACHE_FIX if s['cache_dep'] else ''))
+    if s.get('warning'):
+        pre.append('  · ' + s['warning'])
     r = a['rows_without_regen']
     pre.append('ARTIFACTS n/a (no registry)' if a['state'] == 'n/a' else
                'ARTIFACTS unparsed (artifacts.json is not a registry)' if a['state'] == 'unparsed' else
@@ -876,8 +910,8 @@ def run(args):
                     'execute.md is not readable' if os.path.lexists(ex) else 'no execute.md')
     lang = 'es' if any(os.path.isfile(os.path.join(brain, n)) for n in DOCS_ES) else 'en'
     rev = review(tdir, lang)
-    scripts = ({'state': 'n/a', 'missing': [], 'outdated': [], 'copied': [], 'failed': [], 'cache_dep': []} if module else
-               scripts_block(brain, skill_dir, args.copy_scripts, args.force_outdated))
+    scripts = ({'state': 'n/a', 'missing': [], 'outdated': [], 'custom': [], 'warning': None, 'copied': [], 'failed': [], 'cache_dep': []} if module else
+               scripts_block(brain, skill_dir, args.copy_scripts, args.force_custom))
     mods = []
     for rel in list_modules(brain) if args.all_modules else ():
         sub = review(os.path.join(brain, rel), lang)
@@ -909,8 +943,11 @@ def main(argv=None):
         ap.add_argument('--brain', required=True, help='docs dir holding execute.md and task.md')
         ap.add_argument('--module', metavar='REL', help='module dir relative to --brain (modules/<m>)')
         ap.add_argument('--skill-dir', metavar='PATH', help='holds templates/<name> (default: this script\'s directory)')
-        ap.add_argument('--copy-scripts', action='store_true', help='copy the missing scripts/ files from the templates')
-        ap.add_argument('--force-outdated', action='store_true', help='with --copy-scripts: overwrite differing copies too')
+        ap.add_argument('--copy-scripts', action='store_true', help='copy the missing scripts/ files from the templates; also replaces the outdated (known-release) copies')
+        ap.add_argument('--force-custom', action='store_true',
+                        help='with --copy-scripts: also overwrite custom copies (list them to the owner and ask first)')
+        ap.add_argument('--force-outdated', dest='force_custom', action='store_true',
+                        help='deprecated alias of --force-custom')
         ap.add_argument('--memory-dir', metavar='PATH', help='scan this memory dir instead of the resolved one')
         ap.add_argument('--no-rules', action='store_true', help='skip the RULES block')
         for flag in ('--all-modules', '--invariants', '--json'):
@@ -921,8 +958,8 @@ def main(argv=None):
             ap.error('--module and --all-modules are mutually exclusive')
         if args.module and '..' in re.split(r'[\\/]+', args.module):
             ap.error('--module must not contain ".."')
-        if args.force_outdated and not args.copy_scripts:
-            ap.error('--force-outdated needs --copy-scripts')
+        if args.force_custom and not args.copy_scripts:
+            ap.error('--force-custom/--force-outdated needs --copy-scripts')
         for stream in (sys.stdout, sys.stderr):
             stream.reconfigure(encoding='utf-8', errors='replace')
         return run(args)

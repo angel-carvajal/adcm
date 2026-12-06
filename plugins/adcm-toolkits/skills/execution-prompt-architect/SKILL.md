@@ -198,7 +198,7 @@ with `templates/status-brief.md` (1 of the 20, 0 Opus quota) · `64` usage error
 On 'renovate the brain', 'upgrade the brain', 'renueva el brain' or 'actualiza el protocolo', for a
 brain planned under an older protocol. It never re-plans and never edits `execute.md` from memory:
 `renovate-check --brain <docs_dir> --all-modules --invariants`
-(`--copy-scripts` copies the missing scripts; when the Protocol line is older than the target, add `--force-outdated` so the old `custom:` copies are replaced unless the owner names a real customisation, then run plans-regen and prompts-regen) lists which blocks are missing — SCRIPTS ·
+(plain `--copy-scripts` copies the missing scripts and replaces the `outdated` ones, the untouched copies of older releases; every `custom:` copy is listed to the owner and the orchestrator asks before `--force-custom`, whatever the Protocol line says, never silently; then run plans-regen and prompts-regen) lists which blocks are missing — SCRIPTS ·
 ARTIFACTS · EXECUTE · TASK · RULES · MAP · CONTEXT (MAP is `n/a`, never `needed`, without a `code-project-context-*` skill) — and the main session launches ONE `adcm-toolkits:executor`
 per needed block (MAP: step 1b, no executor) with `templates/renovate-brief.md`, then an auditor gate and the courier close.
 `RENOVATE: up-to-date` means 0 agents. RULES annotates obsolete memory notes (a dated `Superseded` note is appended, nothing deleted) and corrects container `CLAUDE.md` lines in place. Full flow, orders and gates: `references/renovate.md`.

@@ -1,5 +1,14 @@
 # Changelog — adcm-toolkits
 
+## 0.25.2 — 2026-12-06
+
+- **Release-aware renovation.** `renovate_check.py` no longer calls every differing script copy `outdated`. A new table, `templates/script-releases.json` (`{file: {sha256: plugin.json version at the commit that introduced the blob}}` for the fifteen SCRIPTS files; the version is a label only, since work commits can still carry the previous version, and only the hash being in the table drives the verdict; built from git by `scripts/script_releases.py --write`, verified by `--check`), tells an untouched copy of an older release from a real customisation. A copy equal to the template is ok; a hash in the table is `outdated` (the SCRIPTS block becomes `needed` and plain `--copy-scripts` replaces it); any other hash is `custom` (listed, informational, never blocks `up-to-date`, replaced only by the force flag). A missing or unreadable table makes every differing copy `custom` plus one review line.
+- **Flag.** `--force-custom` replaces the custom copies; `--force-outdated` stays as a deprecated alias. The plain line reads `SCRIPTS … · missing a · outdated b · custom: c · copied d`; the JSON `blocks.scripts` gains `custom` and `warning`, and `outdated` now means known-release copies only.
+- **Rule.** Every `custom:` copy is listed to the owner and the orchestrator asks before `--force-custom`, whatever the Protocol line says; never forced silently. A copy from a plugin newer than the installed one reads as custom.
+- **Copy safety.** A hard-linked destination is unlinked before the copy, so a file outside `scripts/` is never written through.
+- **Selftest.** Six new cases (table current, generator check, release-aware scan, deeply nested table, hard-linked copy, real 0.24.1 brain); `session_protocol` now seeds its 0.24.x brain from the 0.24.1 release in git and falls back to the current templates without `.git`.
+- **Version constants.** Seven markers read 0.25.2.
+
 ## 0.25.1 — 2026-12-03
 
 - **Fix: justified prose on narrow screens.** At 768px and below, prose in `plans.html` and `prompts.html` is left-aligned with automatic hyphenation, which removes the wide word gaps of justified text. Wider screens keep justified prose.
