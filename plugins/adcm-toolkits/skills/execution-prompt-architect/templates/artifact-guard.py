@@ -34,6 +34,12 @@ Garantiza dos cosas cada vez que un turno intenta cerrar:
      Calla (sin bloquear ni avisar) mientras haya un courier pendiente — lanzado por tipo, por
      descripción o por brief `artifact-courier` (ruta sin plugin) y sin RETURN — y no exige
      courier mientras otro sub-agente del turno siga en vuelo: su RETURN despierta un stop nuevo.
+     v8: mientras CUALQUIER sub-agente lanzado en la sesión (de este turno o de uno anterior) siga sin RETURN,
+     el guard sale 0 en silencio (nada de bloqueos que obliguen a la sesión a gastar turnos esperando); bloquea
+     en el primer Stop tras volver todos. Señal en el transcript: cada tool_use Agent/Task abre un id; el tool_result
+     "Async agent launched ... agentId: X" es solo el acuse (sigue abierto: casi todos los Agent son asíncronos);
+     lo cierra una `task-notification` (<tool-use-id>/<task-id>, cualquier <status>), un mensaje `peer` de ese agentId,
+     o un tool_result que no sea el acuse (agente síncrono). Un RETURN sin id reconocible descuenta uno.
      Un doc de cierre editado DESPUÉS del último RETURN que entregó (+2 s) cuenta como sin
      entregar. Solo cuenta como RETURN lo que manda un sub-agente: un prompt humano encolado no.
 
@@ -218,6 +224,68 @@ def is_courier_launch(inp):
     return "courier" in probe or "artifact-courier" in str(inp.get("prompt") or "")[:600].lower()
 
 
+AGENT_ACK = "Async agent launched"
+ACK_ID_RE = re.compile(r"agentId:\s*([\w-]+)")
+NOTE_TOOL_RE = re.compile(r"<tool-use-id>\s*([^<\s]+)\s*</tool-use-id>")
+NOTE_TASK_RE = re.compile(r"<task-id>\s*([^<\s]+)\s*</task-id>")
+
+
+def closed_agents(e, open_agents):
+    """Ids de `open_agents` (tool_use id -> agentId|None) que esta entrada del transcript cierra (set vacío si ninguno);
+    de paso anota en `open_agents` el agentId que enseña un acuse.
+    Formas reales (harness 2.1.x): el tool Agent casi siempre es asíncrono aunque no lleve run_in_background:
+    su tool_result es solo el acuse "Async agent launched ... agentId: X" (NO es un RETURN: el agente sigue en vuelo) y
+    el informe real llega después como `task-notification` (<tool-use-id> y <task-id> dentro de la notificación; con
+    cualquier <status>: completed, failed, killed), o como mensaje `peer` (origin.from = agentId). Un tool_result que no
+    es el acuse (agente síncrono) cierra su tool_use_id."""
+    closed = set()
+    message = e.get("message")
+    content = message.get("content") if isinstance(message, dict) else None
+    origin = e.get("origin") if isinstance(e.get("origin"), dict) else {}
+    by_agent = {v: k for k, v in open_agents.items() if v}
+    if e.get("type") == "attachment":
+        att = e.get("attachment") if isinstance(e.get("attachment"), dict) else {}
+        origin = att.get("origin") if isinstance(att.get("origin"), dict) else {}
+    if origin.get("kind") == "task-notification" and e.get("type") == "user":
+        txt = text_of(content)
+        closed.update(i for i in NOTE_TOOL_RE.findall(txt) if i in open_agents)
+        closed.update(by_agent[i] for i in NOTE_TASK_RE.findall(txt) if i in by_agent)
+    if origin.get("kind") == "peer" and origin.get("from") in by_agent:
+        closed.add(by_agent[origin["from"]])
+    if e.get("type") == "user" and isinstance(content, list):
+        for b in content:
+            if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in open_agents:
+                txt = text_of(b.get("content")).lstrip()
+                ack_id = ACK_ID_RE.search(txt)
+                if not txt.startswith(AGENT_ACK):
+                    closed.add(b["tool_use_id"])
+                elif ack_id:
+                    open_agents[b["tool_use_id"]] = ack_id.group(1)
+    return closed
+
+
+AGENT_MAX_AGE = 90 * 60  # un lanzamiento de agente más viejo (por el timestamp del transcript) ya no calla al guard
+
+
+def foreign_note(e, agent_ids):
+    """True si la entrada es una `task-notification` que trae <tool-use-id> y ninguno es un lanzamiento de agente
+    de esta sesión (p. ej. un comando de shell en segundo plano): no es un RETURN de sub-agente."""
+    origin = e.get("origin") if isinstance(e.get("origin"), dict) else {}
+    message = e.get("message")
+    txt = ""
+    if e.get("type") == "user" and origin.get("kind") == "task-notification":
+        txt = text_of(message.get("content") if isinstance(message, dict) else None)
+    elif e.get("type") == "attachment":
+        att = e.get("attachment") if isinstance(e.get("attachment"), dict) else {}
+        att_origin = att.get("origin") if isinstance(att.get("origin"), dict) else {}
+        prompt = att.get("prompt")
+        if isinstance(prompt, str) and (att_origin.get("kind") == "task-notification"
+                                        or prompt.lstrip().startswith("<task-notification")):
+            txt = prompt
+    ids = NOTE_TOOL_RE.findall(txt) if isinstance(txt, str) else []
+    return bool(ids) and not any(i in agent_ids for i in ids)
+
+
 def parse_transcript(path):
     """Devuelve un dict: session_start, turn_start, publishes, last_text, delivered, pending, ran, running, return_ts.
     publishes: lista de (epoch, realpath, url) de tool Artifact publish (toda la sesión).
@@ -232,6 +300,8 @@ def parse_transcript(path):
     publishes, agent_ids = [], set()
     delivered, ran, last_key, last_parts = [], False, None, []
     agents, couriers, n_returns, n_courier_returns, return_ts = set(), set(), 0, 0, None
+    launched = {}  # tool_use id -> epoch del lanzamiento (solo si el transcript trae timestamp)
+    open_agents, anon = {}, 0  # toda la sesión: sub-agentes sin RETURN (tool_use id -> agentId) y RETURNs sin id
     with open(path, encoding="utf-8") as fh:
         for n, line in enumerate(fh):
             try:
@@ -249,7 +319,13 @@ def parse_transcript(path):
                 delivered, ran, last_key, last_parts = [], False, None, []
                 agents, couriers, n_returns, n_courier_returns, return_ts = set(), set(), 0, 0, None
                 continue
-            for ret in entry_returns(e, agent_ids):
+            gone = closed_agents(e, open_agents) if open_agents else set()
+            for i in gone:
+                open_agents.pop(i, None)
+            rets = [] if foreign_note(e, agent_ids) else entry_returns(e, agent_ids)
+            if rets and not gone and open_agents:
+                anon += len(rets)  # un RETURN sin id reconocible: se descuenta de los abiertos (nunca se calla de más)
+            for ret in rets:
                 n_returns += 1
                 if has_links_block(ret):
                     delivered.append(ret)
@@ -277,6 +353,10 @@ def parse_transcript(path):
                             publishes.append((ts, real(fp), inp.get("url")))
                     elif b.get("name") in ("Agent", "Task"):
                         agent_ids.add(b.get("id"))
+                        if b.get("id"):
+                            open_agents[b["id"]] = None
+                            if ts is not None:
+                                launched[b["id"]] = ts
                         agents.add(b.get("id") or n)
                         if is_courier_launch(inp):
                             couriers.add(b.get("id") or n)
@@ -284,10 +364,11 @@ def parse_transcript(path):
                     if key != last_key:
                         last_key, last_parts = key, []
                     last_parts.append(b.get("text") or "")
+    now = time.time()
     return {"session_start": session_start, "turn_start": turn_start, "publishes": publishes,
             "last_text": "\n".join(last_parts), "delivered": delivered, "ran": ran and not delivered,
             "pending": len(couriers) > n_courier_returns, "running": len(agents) > n_returns,
-            "return_ts": return_ts}
+            "return_ts": return_ts, "inflight": max(0, sum(1 for i in open_agents if i not in launched or now - launched[i] <= AGENT_MAX_AGE) - anon)}
 
 
 def module_root(reg_dir, rel_file, markers):
@@ -321,6 +402,8 @@ def check(hook_input):
     returns, pending, ran, running, return_ts = t["delivered"], t["pending"], t["ran"], t["running"], t["return_ts"]
     if turn_start is None:
         return [], None, False
+    if t["inflight"]:
+        return [], None, True  # v8: mientras algún sub-agente de la sesión no haya devuelto su RETURN, silencio total (exit 0)
 
     now = time.time()
     stale = []

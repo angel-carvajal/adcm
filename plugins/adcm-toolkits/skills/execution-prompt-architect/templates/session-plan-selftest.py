@@ -36,6 +36,7 @@ def make(root, waves=WAVES, sessions=SESSIONS, milestones=MILESTONES, max_sessio
          task_columns=True, s7=None, clones=('acme-api', 'acme-web'), durations=True, extra_dirs=()):
     """Create the container under `root`; returns the brain path."""
     projects = os.path.join(root, 'projects')
+    os.makedirs(projects, exist_ok=True)
     for c in clones:
         os.makedirs(os.path.join(projects, c))
     for d in extra_dirs:
@@ -126,22 +127,24 @@ def t_layout_three_sessions(env):
     brain = make(env.root)
     code, p = env.plan(brain)
     need(code == 0 and p['errors'] == [] and not p['implicit'], 'errors %r' % p['errors'])
-    need(p['max_sessions'] == 3 and p['total'] == 5, 'max/total %r %r' % (p['max_sessions'], p['total']))
+    need(p['max_sessions'] == 3 and p['total'] == 4, 'max/total %r %r' % (p['max_sessions'], p['total']))
     need([s['id'] for s in p['sessions']] == ['Acme-Base', 'Acme-Quoter', 'Acme-Docs'], 'sessions order')
     need([s['lane'] for s in p['sessions']] == [0, 1, 2], 'lanes')
     ms = {m['id']: m for m in p['milestones']}
-    need((ms['H1']['start'], ms['H1']['end']) == (0, 2) and (ms['H2']['start'], ms['H2']['end']) == (2, 4)
-         and (ms['H3']['start'], ms['H3']['end']) == (4, 5), 'milestone bounds %r' % ms)
-    need(ms['H1']['reached'] is False and ms['H1']['waves'] == ['W1', 'W2'], 'H1 reached/waves')
+    need((ms['H1']['start'], ms['H1']['end']) == (0, 1) and (ms['H2']['start'], ms['H2']['end']) == (1, 3)
+         and (ms['H3']['start'], ms['H3']['end']) == (3, 4), 'milestone bounds %r' % ms)
+    need(ms['H1']['reached'] is False and ms['H1']['waves'] == ['W2'], 'H1 reached/waves: the done W1 is in H0')
     w = {x['id']: x for x in p['waves']}
-    need((w['W1']['start'], w['W1']['end']) == (0, 2) and (w['W2']['start'], w['W2']['end']) == (0, 1), 'H1 waves')
-    need((w['W3']['start'], w['W3']['end']) == (2, 4) and (w['W4']['start'], w['W4']['end']) == (2, 3), 'H2 waves')
-    need((w['W6']['start'], w['W6']['end']) == (4, 5), 'H3 wave')
+    need((w['W1']['start'], w['W1']['end'], w['W1']['milestone']) == (0, 0, 'H0'), 'done wave: H0, width 0 %r' % w['W1'])
+    need((w['W2']['start'], w['W2']['end']) == (0, 1), 'H1 waves')
+    need((w['W3']['start'], w['W3']['end']) == (1, 3) and (w['W4']['start'], w['W4']['end']) == (1, 2), 'H2 waves')
+    need((w['W6']['start'], w['W6']['end']) == (3, 4), 'H3 wave')
     need(w['W3']['waits'] == ['W1', 'W2'] and w['W6']['waits'] == ['W3', 'W4'] and w['W2']['waits'] == [], 'waits %r' % w['W3']['waits'])
     need([w[i]['ready'] for i in ('W1', 'W2', 'W3', 'W4', 'W5', 'W6')] == [False, True, False, True, True, False], 'ready')
     root = p['root']
-    need(w['W3']['cwd'] == '%s/Acme-Quoter/acme-api' % root, 'own cwd %s' % w['W3']['cwd'])
-    need(w['W4']['cwd'] == '%s/acme-api' % root, 'main cwd %s' % w['W4']['cwd'])
+    need(w['W3']['cwd'] == '%s/Acme-Quoter' % root, 'own cwd without a named repo = dev folder %s' % w['W3']['cwd'])
+    need(w['W4']['cwd'] == root, 'main cwd without a named repo = the root %s' % w['W4']['cwd'])
+    need([s['cwd'] for s in p['sessions'][:2]] == [root, '%s/Acme-Quoter' % root], 'session cwd = dev folder')
     need(w['W5']['cwd'].endswith('/ai/ai-brain') and p['sessions'][2]['repos'] == [], 'brain-only cwd %s' % w['W5']['cwd'])
     need(p['sessions'][1]['preview'] == 'acme-quoter' and p['sessions'][2]['preview'] is None, 'preview')
     need(p['edges'] == [['W1', 'W3'], ['W1', 'W4'], ['W3', 'W6'], ['W4', 'W6']], 'edges %r' % p['edges'])
@@ -163,18 +166,23 @@ def t_milestone_reached_and_default_duration(env):
     brain = make(env.root, waves=waves, durations=False)
     p = env.plan(brain)[1]
     need(p['milestones'][0]['reached'] is True and p['milestones'][1]['reached'] is False, 'reached')
-    need(all(x['duration'] == 1 for x in p['waves']) and p['total'] == 3, 'default duration 1, total %s' % p['total'])
+    need(all(x['duration'] == 1 for x in p['waves']) and p['total'] == 2, 'default duration 1, done H1 is width 0, total %s' % p['total'])
 
 
-@case
-def t_implicit(env):
-    brain = make(env.root, task_columns=False, sessions=None, milestones=None, max_sessions=None)
+def make_implicit(root, **kw):
+    brain = make(root, task_columns=False, sessions=None, milestones=None, max_sessions=None, **kw)
     # execute.md section 5 keeps its Session column in make(); drop it to get a truly implicit brain
     ex = os.path.join(brain, 'execute.md')
     txt = open(ex, encoding='utf-8').read().replace('| Session | Milestone ', '').replace('|---|---|---|---|---|---|---|---|', '|---|---|---|---|---|---|')
     import re
-    txt = re.sub(r'(\| \*\*W\d\*\* \|[^\n]*?\| main \|) [^|]+\| [^|]+(\|[^\n]*\|)', r'\1\2', txt)
+    txt = re.sub(r'(\| \*\*W\d\*\* \|[^\n]*?\| main \|) [^|]+\| [^|]+\|( [^\n]*\|)', r'\1\2', txt)
     open(ex, 'w', encoding='utf-8').write(txt)
+    return brain
+
+
+@case
+def t_implicit(env):
+    brain = make_implicit(env.root)
     code, p = env.plan(brain)
     need(code == 0 and p['implicit'] and p['errors'] == [] and p['milestones'] == [] and p['max_sessions'] is None, 'implicit %r' % p)
     need(len(p['sessions']) == 1 and p['sessions'][0]['id'] == 'Acme', 'one session named after the project: %r' % p['sessions'])
@@ -211,7 +219,8 @@ def t_err_dep_later_stage(env):
 def t_err_bad_name(env):
     sess = [('Acme_Base', 'x', 'acme-api', 'main', 'acme')] + SESSIONS[1:]
     brain = make(env.root, sessions=sess, waves=[(w, g, 'Acme_Base' if s == 'Acme-Base' else s, m, d, n) for w, g, s, m, d, n in WAVES])
-    has_error(env, brain, 'Acme_Base', '<Project>-<Goal>')
+    has_error(env, brain, 'Acme_Base', '<Project>-<Name>, default <Project>-Dev<N>')
+    need(not any('Goal' in e for e in env.errors(brain)), 'the name error never says Goal')
 
 
 @case
@@ -257,7 +266,7 @@ def t_err_max_sessions(env):
 @case
 def t_done_waves_do_not_count_as_active(env):
     waves = edit(WAVES, 'W5', glyph='✅')
-    need(env.errors(make(env.root, waves=waves, max_sessions=2)) == [], 'a done lane is not active')
+    need(env.errors(make(env.root, waves=waves, max_sessions=2)) == [], 'a done session is not active')
 
 
 @case
@@ -375,6 +384,73 @@ def t_stamp_follows_a_replan(env):
     need('cd %s/Acme-Quoter/acme-api' % os.path.join(env.root, 'projects') in w2, 'workspace own is the default: %r' % w2)
 
 
+REBASE = ("REBASE: fetch and rebase onto origin/main when another session's MR merges, at phase start and before "
+          "opening or updating the MR; then repeat the DoD (execute.md section 5)")
+
+
+@case
+def t_stamp_rebase_line_two_sessions_idempotent_and_removed(env):
+    brain = make(env.root, s7=s7_text(env.root))
+    ex = os.path.join(brain, 'execute.md')
+    need(env.run(brain, '--stamp')[0] == 0, 'stamp')
+    txt = open(ex, encoding='utf-8').read()
+    w2, w4, w1 = fence_lines(txt, 'W2'), fence_lines(txt, 'W4'), fence_lines(txt, 'W1')
+    need(w2[1].startswith('SESSION:') and w2[2] == REBASE, 'own session: REBASE right after SESSION %r' % w2[:4])
+    need(w4[1].startswith('SESSION:') and w4[2] == REBASE, 'main session too %r' % w4[:4])
+    need(not any(l == REBASE for l in w1), 'a done wave is never stamped')
+    need(txt.count(REBASE) == 5, 'one REBASE per pending fence: %d' % txt.count(REBASE))
+    code, out, _ = env.run(brain, '--stamp')
+    need(code == 0 and 'unchanged' in out and open(ex, encoding='utf-8').read() == txt, 'idempotent re-stamp: %s' % out)
+    # the plan drops to one session: the line goes away
+    solo = [w[:2] + ('Acme-Base',) + w[3:] for w in WAVES]
+    shutil.rmtree(os.path.join(env.root, 'ai'))
+    s7 = txt.split('## 7. Phase prompts\n\n', 1)[1]
+    brain3 = make(env.root, waves=solo, sessions=[SESSIONS[0]], s7=s7, clones=())
+    need(env.run(brain3, '--stamp')[0] == 0, 'solo stamp')
+    need(REBASE not in open(os.path.join(brain3, 'execute.md'), encoding='utf-8').read(), 'REBASE removed with one session')
+
+
+@case
+def t_stamp_cleans_the_fences_of_closed_waves(env):
+    """A closed wave keeps no SESSION, ENV or REBASE line; the summary counts those fences; idempotent."""
+    root = os.path.join(env.root, 'projects')
+    s7 = s7_text(env.root)
+    old = 'PHASE a (x)\ncd %s/acme-api\ndone wave' % root
+    need(s7.count(old) == 1, 'fixture')
+    s7 = s7.replace(old, 'PHASE a (x)\nSESSION: Acme-Dev9 · cwd ~/x · waits W9\nENV: ~/x/.session-env · dev 9 · dev shift 900 · stack shift 9000\n' + REBASE + '\ncd %s/acme-api\ndone wave' % root)
+    brain = make(env.root, s7=s7)
+    ex = os.path.join(brain, 'execute.md')
+    code, out, err = env.run(brain, '--stamp')
+    need(code == 0 and '1 closed fences cleaned' in out, 'summary counts the closed fence: %s %s' % (out, err))
+    txt = open(ex, encoding='utf-8').read()
+    w1 = fence_lines(txt, 'W1')
+    need(not any(l.startswith(('SESSION:', 'ENV:', 'REBASE:')) for l in w1) and w1[1].startswith('cd '), 'closed fence stripped: %r' % w1[:4])
+    code, out, _ = env.run(brain, '--stamp')
+    need(code == 0 and 'unchanged' in out and '0 closed fences cleaned' in out and open(ex, encoding='utf-8').read() == txt, 'idempotent: %s' % out)
+
+
+@case
+def t_missing_task_md_with_exec_session_column_does_not_crash(env):
+    brain = make(env.root)
+    os.remove(os.path.join(brain, 'task.md'))
+    code, out, err = env.run(brain, '--check')
+    need('TypeError' not in err and 'Traceback' not in err, 'no traceback: %s %s' % (out, err))
+
+
+@case
+def t_stamp_rebase_never_in_implicit_mode(env):
+    brain = make(env.root, task_columns=False, sessions=None, milestones=None, s7=s7_text(env.root))
+    code, out, err = env.run(brain, '--stamp')
+    need(code == 1 and REBASE not in open(os.path.join(brain, 'execute.md'), encoding='utf-8').read(), 'implicit: %s %s' % (out, err))
+
+
+@case
+def t_err_root_missing_names_the_fix(env):
+    brain = make(env.root)
+    shutil.rmtree(os.path.join(env.root, 'projects'))
+    has_error(env, brain, 'root folder', 'not found', '`> **Root:**', 'execute.md section 5', '--root')
+
+
 def titles(env, brain):
     return {w['id']: w['title'] for w in env.plan(brain)[1]['waves']}
 
@@ -415,9 +491,9 @@ def t_wave_cwd_follows_its_prompts_second_repo(env):
     brain = make(env.root, sessions=sess, s7=s7)
     w = {x['id']: x['cwd'] for x in env.plan(brain)[1]['waves']}
     need(w['W2'] == '%s/Acme-Quoter/acme-web' % r, 'W2 names the second repo: %r' % w['W2'])
-    need(w['W3'] == '%s/Acme-Quoter/acme-api' % r, 'W3 names both: the first session repo wins: %r' % w['W3'])
+    need(w['W3'] == '%s/Acme-Quoter' % r, 'W3 names both repos: the dev folder: %r' % w['W3'])
     need(w['W4'] == '%s/acme-web' % r, 'main session clone of the second repo: %r' % w['W4'])
-    need(w['W6'] == '%s/acme-api' % r and w['W5'] == brain, 'fallbacks: first repo, brain-only: %r' % w)
+    need(w['W6'] == r and w['W5'] == brain, 'fallbacks: the root for main, brain without repos: %r' % w)
     ex = os.path.join(brain, 'execute.md')
     need(env.run(brain, '--stamp')[0] == 0, 'stamp')
     first = open(ex, encoding='utf-8').read()
@@ -566,6 +642,429 @@ def t_usage_64(env):
     for args in ([], ['--brain', brain], ['--brain', brain, '--check', '--json'], ['--brain', env.root + '/nope', '--check']):
         p = subprocess.run([sys.executable, '-B', env.script] + args, capture_output=True, text=True)
         need(p.returncode == 64, 'exit %d for %r' % (p.returncode, args))
+
+
+# ---------------------------------------------------------------- one developer per session (Root line, env)
+DEV_SESSIONS = [('Acme-Dev1', 'Integration', 'all', 'main', 'acme'), ('Acme-Dev2', 'Quoter', 'all', 'own', 'acme-dev2'),
+                ('Acme-Dev3', 'Billing', '—', 'own', 'acme-dev3')]
+DEV_ENV = [('Acme-Dev1', '1', '0', '0', '—'), ('Acme-Dev2', '2', '10', '100', 'acme-dev2'),
+           ('Acme-Dev3', '3', '20', '200', 'acme-dev3')]
+# id, status cell, session, milestone, deps
+DEV_WAVES = [('W1', '✅', '—', '—', '—'), ('W2', '☐', 'Acme-Dev1', 'H1', '—'), ('W3', '☐', 'Acme-Dev2', 'H2', 'W2'),
+             ('W4', '☐', 'Acme-Dev3', 'H2', 'W2')]
+DEV_META = ('> **Root:** ../dev', '> **Env census:** 12 hits · 4 files · stack supabase · 2026-12-01', '> **Env wave:** W2')
+
+
+def make_dev(top, waves=DEV_WAVES, sessions=DEV_SESSIONS, env=DEV_ENV, meta=DEV_META, s7='', task_rows=None):
+    """`<top>/acme/dev/{acme-api,acme-web}` git clones (no `projects/` anywhere) + brain `<top>/acme/ai-brain`."""
+    root = os.path.join(top, 'acme', 'dev')
+    for c in ('acme-api', 'acme-web'):
+        os.makedirs(os.path.join(root, c, '.git'))
+    os.makedirs(os.path.join(root, 'notes'))  # not a clone
+    os.makedirs(os.path.join(root, 'Acme-Dev2', 'acme-api', '.git'))  # a session folder is never a repo
+    brain = os.path.join(top, 'acme', 'ai-brain')
+    os.makedirs(brain)
+    hdr = '| Status | Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |\n' + '|---' * 9 + '|\n'
+    rows = task_rows or ''.join('| %s | **%s** | T-%s-1 | — | acme-ctx | main | %s | %s | %s |\n' % (g, w, w, s, m, d)
+                                for w, g, s, m, d in waves)
+    with open(os.path.join(brain, 'task.md'), 'w', encoding='utf-8') as fh:
+        fh.write('# Acme — Task tracker\n\n## Wave map\n\n' + hdr + rows + '\n## Logbook\n')
+    sec5 = ('## 5. Wave map (identity)\n\n| Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |\n'
+            + '|---' * 8 + '|\n' + ''.join('| **%s** | T-%s-1 | — | acme-ctx | main | %s | %s | %s |\n' % (w, w, s, m, d)
+                                           for w, g, s, m, d in waves))
+    sec5 += '\n> **Max sessions:** 3\n' + ''.join(x + '\n' for x in meta)
+    sec5 += '\n### Sessions\n\n| Session | Goal | Repos | Workspace | Preview |\n|---|---|---|---|---|\n' + ''.join(
+        '| %s | %s | %s | %s | %s |\n' % s for s in sessions)
+    if env is not None:
+        sec5 += '\n### Session environment\n\n| Session | Dev | Dev shift | Stack shift | Project id |\n|---|---|---|---|---|\n' + ''.join(
+            '| %s | %s | %s | %s | %s |\n' % e for e in env)
+    sec5 += '\n### Milestones\n\n| Milestone | Title | Exit |\n|---|---|---|\n| H1 | Base | W2 merged |\n| H2 | Lanes | W3, W4 merged |\n'
+    with open(os.path.join(brain, 'execute.md'), 'w', encoding='utf-8') as fh:
+        fh.write('# Acme — Execution protocol\n\n' + sec5 + '\n## 6. Attack checklists\n\n- none\n\n## 7. Phase prompts\n\n' + s7)
+    return brain
+
+
+def has_warning(env, brain, *needles):
+    ws = env.plan(brain)[1]['warnings']
+    need(any(all(n in w for n in needles) for w in ws), 'no warning with %r in %r' % (needles, ws))
+
+
+@case
+def t_root_line_sibling_folder_and_repos_all(env):
+    brain = make_dev(env.root)
+    code, p = env.plan(brain)
+    root = os.path.join(env.root, 'acme', 'dev')
+    need(code == 0 and p['errors'] == [], 'errors %r' % p['errors'])
+    need(p['root'] == root, 'Root line (relative to the brain) resolves a sibling folder: %r' % p['root'])
+    need([s['repos'] for s in p['sessions']] == [['acme-api', 'acme-web']] * 3,
+         'all / — = every clone under the root, no session folder, no plain folder: %r' % [s['repos'] for s in p['sessions']])
+    need([s['env'] for s in p['sessions']] == [
+        {'dev': 1, 'dev_shift': 0, 'stack_shift': 0, 'project_id': None},
+        {'dev': 2, 'dev_shift': 10, 'stack_shift': 100, 'project_id': 'acme-dev2'},
+        {'dev': 3, 'dev_shift': 20, 'stack_shift': 200, 'project_id': 'acme-dev3'}], 'env %r' % [s['env'] for s in p['sessions']])
+    need(p['env_census'] == {'hits': 12, 'files': 4, 'stack': 'supabase', 'date': '2026-12-01'} and p['env_wave'] == 'W2',
+         'env lines %r %r' % (p['env_census'], p['env_wave']))
+    other = os.path.join(env.root, 'elsewhere')
+    os.makedirs(os.path.join(other, 'acme-api', '.git'))
+    code, out, err = env.run(brain, '--root', other, '--json')
+    need(json.loads(out)['root'] == other, '--root beats the Root line')
+    ex = os.path.join(brain, 'execute.md')
+    txt = open(ex, encoding='utf-8').read().replace('> **Root:** ../dev', '> **Root:** %s' % root)
+    open(ex, 'w', encoding='utf-8').write(txt)
+    need(env.plan(brain)[1]['root'] == root, 'absolute Root line')
+
+
+@case
+def t_explicit_repos_list_stays_valid(env):
+    sess = [DEV_SESSIONS[0], ('Acme-Dev2', 'Quoter', 'acme-api', 'own', 'acme-dev2'), DEV_SESSIONS[2]]
+    p = env.plan(make_dev(env.root, sessions=sess))[1]
+    need(p['errors'] == [] and p['sessions'][1]['repos'] == ['acme-api'], 'explicit list %r' % p['sessions'][1])
+
+
+@case
+def t_done_wave_exempt_from_session_and_milestone(env):
+    waves = [('W1', '✅', 'Acme-Gone', 'H9', '—')] + DEV_WAVES[1:]
+    code, p = env.plan(make_dev(env.root, waves=waves))
+    need(code == 0 and p['errors'] == [], 'a done wave with any columns is exempt: %r' % p['errors'])
+    w1 = p['waves'][0]
+    need((w1['milestone'], w1['start'], w1['end']) == ('H0', 0, 0), 'done wave in H0, width 0: %r' % w1)
+    need(p['milestones'][0]['start'] == 0 and p['milestones'][0]['end'] == 1 and p['total'] == 2, 'layout %r' % p['milestones'])
+    code, p = env.plan(make_dev(os.path.join(env.root, 'b')))
+    need(code == 0 and p['waves'][0]['milestone'] == 'H0', 'done wave with dash cells: %r' % p['errors'])
+
+
+@case
+def t_merged_and_superseded_count_as_closed(env):
+    waves = [('W1', '✅', '—', '—', '—'), ('W2', '🔀', 'Acme-Dev1', 'H1', '—'), ('W5', '⛔ superseded', 'Acme-Dev2', 'H1', '—'),
+             ('W3', '☐', 'Acme-Dev2', 'H2', 'W2, W5'), ('W6', '⛔ blocked', 'Acme-Dev3', 'H2', 'W2'), ('W4', '☐', 'Acme-Dev3', 'H2', 'W6')]
+    code, p = env.plan(make_dev(env.root, waves=waves))
+    need(code == 0, 'errors %r' % p['errors'])
+    w = {x['id']: x for x in p['waves']}
+    need(w['W2']['closed'] and w['W5']['closed'] and not w['W6']['closed'], 'closed flags')
+    need(w['W3']['ready'] is True and w['W4']['ready'] is False, 'dependents of 🔀 / ⛔ superseded are ready, of ⛔ blocked not')
+    need(p['milestones'][0]['reached'] is True and p['milestones'][1]['reached'] is False, 'H1 reached by closed waves')
+
+
+@case
+def t_malformed_row_names_its_line(env):
+    rows = ('| ☐ | **W2** | T-W2-1 | — | acme-ctx | main | Acme-Dev1 | H1 | — |\n'
+            '| ☐ | **W3** | T-W3-1 \\| T-W3-2 | — | acme-ctx | main | Acme-Dev2 | H2 | W2 |\n'
+            '| ☐ | **W4** | T-W4-1 | — | acme-ctx | Acme-Dev3 | H2 | W2 |\n')
+    brain = make_dev(env.root, waves=DEV_WAVES[1:], task_rows=rows)
+    lines = open(os.path.join(brain, 'task.md'), encoding='utf-8').read().split('\n')
+    n = next(i for i, l in enumerate(lines) if '**W4**' in l) + 1
+    errs = env.errors(brain)
+    need('task.md line %d: malformed row: 8 cells, expected 9 (wave W4)' % n in errs, 'malformed: %r' % errs)
+    need(not any('has no Session' in e for e in errs), 'no later has-no-Session error: %r' % errs)
+    need(not any('W3' in e for e in errs), 'an escaped pipe inside a cell does not count: %r' % errs)
+
+
+@case
+def t_clash_is_case_insensitive(env):
+    brain = make_dev(env.root)
+    os.makedirs(os.path.join(env.root, 'acme', 'dev', 'acme-dev3', '.git'))
+    has_error(env, brain, 'Acme-Dev3', 'main clone folder')
+
+
+@case
+def t_env_legacy_brain_only_warns(env):
+    code, p = env.plan(make(env.root))
+    need(code == 0 and p['errors'] == [], 'a brain planned before the env release has no env errors: %r' % p['errors'])
+    need(any('no Session environment table' in w for w in p['warnings'])
+         and any('no Env census line' in w for w in p['warnings']), 'warnings %r' % p['warnings'])
+    need(all(s['env'] is None for s in p['sessions']) and p['env_census'] is None and p['env_wave'] is None, 'nulls')
+
+
+@case
+def t_env_table_rules(env):
+    has_error(env, make_dev(env.root, env=DEV_ENV[:2]), 'own session Acme-Dev3 has no row')
+    bad = [DEV_ENV[0], DEV_ENV[1], ('Acme-Dev3', '3', '10', '200', 'x')]
+    has_error(env, make_dev(os.path.join(env.root, 'b'), env=bad), 'Dev shift 10 is shared by Acme-Dev2, Acme-Dev3')
+    bad = [DEV_ENV[0], ('Acme-Dev2', '2', '10', '0', 'x'), DEV_ENV[2]]
+    has_error(env, make_dev(os.path.join(env.root, 'c'), env=bad), 'Stack shift 0 is shared by Acme-Dev1, Acme-Dev2')
+    bad = [('Acme-Dev1', '1', '5', '0', '—'), ('Acme-Dev2', '2', '0', '100', 'x'), DEV_ENV[2]]
+    brain = make_dev(os.path.join(env.root, 'd'), env=bad)
+    has_error(env, brain, 'main session Acme-Dev1 must have dev shift 0 and stack shift 0')
+    has_error(env, brain, 'own session Acme-Dev2 needs non-zero shifts')
+    has_error(env, make_dev(os.path.join(env.root, 'e'), env=DEV_ENV[:2] + [('Acme-Dev3', 'two', '20', '200', 'x')]),
+              'Acme-Dev3', 'Dev is not an integer')
+    has_error(env, make_dev(os.path.join(env.root, 'f'), env=DEV_ENV + [('Acme-Nope', '3', '30', '300', 'x')]),
+              'Acme-Nope is not in the Sessions table')
+    has_warning(env, make_dev(os.path.join(env.root, 'g'), env=None), 'no Session environment table', 'Acme-Dev2, Acme-Dev3')
+
+
+@case
+def t_env_census_and_env_wave_rules(env):
+    meta = DEV_META[:2]
+    has_error(env, make_dev(env.root, meta=meta), 'Env census reports 12 hits and stack supabase', 'no Env wave')
+    none = (DEV_META[0], '> **Env census:** 12 hits · 4 files · stack none · 2026-12-01')
+    need(env.errors(make_dev(os.path.join(env.root, 'b'), meta=none)) == [], 'stack none needs no Env wave')
+    zero = (DEV_META[0], '> **Env census:** 0 hits · 0 files · stack compose · 2026-12-01')
+    need(env.errors(make_dev(os.path.join(env.root, 'c'), meta=zero)) == [], '0 hits needs no Env wave')
+    has_error(env, make_dev(os.path.join(env.root, 'd'), meta=(DEV_META[0], '> **Env census:** lots')), 'Env census line does not read')
+    has_warning(env, make_dev(os.path.join(env.root, 'e'), meta=DEV_META[:1]), 'no Env census line')
+    has_error(env, make_dev(os.path.join(env.root, 'f'), meta=DEV_META[:2] + ('> **Env wave:** W9',)), 'Env wave W9 is not in the wave map')
+    own = DEV_META[:2] + ('> **Env wave:** W3',)
+    has_error(env, make_dev(os.path.join(env.root, 'g'), meta=own), 'Env wave W3 must belong to the main session Acme-Dev1 (it is in Acme-Dev2)')
+    late = [DEV_WAVES[0], ('W2', '☐', 'Acme-Dev1', 'H2', '—'), ('W3', '☐', 'Acme-Dev2', 'H1', '—'), ('W4', '☐', 'Acme-Dev3', 'H2', 'W2')]
+    has_error(env, make_dev(os.path.join(env.root, 'h'), waves=late), 'Env wave W2 must sit in H1, the first milestone with pending waves (it is in H2)')
+    done = [DEV_WAVES[0], ('W2', '✅', 'Acme-Dev1', 'H1', '—')] + DEV_WAVES[2:]
+    need(env.errors(make_dev(os.path.join(env.root, 'i'), waves=done)) == [], 'a done Env wave passes')
+    early_done = [DEV_WAVES[0], ('W5', '✅', 'Acme-Dev2', 'H1', '—'), ('W2', '☐', 'Acme-Dev1', 'H2', '—'),
+                  ('W3', '☐', 'Acme-Dev2', 'H2', '—'), ('W4', '☐', 'Acme-Dev3', 'H2', '—')]
+    need(env.errors(make_dev(os.path.join(env.root, 'j'), waves=early_done)) == [], 'H1 fully done: H2 is the first pending milestone')
+
+
+@case
+def t_env_migration_without_path_warns(env):
+    s7 = (prompt('W3', 'a', 'cd dev/acme-api\nnpx prisma migrate dev')
+          + '\n' + prompt('W4', 'a', 'cd dev/acme-web\nsupabase db reset'))
+    waves = DEV_WAVES[:3] + [('W4', '☐', 'Acme-Dev3', 'H2', '—')]
+    code, p = env.plan(make_dev(env.root, waves=waves, s7=s7))
+    need(code == 0, 'warnings never fail: %r' % p['errors'])
+    need(any('wave W4 migrates or resets a database in own session Acme-Dev3' in w and 'Env wave W2' in w for w in p['warnings']),
+         'W4 warning %r' % p['warnings'])
+    need(not any('wave W3 migrates' in w for w in p['warnings']), 'W3 depends on the Env wave: no warning')
+
+
+def dev_s7(top):
+    r = os.path.join(top, 'acme', 'dev')
+    return (prompt('W2', 'a', 'cd dev/Acme-Dev2/acme-api\nmain work')
+            + '\n' + prompt('W3', 'a', 'cd %s/acme-api\nsee dev/acme-api/src/x.ts' % r)
+            + '\n' + prompt('W4', 'a', 'cd dev/acme-web\nand %s/acme-api/src\nkeep dev/notes/a.md' % r))
+
+
+@case
+def t_stamp_cwd_relative_paths_and_env_line(env):
+    brain = make_dev(env.root, s7=dev_s7(env.root))
+    r = os.path.join(env.root, 'acme', 'dev')
+    ex = os.path.join(brain, 'execute.md')
+    code, out, err = env.run(brain, '--stamp')
+    need(code == 0, 'stamp %s %s' % (out, err))
+    txt = open(ex, encoding='utf-8').read()
+    w2, w3, w4 = (fence_lines(txt, w) for w in ('W2', 'W3', 'W4'))
+    need(w2[1] == 'SESSION: Acme-Dev1 · cwd %s/acme-api · waits —' % r and not w2[2].startswith('ENV:'), 'main: main clone, no ENV: %r' % w2[:3])
+    need('cd dev/acme-api' in w2, 'relative path back to the main clone: %r' % w2)
+    need(w3[1] == 'SESSION: Acme-Dev2 · cwd %s/Acme-Dev2/acme-api · waits W2' % r, 'one repo named: its clone: %r' % w3[1])
+    need(w3[2] == 'ENV: %s/Acme-Dev2/.session-env · dev 2 · dev shift 10 · stack shift 100' % r, 'ENV line %r' % w3[2])
+    need('see dev/Acme-Dev2/acme-api/src/x.ts' in w3 and 'cd %s/Acme-Dev2/acme-api' % r in w3, 'rewrites %r' % w3)
+    need(w4[1] == 'SESSION: Acme-Dev3 · cwd %s/Acme-Dev3 · waits W2' % r, 'two repos named: dev folder: %r' % w4[1])
+    need(w4[2].startswith('ENV: %s/Acme-Dev3/.session-env · dev 3' % r), 'ENV %r' % w4[2])
+    need('cd dev/Acme-Dev3/acme-web' in w4 and 'keep dev/notes/a.md' in w4 and 'notes' not in out, 'relative unknown stays quiet: %r %s' % (w4, out))
+    code, out, err = env.run(brain, '--stamp')
+    need(code == 0 and 'unchanged' in out and open(ex, encoding='utf-8').read() == txt, 'idempotent: %s %s' % (out, err))
+    need(txt.count('ENV:') == 2, 'one ENV line per own-session fence')
+    open(ex, 'w', encoding='utf-8').write(txt.replace('| Acme-Dev2 | 2 | 10 | 100 |', '| Acme-Dev2 | 2 | 11 | 101 |'))
+    need(env.run(brain, '--stamp')[0] == 0, 'restamp')
+    txt2 = open(ex, encoding='utf-8').read()
+    need(fence_lines(txt2, 'W3')[2].endswith('dev shift 11 · stack shift 101') and txt2.count('ENV:') == 2, 'ENV line updated in place')
+    sw = txt2.replace('| Acme-Dev1 | Integration | all | main |', '| Acme-Dev1 | Integration | all | own |').replace(
+        '| Acme-Dev2 | Quoter | all | own |', '| Acme-Dev2 | Quoter | all | main |').replace(
+        '| Acme-Dev1 | 1 | 0 | 0 |', '| Acme-Dev1 | 1 | 30 | 300 |').replace('| Acme-Dev2 | 2 | 11 | 101 |', '| Acme-Dev2 | 2 | 0 | 0 |')
+    sw = sw.replace('> **Env wave:** W2', '> **Env wave:** —').replace('stack supabase', 'stack none')
+    open(ex, 'w', encoding='utf-8').write(sw)
+    code, out, err = env.run(brain, '--stamp')
+    need(code == 0, 'swap main: %s %s' % (out, err))
+    w3 = fence_lines(open(ex, encoding='utf-8').read(), 'W3')
+    need(not w3[2].startswith('ENV:') and w3[1] == 'SESSION: Acme-Dev2 · cwd %s/acme-api · waits W2' % r, 'a main session loses its ENV line: %r' % w3[:3])
+
+
+# ---------------------------------------------------------------- fix round: closed rule, legacy rows, add-columns
+def rewrite(path, *pairs):
+    txt = open(path, encoding='utf-8').read()
+    for a, b in pairs:
+        need(a in txt, 'fixture text %r missing' % a)
+        txt = txt.replace(a, b)
+    open(path, 'w', encoding='utf-8').write(txt)
+
+
+@case
+def t_closed_rule_tags(env):
+    """Item 1: ✅, 🔀 with any tag and ⛔ with a supersed/superad/sustitu/reemplaz tag are closed; ⛔ blocked is open."""
+    waves = [('W1', '✅', '—', '—', '—'), ('W2', '☐', 'Acme-Dev1', 'H1', '—'), ('W5', '⛔ superada', '—', '—', '—'),
+             ('W6', '🔀 fusionada', '—', '—', '—'), ('W7', '🔀 merged', '—', '—', '—'), ('W8', '⛔ reemplazada por W2', '—', '—', '—'),
+             ('W10', '⛔ sustituida', '—', '—', '—'), ('W9', '⛔ blocked', 'Acme-Dev3', 'H2', 'W2'),
+             ('W3', '☐', 'Acme-Dev2', 'H2', 'W5, W6, W7, W8, W10'), ('W4', '☐', 'Acme-Dev3', 'H2', 'W9')]
+    code, p = env.plan(make_dev(env.root, waves=waves))
+    need(code == 0 and p['errors'] == [], 'errors %r' % p['errors'])
+    w = {x['id']: x for x in p['waves']}
+    need([w[i]['closed'] for i in ('W5', 'W6', 'W7', 'W8', 'W10', 'W9')] == [True] * 5 + [False], 'closed flags %r' % w)
+    need(w['W3']['ready'] is True and w['W4']['ready'] is False, 'closed deps never block, a blocked one does')
+
+
+@case
+def t_closed_waves_exempt_like_done(env):
+    """Item 2: a superseded or merged wave needs no Session/Milestone, sits in H0 with width 0, takes no place in its
+    session, blocks nobody and is never stamped."""
+    waves = edit(edit(edit(WAVES, 'W4', glyph='⛔ superseded by W6', dur=5), 'W5', deps='W4'), 'W2', glyph='🔀', session='—', milestone='—')
+    r = os.path.join(env.root, 'projects')
+    s7 = prompt('W4', 'a', 'cd %s/acme-api\nsuperseded, never stamped' % r) + '\n' + prompt('W6', 'a', 'cd %s/acme-api' % r)
+    brain = make(env.root, waves=waves, s7=s7)
+    code, p = env.plan(brain)
+    need(code == 0 and p['errors'] == [], 'no Session/Milestone duty, no milestone or cross-session dep error: %r' % p['errors'])
+    w = {x['id']: x for x in p['waves']}
+    need((w['W4']['milestone'], w['W4']['start'], w['W4']['end']) == ('H0', 0, 0), 'superseded in H0, width 0: %r' % w['W4'])
+    need((w['W2']['milestone'], w['W2']['start'], w['W2']['end']) == ('H0', 0, 0), 'merged in H0, width 0: %r' % w['W2'])
+    ms = {m['id']: m for m in p['milestones']}
+    need((ms['H2']['start'], ms['H2']['end']) == (0, 2) and 'W4' not in ms['H2']['waves'], 'H2 ignores the 5-wide W4: %r' % ms['H2'])
+    need(w['W6']['waits'] == ['W3', 'W4'] and w['W5']['ready'] is True, 'a dependent of a closed wave is not waiting: %r' % w['W5'])
+    need(env.run(brain, '--stamp')[0] == 0, 'stamp')
+    txt = open(os.path.join(brain, 'execute.md'), encoding='utf-8').read()
+    need(not any(l.startswith('SESSION:') for l in fence_lines(txt, 'W4')) and fence_lines(txt, 'W6')[1].startswith('SESSION:'),
+         'the superseded wave is never stamped')
+
+
+@case
+def t_env_wave_closed_skips_placement(env):
+    """Item 4: a superseded Env wave is not checked for its session or milestone."""
+    waves = [DEV_WAVES[0], ('W2', '⛔ superada', 'Acme-Dev2', 'H2', '—'), ('W3', '☐', 'Acme-Dev2', 'H1', '—'),
+             ('W4', '☐', 'Acme-Dev3', 'H2', 'W2')]
+    errs = env.errors(make_dev(env.root, waves=waves))
+    need(errs == [], 'no "must sit in" / "must belong" error for a closed Env wave: %r' % errs)
+
+
+LEGACY = 'Repos — and Workspace — is the old brain-only session (no repos, cwd = the brain); brain-only sessions ended: re-plan the brain with "planifica sesiones"'
+
+
+@case
+def t_legacy_brain_only_row(env):
+    """Item 5: Repos — AND Workspace — keeps the old meaning and warns; a dash in Repos with own still means all repos."""
+    sess = DEV_SESSIONS[:2] + [('Acme-Dev3', 'Billing', '—', '—', '—')]
+    brain = make_dev(env.root, sessions=sess, env=DEV_ENV[:2])
+    code, p = env.plan(brain)
+    need(code == 0 and p['errors'] == [], 'a legacy row is valid (no env row needed): %r' % p['errors'])
+    need(any(w == 'session Acme-Dev3: ' + LEGACY for w in p['warnings']), 'warning %r' % p['warnings'])
+    s3 = p['sessions'][2]
+    need(s3['repos'] == [] and s3['cwd'] == brain and p['waves'][3]['cwd'] == brain, 'no repos, cwd = the brain: %r' % s3)
+    p2 = env.plan(make_dev(os.path.join(env.root, 'b')))[1]
+    need(p2['sessions'][2]['repos'] == ['acme-api', 'acme-web'] and not any('brain-only' in w for w in p2['warnings']),
+         'Repos — with Workspace own = every clone: %r' % p2['sessions'][2])
+
+
+@case
+def t_stamp_rebase_follows_base_branch(env):
+    """Item 6: the REBASE line names origin/<base> from the wave's Base branch cell (default main); usage mentions it."""
+    brain = make(env.root, s7=s7_text(env.root))
+    rewrite(os.path.join(brain, 'task.md'), ('| **W2** | T-W2-1 | — | acme-ctx | main |', '| **W2** | T-W2-1 | — | acme-ctx | `develop` |'),
+            ('| **W3** | T-W3-1 | — | acme-ctx | main |', '| **W3** | T-W3-1 | — | acme-ctx | — |'))
+    ex = os.path.join(brain, 'execute.md')
+    need(env.run(brain, '--stamp')[0] == 0, 'stamp')
+    txt = open(ex, encoding='utf-8').read()
+    need(fence_lines(txt, 'W2')[2] == REBASE.replace('origin/main', 'origin/develop'), 'W2 rebases onto develop: %r' % fence_lines(txt, 'W2')[2])
+    need(fence_lines(txt, 'W3')[2] == REBASE and fence_lines(txt, 'W4')[2] == REBASE, 'dash / main cell = main')
+    rewrite(os.path.join(brain, 'task.md'), ('`develop`', 'release/2.0'))
+    need(env.run(brain, '--stamp')[0] == 0, 'restamp')
+    txt = open(ex, encoding='utf-8').read()
+    need(fence_lines(txt, 'W2')[2] == REBASE.replace('origin/main', 'origin/release/2.0') and txt.count('REBASE:') == 5,
+         'the line is replaced in place: %r' % fence_lines(txt, 'W2')[:4])
+    code, out, _ = env.run(brain, '--stamp')
+    need(code == 0 and 'unchanged' in out, 'idempotent')
+    src = open(env.script, encoding='utf-8').read().split('import argparse', 1)[0]
+    need('REBASE: fetch and rebase onto origin/<base>' in src, 'usage text mentions the REBASE line')
+
+
+@case
+def t_started_wave_waits_only_for_deps(env):
+    """Item 7: a 🔄 wave never waits for the previous wave of its session (the Env wave), only for its deps."""
+    waves = DEV_WAVES[:2] + [('W5', '🔄', 'Acme-Dev1', 'H1', '—'), ('W6', '🔄', 'Acme-Dev1', 'H1', 'W1')] + DEV_WAVES[2:]
+    w = {x['id']: x for x in env.plan(make_dev(env.root, waves=waves))[1]['waves']}
+    need(w['W5']['waits'] == [] and w['W6']['waits'] == ['W1'], 'started waves: deps only %r %r' % (w['W5']['waits'], w['W6']['waits']))
+    waves = DEV_WAVES[:2] + [('W5', '☐', 'Acme-Dev1', 'H1', '—')] + DEV_WAVES[2:]
+    w = {x['id']: x for x in env.plan(make_dev(os.path.join(env.root, 'b'), waves=waves))[1]['waves']}
+    need(w['W5']['waits'] == ['W2'], 'a pending wave still waits for its session: %r' % w['W5']['waits'])
+
+
+@case
+def t_malformed_closed_row_only_warns(env):
+    """Item 8: a malformed row (cell count or no closing pipe) is an error for an open wave, a warning for a closed one."""
+    rows = ('| ✅ | **W1** | T-W1-1 | — | acme-ctx | — | — | — |\n'
+            '| ⛔ superada | **W5** | T-W5-1 | — | acme-ctx | main | — | — | —\n'
+            '| ☐ | **W2** | T-W2-1 | — | acme-ctx | main | Acme-Dev1 | H1 | —\n'
+            '| ☐ | **W3** | T-W3-1 | — | acme-ctx | main | Acme-Dev2 | H2 | W2 |\n'
+            '| ☐ | **W4** | T-W4-1 | — | acme-ctx | main | Acme-Dev3 | H2 | W2 |\n')
+    brain = make_dev(env.root, task_rows=rows)
+    lines = open(os.path.join(brain, 'task.md'), encoding='utf-8').read().split('\n')
+    n = {w: next(i for i, l in enumerate(lines) if '**%s**' % w in l) + 1 for w in ('W1', 'W5', 'W2')}
+    p = env.plan(brain)[1]
+    w1 = 'task.md line %d: malformed row: 8 cells, expected 9 (wave W1)' % n['W1']
+    w5 = 'task.md line %d: malformed row: no closing pipe (wave W5)' % n['W5']
+    e2 = 'task.md line %d: malformed row: no closing pipe (wave W2)' % n['W2']
+    need(w1 in p['warnings'] and w5 in p['warnings'] and w1 not in p['errors'] and w5 not in p['errors'], 'closed: warnings %r' % p['warnings'])
+    need(p['errors'] == [e2], 'open: one error, same text: %r' % p['errors'])
+
+
+@case
+def t_add_columns(env):
+    """Item 9: --add-columns inserts Session and Milestone before Depends on, pads rows, skips malformed rows, keeps
+    code-span pipes, is idempotent and runs under the brain lock."""
+    brain = make_implicit(env.root)
+    tk, ex = os.path.join(brain, 'task.md'), os.path.join(brain, 'execute.md')
+    rewrite(tk, ('| T-W3-1 |', '| `a|b` T-W3-1 \\| x |'),
+            ('| ☐ | **W6** |', '| ✅ | **W0** | T-W0-1 | main | — |\n| ☐ | **W6** |'))
+    lines = open(tk, encoding='utf-8').read().split('\n')
+    bad = next(i for i, l in enumerate(lines) if '**W0**' in l) + 1
+    subprocess.run(['git', 'init', '-q', brain], check=True)
+    sys.path.insert(0, HERE)
+    import brain_lock
+    import threading
+    res = {}
+    with brain_lock.held(brain):
+        th = threading.Thread(target=lambda: res.update(r=env.run(brain, '--add-columns')))
+        th.start()
+        th.join(0.8)
+        need(th.is_alive(), '--add-columns ran while the brain lock was held')
+    th.join(20)
+    code, out, err = res['r']
+    need(code == 0 and 'add-columns written' in out, 'add: %s %s' % (out, err))
+    need('warning: task.md line %d: malformed row skipped by --add-columns: 5 cells, expected 7' % bad in out, 'malformed warning: %s' % out)
+    t = open(tk, encoding='utf-8').read()
+    need('| Base branch | Session | Milestone | Depends on |\n|---|---|---|---|---|---|---|---|---|\n' in t, 'task header %r' % t[:400])
+    need('| `a|b` T-W3-1 \\| x | — | acme-ctx | main | — | — | W1 |' in t, 'code span and escaped pipe kept, row padded: %r' % t)
+    need('| ✅ | **W0** | T-W0-1 | main | — |\n' in t, 'malformed row untouched')
+    e = open(ex, encoding='utf-8').read()
+    need('| Base branch | Session | Milestone | Depends on |\n|---|---|---|---|---|---|---|---|\n' in e
+         and '| **W4** | T-W4-1 | — | acme-ctx | main | — | — | W1 |' in e, 'execute.md section 5: %r' % e[:600])
+    p = env.plan(brain)[1]
+    need(p['implicit'] is False and any('wave W2 has no Session' in x for x in p['errors']), 'explicit now, dashes to fill: %r' % p['errors'])
+    code, out, err = env.run(brain, '--add-columns')
+    need(code == 0 and 'unchanged' in out and open(tk, encoding='utf-8').read() == t and open(ex, encoding='utf-8').read() == e,
+         'idempotent: %s %s' % (out, err))
+
+
+@case
+def t_durations_sessions_header_and_missing_warning(env):
+    """Item 10: a `Sesiones` / `Sessions` timeframe column is the duration; open waves without one warn once with the count."""
+    brain = make(env.root, durations=False)
+    p = env.plan(brain)[1]
+    need(p['warnings'].count('5 open wave(s) have no duration in the timeframe plan: each counts as 1 session') == 1, 'count %r' % p['warnings'])
+    for head in ('Sesiones', 'Sessions'):
+        with open(os.path.join(brain, 'plan-timeframe.md'), 'w', encoding='utf-8') as fh:
+            fh.write('# Acme\n\n| Ola | %s | Semana |\n|---|---|---|\n| **W2 — X** | 3 | 1 |\n| **W3 — Y** | 2,5 | 1 |\n' % head)
+        p = env.plan(brain)[1]
+        w = {x['id']: x for x in p['waves']}
+        need((w['W2']['duration'], w['W3']['duration']) == (3, 3), '%s column: %r' % (head, (w['W2']['duration'], w['W3']['duration'])))
+        need('3 open wave(s) have no duration in the timeframe plan: each counts as 1 session' in p['warnings'], 'count %r' % p['warnings'])
+
+
+@case
+def t_small_rules(env):
+    """Item 11: Root N/A is none · no `lane` in help/usage · a repeated Project id · an open wave missing from section 5."""
+    for k, v in enumerate(('N/A', 'n/a')):
+        top = os.path.join(env.root, 'r%d' % k)
+        p = env.plan(make_dev(top, meta=('> **Root:** %s' % v,) + DEV_META[1:]))[1]
+        need(not p['root'].endswith('/' + v) and p['root'].endswith('/projects'), 'Root %s falls back to the walk: %r' % (v, p['root']))
+    h = subprocess.run([sys.executable, '-B', env.script, '--help'], capture_output=True, text=True)
+    src = open(env.script, encoding='utf-8').read().split('import argparse', 1)[0]
+    need(h.returncode == 0 and 'lane' not in h.stdout.lower() and 'lane' not in src.lower(), 'lane in help/usage')
+    has_error(env, make_dev(os.path.join(env.root, 'pid'), env=DEV_ENV[:2] + [('Acme-Dev3', '3', '20', '200', 'acme-dev2')]),
+              'Session environment: Project id acme-dev2 is shared by Acme-Dev2, Acme-Dev3')
+    brain = make(os.path.join(env.root, 'miss'))
+    ex = os.path.join(brain, 'execute.md')
+    txt = open(ex, encoding='utf-8').read().split('\n')
+    open(ex, 'w', encoding='utf-8').write('\n'.join(l for l in txt if not l.startswith(('| **W5** |', '| **W1** |'))))
+    ws = env.plan(brain)[1]['warnings']
+    need('wave W5 is open in task.md but missing from the execute.md section 5 wave map' in ws
+         and not any('wave W1 is open' in w for w in ws), 'missing-row warning %r' % ws)
 
 
 def run_suite(script, only=None, keep=False):

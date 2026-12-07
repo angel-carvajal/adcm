@@ -171,22 +171,31 @@ def courier_specs(value):
     return [(it[0], it[1], it[2] if len(it) > 2 else None, it[3] if len(it) > 3 else "plugin") for it in items]
 
 
-def agent_entries(i, subagent_type, returned, ts):
-    """A non-courier Agent round (an executor): the async launch, and its RETURN as a task-notification
-    when `returned`. No links block and no COURIER header in that RETURN."""
+def agent_entries(i, subagent_type, returned, ts, mode="background"):
+    """A non-courier Agent round (an executor). `background` (the common real shape: the tool_result is only the
+    "Async agent launched ... agentId" acknowledgement and the report arrives later as a task-notification that
+    names the launch's tool_use id) or `foreground` (no acknowledgement: the tool_result IS the report).
+    When not `returned` the round has no report yet. No links block and no COURIER header in the report."""
     tid, aid = f"toolu_agent_{i}", f"e5f6a7b8c9d0e1f2{i}"
+    use = {"type": "tool_use", "id": tid, "name": "Agent",
+           "input": {"description": "Fix the wave", "subagent_type": subagent_type, "prompt": "executor brief", "model": "sonnet"}}
+    if mode == "foreground":
+        entries = [{"type": "assistant", "timestamp": iso(ts - 30),
+                    "message": {"id": f"msg_launch_agent_{i}", "role": "assistant", "content": [use]}}]
+        if returned:
+            entries.append({"type": "user", "timestamp": iso(ts), "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": "EXECUTOR done · 3 files changed"}]}]}})
+        return entries
+    use["input"]["run_in_background"] = True
     entries = [{"type": "assistant", "timestamp": iso(ts - 30),
-                "message": {"id": f"msg_launch_agent_{i}", "role": "assistant", "content": [
-                    {"type": "tool_use", "id": tid, "name": "Agent",
-                     "input": {"description": "Fix the wave", "subagent_type": subagent_type,
-                               "prompt": "executor brief", "model": "sonnet", "run_in_background": True}}]}},
+                "message": {"id": f"msg_launch_agent_{i}", "role": "assistant", "content": [use]}},
                {"type": "user", "timestamp": iso(ts - 29), "message": {"role": "user", "content": [
                    {"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text":
                        "Async agent launched successfully. (This tool result is internal metadata.)\nagentId: " + aid}]}]}}]
     if returned:
         entries.append({"type": "user", "timestamp": iso(ts), "origin": {"kind": "task-notification", "producer": "session-task"},
                         "message": {"role": "user", "content":
-                            f"<task-notification>\n<task-id>{aid}</task-id>\n<status>completed</status>\n"
+                            f"<task-notification>\n<task-id>{aid}</task-id>\n<tool-use-id>{tid}</tool-use-id>\n<status>completed</status>\n"
                             "<result>EXECUTOR done · 3 files changed</result>\n</task-notification>"}})
     return entries
 
@@ -244,6 +253,9 @@ def build(now, case):
             entries.append(human(now - 900, "earlier request"))
             entries += courier_entries("handback", prev_arts, now - 870)
             entries.append(say(now - 860, "Wave closed.\n\n" + block(*prev_arts)))
+        for i, (sub_type, returned, *mode) in enumerate(case.get("prev_agents", [])):
+            # Launched in an EARLIER turn of the same session (the human prompt below does not forget it).
+            entries += agent_entries(10 + i, sub_type, returned, now - 700, *mode)
         entries += [
             human(now - 600, "first request"),
             say(now - 550, "working on it"),
@@ -256,8 +268,18 @@ def build(now, case):
             # Main-transcript Artifact publish of a registered file (absolute path, as the tool sees it).
             entries.append(assistant(ts, [{"type": "tool_use", "id": f"toolu_pub_{int(ts)}", "name": "Artifact",
                                            "input": {"action": "publish", "file_path": os.path.join(brain, rel)}}]))
-        for i, (sub_type, returned) in enumerate(case.get("agents", [])):
-            entries += agent_entries(i, sub_type, returned, now - 60)
+        for i, (sub_type, returned, *mode) in enumerate(case.get("agents", [])):
+            launch = agent_entries(i, sub_type, returned, case.get("agent_ts", now - 60), *mode)
+            if case.get("agent_no_ts"):  # a launch the transcript carries no timestamp for
+                for en in launch:
+                    en.pop("timestamp", None)
+            entries += launch
+        for tool_id in case.get("shell_notes", []):
+            # A background SHELL command finished: a task-notification whose tool-use id is not an agent launch.
+            entries.append({"type": "user", "timestamp": iso(now - 40), "origin": {"kind": "task-notification", "producer": "session-task"},
+                            "message": {"role": "user", "content":
+                                f"<task-notification>\n<task-id>bsh{tool_id[-4:]}</task-id>\n<tool-use-id>{tool_id}</tool-use-id>\n"
+                                "<status>completed</status>\n<summary>Background command finished</summary>\n</task-notification>"}})
         for shape, c_arts, c_ts, via in courier_specs(case.get("courier")):
             entries += courier_entries(shape, c_arts, now - 45 if c_ts is None else c_ts, via)
         for prompt, origin in case.get("queued_human", []):
@@ -576,6 +598,41 @@ def make_cases(now):
           (dict(mtimes=task_touched, queued_human=[(courier_return([]), None)], text="done"), delega),
           (dict(mtimes=task_touched, queued_human=[(courier_return([ART_ROOT]), {"kind": "peer"})], text=closing_text),
            expect_silent)]),
+        # v8: while ANY sub-agent launched in the session has no report yet, the guard is silent (exit 0) even with
+        # stale HTML; it blocks again at the first stop after every one returned. Background agents: the launch
+        # tool_result is only an acknowledgement, the report is a later task-notification naming the tool_use id.
+        ("agent_running_background_silent",
+         dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", False)], text="Executor running in the background."),
+         expect_silent,
+         [(dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", False, "foreground")], text="Foreground agent running."), expect_silent),
+          (dict(mtimes=fresh_file, prev_agents=[("adcm-toolkits:executor", False)], text="Agent from an earlier turn."), expect_silent),
+          (dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", True), ("general-purpose", False)], text="One of two returned."),
+           expect_silent),
+          (dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", False)], text="Executor running.", active=True), expect_silent)]),
+        # A task-notification whose tool-use id is not one of the session's agent launches (a background shell
+        # command) is no sub-agent report: it must not lower the in-flight agent count.
+        ("shell_notification_keeps_agent_inflight",
+         dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", False)], shell_notes=["toolu_bash_bg1"], text="Executor still running."),
+         expect_silent,
+         [(dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", False)], shell_notes=["toolu_bash_bg1", "toolu_bash_bg2"],
+                text="Executor still running."), expect_silent)]),
+        # Age bound: a launch older than 90 min by its transcript timestamp no longer mutes the guard; a younger
+        # one, or one with no timestamp, still does.
+        ("old_agent_launch_does_not_mute",
+         dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", False)], agent_ts=now - 100 * 60, text=closing_text),
+         lambda rc, out: expect_block(rc, out, "DESACTUALIZADOS", "plans.html"),
+         [(dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", False)], agent_ts=now - 80 * 60, text="Executor running."),
+           expect_silent),
+          (dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", False)], agent_ts=now - 100 * 60, agent_no_ts=True,
+                text="Executor running."), expect_silent)]),
+        ("agents_all_returned_blocks",
+         dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", True)], text=closing_text),
+         lambda rc, out: expect_block(rc, out, "DESACTUALIZADOS", "plans.html"),
+         [(dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", True, "foreground")], text=closing_text),
+           lambda rc, out: expect_block(rc, out, "DESACTUALIZADOS", "plans.html")),
+          (dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", True), ("general-purpose", True, "foreground")],
+                prev_agents=[("adcm-toolkits:executor", True)], text=closing_text),
+           lambda rc, out: expect_block(rc, out, "DESACTUALIZADOS", "plans.html"))]),
         ("fail_open",
          dict(bad_registry=True, bad_transcript=True),
          expect_silent, None),

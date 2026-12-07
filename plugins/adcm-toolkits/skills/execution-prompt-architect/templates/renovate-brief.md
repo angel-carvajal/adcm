@@ -44,5 +44,5 @@ STOP IF: an invariant would change; the block requires re-planning; the template
 FORBIDDEN: re-planning; editing `map/` files (only `map-refresh` writes them); changing wave scope or state; touching closed waves or logbook history; publishing; the
   Artifact tool; git (CONTEXT: only that one commit + push); other blocks' files; files not in the findings; EXECUTE: any README.md line other than its `map/` row; any config-dir file outside the listed memory dir, in particular `~/.claude*/CLAUDE.md` and `~/.claude*/ORCHESTRATOR.md`.
 
-RETURN: block · a diff summary per file (lines added/changed) · the real output of the re-run check and of
+RETURN: block · the `review: sessions implicit …` line of the re-run check verbatim when it prints (the main session offers «planifica sesiones» in ONE sentence; never plan sessions here) · a diff summary per file (lines added/changed) · the real output of the re-run check and of
   `--invariants` · open questions · RULES: the `review` findings verbatim. Short; never whole files.

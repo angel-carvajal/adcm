@@ -1,22 +1,28 @@
 #!/usr/bin/env python3
-"""Regenerate prompts.html (shell v5, data-driven) from execute.md §7 and the session plan.
+"""Regenerate prompts.html (shell v6, data-driven) from execute.md §7 and the session plan.
 
 Why this exists: a hand-built prompts.html carries each wave's status in several places that get
 edited separately and drift apart. Here the page is materialised WHOLE from `prompts-html.tmpl`
 (next to this script) on every run, and everything wave-specific lives in ONE JSON blob that the
 template's inline renderer draws. If this page and execute.md ever disagree, execute.md wins: rerun.
 
-Template contract (`prompts-html.tmpl`): the marker `<!-- prompts-html shell v5 -->` right before
+Template contract (`prompts-html.tmpl`): the marker `<!-- prompts-html shell v6 -->` right before
 `<style>`; `<html lang="{{LANG}}">`; `{{PROJECT_NAME}}` (HTML-escaped); sections `intro`, `timeline`,
 `picker`; and `<script type="application/json" id="prompts-data">{{DATA_JSON}}</script>`. The three
 placeholders are substituted in ONE pass (a prompt that mentions one is never rescanned). A leading
 doc comment of the template (one that is not the shell marker) is dropped from the page.
 
 Data (one object, key order fixed, `& < >` written as \\u0026 \\u003c \\u003e like design-board.py):
-  {"v":5,"lang":..,"project":..,"plan":<session-plan --json>,
+  {"v":6,"lang":..,"project":..,"plan":<session-plan --json>,"lines":[str,...],
    "waves":[{"id","title","status"(glyph),"gate":bool,"session","open":"a".."e"|null,
              "phases":[{"p":"a".."e"|null,"title","status"(text),"launch":str|null,"cd":str,
-                        "collapsed":bool,"deliveries":[{"heading":str|null,"text":str}]}]}]}
+                        "collapsed":bool,"deliveries":[{"heading":str|null,"t":[int,...]}]}]}]}
+A delivery's prompt text is `"\\n".join(lines[i] for i in t)`: `lines` is ONE table of the unique lines of every
+prompt on the page (the phase prompts of 88 waves share most of their boilerplate), so the page carries each
+line once and the browser joins them back; the copied text is byte-identical to the §7 fence body.
+A wave allow-listed but with NO block in §7 is carried as a card the page renders as "no prompt yet, needs
+planning": `"missing":true` and `phases: []` (the key exists only on such waves); the ids go to stderr as a
+warning and the exit code stays 0. A brain with no `## 7.` header at all still aborts.
 `open` is the first phase that is not done (null for legacy waves, which carry one phase `p: null`).
 `cd` is the wave's cwd from the session plan. `--closed summary` (default) leaves `deliveries: []`
 on done phases that have a prompt; `--closed full` keeps every prompt.
@@ -25,7 +31,7 @@ Session plan: the sibling `session_plan.py --brain <dir> --json` runs by subproc
 `--session-json FILE` reads that JSON from a file instead (test flag). A missing sibling exits 1
 ("renovate the brain"); a plan with `errors` exits 1 `session-plan gate:` and nothing is written.
 
-Old pages: v1-v4 pages (cards, no JSON) are rebuilt whole and report `shell: rebuilt vA→v5`. A v5 page
+Old pages: v1-v5 pages (cards or the v5 blob) are rebuilt whole and report `shell: rebuilt vA→v6`. A v5/v6 page
 has no cards and is accepted. Project name precedence: --project > `project` in the old JSON > the old
 <title> > the brain's container directory name. Titles for headers with no title of their own:
 prompts-titles.json, then the old JSON blob's titles / old cards' <h2>, then the wave id.
@@ -60,7 +66,9 @@ Exit codes: 0 ok/up to date · 1 --check stale (or <out> missing), a gate, or a 
 2 prompts-html.tmpl (next to this script) is missing. `--init --check` never creates <out>.
 """
 import argparse
+import contextlib
 import html
+import io
 import json
 import pathlib
 import re
@@ -245,7 +253,7 @@ def old_project(html_text):
     return None
 
 
-def phase_entry(brain, ph, closed, cwd):
+def phase_entry(brain, ph, closed, cwd, pack):
     """(shown status, JSON phase object) for one §7 entry. A header with no status of its own that the
     task.md wave map closed shows ✅; only a done phase that HAS a prompt collapses under `--closed summary`."""
     done = is_closed(brain, ph)
@@ -255,7 +263,7 @@ def phase_entry(brain, ph, closed, cwd):
                    'launch': next((b['launch'] for b in ph['bodies'] if b.get('launch')), None),
                    'cd': cwd, 'collapsed': collapsed,
                    'deliveries': [] if collapsed else
-                   [{'heading': b['heading'], 'text': b['text']} for b in ph['bodies']]}
+                   [{'heading': b['heading'], 't': pack(b['text'])} for b in ph['bodies']]}
 
 
 def gated_waves(brain):
@@ -275,9 +283,38 @@ def gated_waves(brain):
     return set()
 
 
+def wave_map_ids(brain):
+    """Ids of the task.md (else execute.md) wave map; empty when status_digest.py is not next to this script."""
+    try:
+        sys.path.insert(0, str(HERE))
+        import status_digest as sd
+        for name in ('task.md', 'execute.md'):
+            lines = sd.strip_comments((pathlib.Path(brain) / name).read_text(encoding='utf-8', errors='replace'))
+            rows = sd.parse_waves(lines, sd.sections(lines))['rows']
+            if rows:
+                return {r['id'] for r in rows}
+    except (ImportError, OSError):
+        pass
+    return set()
+
+
+def brain_project(brain):
+    """The project name session_plan.py uses (the H1 of task.md / execute.md); the brain's parent folder name
+    when session_plan.py is not next to this script or no H1 names it."""
+    folder = brain.resolve().parent.name
+    try:
+        sys.path.insert(0, str(HERE))
+        with contextlib.redirect_stdout(io.StringIO()):
+            from session_plan import project_name
+            name = project_name(str(brain), str(brain))
+    except (ImportError, OSError, SystemExit):
+        return folder
+    return folder if name == (brain.resolve().name or 'Project') else name
+
+
 def build(brain, allow, lang, titles_path, old_html, closed, plan, project):
-    """The v5 data object for `allow` (in that order) plus the summary dict used for the console. `closed` is
-    'summary' (done phases carry no deliveries) or 'full'."""
+    """The v6 data object for `allow` (in that order). `closed` is 'summary' (done phases carry no deliveries)
+    or 'full'."""
     entries = parse_s7((brain / 'execute.md').read_text())
     waves = {w['id']: w for w in entries if not w['phase']}
     phased = {}
@@ -292,16 +329,48 @@ def build(brain, allow, lang, titles_path, old_html, closed, plan, project):
     for wid, w in waves.items():
         if w['title'] == wid and wid.upper() in hand:
             w['title'] = hand[wid.upper()]
-    missing = [a for a in allow if a not in waves and a not in phased]
-    if missing:
-        sys.exit(f'missing from §7: {missing}')
-
     planned = {w['id']: w for w in plan.get('waves') or [] if isinstance(w, dict) and 'id' in w}
+    known = set(planned) | wave_map_ids(brain)
+    typos = [a for a in allow if a not in known and a not in waves and a not in phased]
+    if typos:
+        sys.exit(f'wave id not in the wave map nor in execute.md §7 (typo?): {",".join(typos)}. Nothing written.')
+    # a wave of the wave map with no §7 heading, or a heading with no fenced prompt, is "no prompt yet"
+    def promptless(a):
+        heads = phased.get(a) or ([waves[a]] if a in waves else [])
+        return not any(h['bodies'] for h in heads) and not (heads and all(is_closed(brain, h) for h in heads))
+    missing = [a for a in allow if promptless(a)]
+    if missing:
+        print(f'warning: no prompt in §7 for {len(missing)} wave(s), rendered as "needs planning": '
+              f'{",".join(missing)}', file=sys.stderr)
+
+    absent = [x['id'] for x in plan.get('waves') or [] if isinstance(x, dict) and 'id' in x and x['id'] not in allow
+              and not x.get('closed') and glyph(x.get('status') or '☐') != '✅']
+    if absent:
+        print(f'warning: {len(absent)} open wave(s) of the plan are not in the page wave list: '
+              f'{",".join(absent)} (pass them in the wave ids so a re-plan does not ship a page without them)',
+              file=sys.stderr)
     out, gated = [], gated_waves(brain)
+    table, index = [], {}
+
+    def pack(text):
+        """The text as a list of indexes into the page-wide table of unique lines."""
+        ids = []
+        for line in text.split('\n'):
+            if line not in index:
+                index[line] = len(table)
+                table.append(line)
+            ids.append(index[line])
+        return ids
+
     for a in allow:
         pw = planned.get(a, {})
+        if a in missing:
+            out.append({'id': a, 'title': titled.get(a) or pw.get('title') or hand.get(a.upper()) or a,
+                        'status': glyph(pw.get('status') or '☐'), 'gate': a in gated,
+                        'session': pw.get('session') or '', 'open': None, 'phases': [], 'missing': True})
+            continue
         heads = phased.get(a) or [waves[a]]  # a legacy `### Wave <ID>` entry is one phase with `p: null`
-        pe = [phase_entry(brain, ph, closed, pw.get('cwd') or '') for ph in heads]
+        pe = [phase_entry(brain, ph, closed, pw.get('cwd') or '', pack) for ph in heads]
         shown = [s for s, _ in pe]
         # wave title: prompts-titles.json > non-empty plan title > the first heading's own title
         title = titled.get(a) or pw.get('title') or heads[0]['title']
@@ -310,7 +379,7 @@ def build(brain, allow, lang, titles_path, old_html, closed, plan, project):
                     'session': pw.get('session') or '',
                     'open': next((e['p'] for s, e in pe if glyph(s) != '✅'), None),
                     'phases': [e for _, e in pe]})
-    return {'v': 5, 'lang': lang, 'project': project, 'plan': plan, 'waves': out}
+    return {'v': 6, 'lang': lang, 'project': project, 'plan': plan, 'lines': table, 'waves': out}
 
 
 def dump_data(data):
@@ -369,10 +438,27 @@ def load_plan(brain, session_json):
     return plan
 
 
+def expand(data):
+    """The wave objects of a blob with every delivery's `t` indexes joined back into `text` (a v5 blob already
+    carries `text`), so a change in the shared line table never flags a wave whose prompts did not change."""
+    lines = (data or {}).get('lines') or []
+    out = {}
+    for w in (data or {}).get('waves') or []:
+        if not isinstance(w, dict):
+            continue
+        w = json.loads(json.dumps(w))
+        for ph in w.get('phases') or []:
+            for d in ph.get('deliveries') or []:
+                if 't' in d:
+                    d['text'] = '\n'.join(lines[i] for i in d.pop('t') if i < len(lines))
+        out[w.get('id')] = w
+    return out
+
+
 def changed_waves(old, data, allow):
     """The ids in `allow` whose JSON object differs from the old page's (all of them for a page with no blob)."""
-    before = {w.get('id'): w for w in (old or {}).get('waves') or [] if isinstance(w, dict)}
-    now = {w['id']: w for w in data['waves']}
+    before = expand(old)
+    now = expand(data)
     return [a for a in allow if json.dumps(before.get(a), sort_keys=True) != json.dumps(now[a], sort_keys=True)]
 
 
@@ -407,7 +493,7 @@ def plan_audit_gate(brain, execute_text):
 
 def main():
     ap = argparse.ArgumentParser(
-        description='Regenerate prompts.html (v5, data-driven) from execute.md §7 and the session plan.')
+        description='Regenerate prompts.html (v6, data-driven) from execute.md §7 and the session plan.')
     ap.add_argument('wave_ids', help='comma-separated wave ids, in the order the page should list them (e.g. W1,W2,WSEC-3)')
     ap.add_argument('out', help='path to the prompts.html to rebuild (or to create first, with --init)')
     ap.add_argument('--brain', required=True, type=pathlib.Path,
@@ -416,7 +502,7 @@ def main():
                      help='page language: <html lang> and the renderer\'s UI strings (default: es)')
     ap.add_argument('--project',
                      help='project name substituted for {{PROJECT_NAME}} (default: the old page\'s project, then '
-                          'its <title>, then the brain directory\'s parent directory name)')
+                          'its <title>, then the project name of the brain as session-plan reads it, then the brain\'s parent directory name)')
     ap.add_argument('--titles', type=pathlib.Path, default=None,
                      help='path to a {"<ID>": "<title>"} JSON map for headers with no title of their own '
                           '(default: <brain>/prompts-titles.json)')
@@ -455,7 +541,7 @@ def main():
 
     plan = load_plan(brain, args.session_json)
     tmpl = read_template(tmpl_path)
-    project = args.project or (old_project(old_text) if old_text else None) or brain.resolve().parent.name
+    project = args.project or (old_project(old_text) if old_text else None) or brain_project(brain)
     data = build(brain, allow, args.lang, titles_path, old_text, args.closed, plan, project)
     new_text = render(tmpl, data)
 
@@ -484,7 +570,9 @@ def main():
           f'· {len(new_text.encode("utf-8")) // 1024} KiB → {out}')
     for w in data['waves']:
         print(f'    {w["id"]:11} {w["status"]}  {w["title"][:60]}')
-        for ph in w['phases'] if w['phases'][0]['p'] else []:
+        if w.get('missing'):
+            print(f'      {w["id"]} · no prompt in §7 (needs planning)')
+        for ph in w['phases'] if w['phases'] and w['phases'][0]['p'] else []:
             print(f'      {w["id"]} · {ph["p"]}  {glyph(ph["status"])}  {ph["title"][:56]}')
     done = [w['id'] for w in data['waves'] if w['status'] == '✅' and any(p['collapsed'] for p in w['phases'])]
     part = [w['id'] for w in data['waves'] if w['status'] != '✅' and any(p['collapsed'] for p in w['phases'])]

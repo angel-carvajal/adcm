@@ -1655,8 +1655,11 @@ def case_audit_real_script(ctx, t):
     b = phased_brain(ctx, "ar", [hand("W2", 1, "a", "b")], proto="0.22.0")
     plain = ctx.run(b, "--no-git", digest=dpath)
     t.ok("PLAN-AUDIT: BLOCKED" in plain.out, f"no report blocks: {find(plain.lines, 'PLAN-AUDIT')!r}")
-    ctx.write("ar/qa/plan-audit.md", "PLAN-AUDIT: PASS · contradictions 0 · open 0\n")
     ctx.write("ar/detailed-plan.md", "# Plan\n\n## Wave W2 — Billing\n\nbody\n\n## Wave W3 — Later\n\nbody\n")
+    ctx.write("ar/qa/plan-audit.md", "PLAN-AUDIT: PASS · contradictions 0 · open 0\n")  # seal refuses a report older than the documents
+    _rp = os.path.join(b, "qa", "plan-audit.md")
+    _t = os.path.getmtime(os.path.join(b, "detailed-plan.md")) + 5
+    os.utime(_rp, (_t, _t))
     seal = subprocess.run([sys.executable, os.path.join(os.path.dirname(dpath), "plan_audit.py"), "--brain", b, "--seal"],
                           capture_output=True, text=True, env=ctx.env)
     t.eq(seal.returncode, 0, "seal: " + (seal.stdout + seal.stderr)[:100])
@@ -1680,6 +1683,15 @@ def case_audit_unavailable(ctx, t):
     pr = ctx.run(b, "--no-git", "--prompt", digest=dpath)
     t.ok("PLAN-AUDIT: unavailable (exit 64)" in plain.out and plain.rc == 0, "unavailable line, exit unchanged")
     t.eq((pr.rc, pr.out.rstrip("\n")), (0, prompt_text("W2", "b")), "prompt not withheld")
+
+
+def case_audit_slow_but_bounded(ctx, t):
+    """A large execute.md makes plan_audit.py take seconds: the bound (15 s) must not cut a 6 s audit."""
+    slow = "import time\ntime.sleep(6)\n" + STUB % ("open findings 2", [], 0)
+    dpath = ctx.digest_copy("slow-bin", slow)
+    b = phased_brain(ctx, "slow", [hand("W2", 1, "a", "b")], proto="0.22.0")
+    plain = ctx.run(b, "--no-git", digest=dpath)
+    t.ok("PLAN-AUDIT: ok" in plain.out and "unavailable" not in plain.out, f"slow audit still ok: {find(plain.lines, 'PLAN-AUDIT')!r}")
 
 
 # ------------------------------------------------------------------ session lanes (contract C7)
@@ -1879,6 +1891,37 @@ def case_lanes_session_flag_and_cwd(ctx, t):
     t.eq(len([x for x in r.lines if x.startswith("PHASE")]), 3, "a folder that is not a plan session is not inferred")
 
 
+def case_lanes_waiting_treats_closed_waves_as_done(ctx, t):
+    """A superseded or merged wave is closed (session_plan's rule): the NEXT line no longer waits on it."""
+    dg = lanes_digest(ctx)
+    waves = [("W1", "✅", "Acme-Base", "H1", "—"), ("W2", "⛔ superseded by W4", "Acme-Quoter", "H1", "—"),
+             ("W3", "☐", "Acme-Quoter", "H2", "W2, W4"), ("W4", "☐", "Acme-Base", "H1", "W1"),
+             ("W5", "🔀", "Acme-Docs", "H1", "—")]
+    b = ms_brain(ctx, "ms_closed", waves=waves)
+    r = ctx.run(b, "--no-git", "--session", "Acme-Quoter", digest=dg)
+    t.eq(r.rc, 0, "exit")
+    t.ok("NEXT ☐ none ready (waiting on W4)" in r.out, f"waiting list drops the superseded W2: {find(r.lines, 'NEXT')!r}")
+
+
+def case_lanes_cwd_under_any_root(ctx, t):
+    """The plan's `Root:` line names a sibling folder that is not `projects/`: the cwd still picks the session."""
+    dg = lanes_digest(ctx)
+    b = ms_brain(ctx, "ms6", MS_HANDOFFS)
+    ex = os.path.join(b, "execute.md")
+    with open(ex, encoding="utf-8") as fh:
+        txt = fh.read()
+    with open(ex, "w", encoding="utf-8") as fh:
+        fh.write(txt.replace("> **Max sessions:** 3", "> **Max sessions:** 3\n> **Root:** ../../dev", 1))
+    cwd = os.path.join(ctx.path("ms6"), "dev", "Acme-Quoter", "acme-api")
+    os.makedirs(cwd)
+    r = ctx.run(b, "--no-git", digest=dg, cwd=cwd)
+    t.eq([x[:19] for x in r.lines if x.startswith("PHASE")], ["PHASE [Acme-Quoter]"], "session inferred under a non-projects root")
+    main = os.path.join(ctx.path("ms6"), "dev", "acme-api")
+    os.makedirs(main)
+    r = ctx.run(b, "--no-git", digest=dg, cwd=main)
+    t.eq(len([x for x in r.lines if x.startswith("PHASE")]), 3, "a main clone under the root = all sessions")
+
+
 def case_lanes_prompt(ctx, t):
     dg = lanes_digest(ctx)
     b = ms_brain(ctx, "ms3", MS_HANDOFFS)
@@ -1941,7 +1984,7 @@ def case_lanes_real_templates(ctx, t):
     r = ctx.run(br, "--no-git", digest=dg)
     t.eq(r.rc, 0, "exit")
     t.eq([x for x in r.lines if x.startswith("PHASE")],
-         ["PHASE [Acme-Base] W1 · closed a · next b · handoffs/W1-01-a.md · main 12B/3R/1c · paste: --prompt"],
+         ["PHASE [Acme-Dev1] W1 · closed a · next b · handoffs/W1-01-a.md · main 12B/3R/1c · paste: --prompt"],
          "the 🔄 wave of the template's first session; the second waits on W1")
     t.ok("NEXT ☐ none ready (waiting on W1)" in r.out, f"NEXT: {find(r.lines, 'NEXT')!r}")
     r = ctx.run(br, "--no-git", "--prompt", digest=dg)
@@ -2033,10 +2076,13 @@ CASES = [
     ("phase_retry", case_phase_retry),
     ("audit_real_script", case_audit_real_script),
     ("audit_unavailable", case_audit_unavailable),
+    ("audit_slow_but_bounded", case_audit_slow_but_bounded),
     ("golden_single_session", case_golden_single_session),
     ("lanes_phase_spend_stale", case_lanes_phase_spend_stale),
     ("lanes_no_untagged_commit_stale", case_lanes_no_untagged_commit_stale),
     ("lanes_session_flag_and_cwd", case_lanes_session_flag_and_cwd),
+    ("lanes_waiting_treats_closed_waves_as_done", case_lanes_waiting_treats_closed_waves_as_done),
+    ("lanes_cwd_under_any_root", case_lanes_cwd_under_any_root),
     ("lanes_prompt", case_lanes_prompt),
     ("lanes_real_templates", case_lanes_real_templates),
     ("lanes_fallback", case_lanes_fallback),

@@ -8,10 +8,12 @@ Placeholders (written in the body as double-brace tokens):
   LANG          (double-brace token) "es" or "en"; selects the strings dict in the script.
   DATA_JSON     (double-brace token) the page data, one JSON document inside the application/json
                     script element (id prompts-data), with & < > escaped as &
-                    < >. Shape: {"v":5,"lang","project","plan":<session-plan
-                    --json>,"waves":[{"id","title","status","gate","session","open",
+                    < >. Shape: {"v":6,"lang","project","plan":<session-plan
+                    --json>,"lines":[unique prompt lines],"waves":[{"id","title","status","gate",
+                    "session","open","missing"(only on a wave with no §7 block),
                     "phases":[{"p","title","status","launch","cd","collapsed",
-                    "deliveries":[{"heading","text"}]}]}]}. The first delivery of a
+                    "deliveries":[{"heading","t":[indexes into lines]}]}]}]}. A delivery's
+                    text is the lines joined with a newline. The first delivery of a
                     phase is its prompt; further ones are extra deliveries.
 
 Fixed hooks other tools rely on: the shell marker right before the style block,
@@ -31,7 +33,7 @@ Shell versioning: bump the version in the shell marker (before the style block) 
 <title>Prompts {{PROJECT_NAME}}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-<!-- prompts-html shell v5 -->
+<!-- prompts-html shell v6 -->
 <style>
 :root{--bg:#0f0d09;--surface:#16140f;--raised:#1c1913;--text:#f2ebdd;--muted:#a89f8d;
 --border:#2a2620;--border-strong:#3d382e;--gold:#c9a227;--gold-hi:#e3bc45;
@@ -45,8 +47,8 @@ Shell versioning: bump the version in the shell marker (before the style block) 
 --muted:#6b6353;--border:#e6dfcd;--border-strong:#cfc6ab;--gold:#a8871f;--gold-hi:#8a6f16;
 --ok:#2f7d4e;--warn:#9c6f1e;--danger:#b23c38;--code-bg:#f5f0e0;--glass:rgba(250,247,239,.82)}
 *{box-sizing:border-box}
-html{scroll-padding-top:calc(var(--tb) + 8px)}
-body{margin:0;background:var(--bg);color:var(--text);
+html{scroll-padding-top:calc(var(--tb) + 8px);overflow-x:clip}
+body{margin:0;overflow-x:clip;background:var(--bg);color:var(--text);
 font:15px/1.65 'Inter',system-ui,sans-serif;-webkit-font-smoothing:antialiased}
 a{color:var(--gold);text-decoration:none}a:hover{text-decoration:underline}
 h1,h2,h3{font-family:'Montserrat',system-ui,sans-serif;letter-spacing:-.01em}
@@ -62,6 +64,7 @@ border-radius:999px;padding:6px 14px;font:500 13px 'Inter',sans-serif}
 .pill:hover{border-color:var(--border-strong);text-decoration:none}
 .pill[aria-pressed="true"],.pill[aria-selected="true"]{border-color:var(--gold);color:var(--gold-hi);
 background:color-mix(in srgb,var(--gold) 10%,transparent)}
+main,section.sec{min-width:0}
 section.sec{padding:36px var(--gut) 8px}
 .prose{max-width:75ch;margin-inline:auto;text-align:justify}
 .sec-h{display:flex;align-items:baseline;gap:14px;flex-wrap:wrap;margin:0 0 16px}
@@ -70,7 +73,7 @@ section.sec{padding:36px var(--gut) 8px}
 /* intro */
 #intro{padding-top:44px;border-bottom:1px solid var(--border);padding-bottom:28px;
 background:linear-gradient(180deg,color-mix(in srgb,var(--gold) 8%,var(--bg)),var(--bg))}
-#intro>*{max-width:44.5rem;margin-inline:auto}/* one column: rem, not ch, so the 42px h1 and the 12px kicker share the paragraph's measure */
+#intro>*{max-width:44.5rem;margin-inline:auto;min-width:0;overflow-wrap:anywhere}/* one column: rem, not ch, so the 42px h1 and the 12px kicker share the paragraph's measure */
 #intro .kicker{font:600 12px 'Montserrat',sans-serif;letter-spacing:.06em;color:var(--gold)}
 #intro h1{margin-top:4px;margin-bottom:14px;font-size:clamp(28px,4.4vw,42px);line-height:1.1}
 #intro p{margin-top:0;margin-bottom:0;color:var(--muted)}
@@ -78,15 +81,16 @@ background:linear-gradient(180deg,color-mix(in srgb,var(--gold) 8%,var(--bg)),va
 .legend{display:flex;flex-wrap:wrap;gap:6px 14px;margin:0 0 12px;font-size:12.5px;color:var(--muted)}
 .legend i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px;vertical-align:-1px;border:1px solid transparent}
 .gl{display:inline-block;width:1.5em;margin-right:4px;text-align:center}/* the ONE emoji-to-label gap: a fixed glyph box (legend and tabs); its trailing space collapses */
-.tl-scroll{overflow-x:auto;border:1px solid var(--border);border-radius:var(--r);background:var(--surface)}
+.tl-scroll{overflow-x:auto;overflow-y:hidden;max-width:100%;overscroll-behavior-x:contain;border:1px solid var(--border);border-radius:var(--r);background:var(--surface)}
 .tl-inner{position:relative;min-width:100%}
 .tl-row{display:flex;align-items:stretch;border-bottom:1px solid var(--border)}
 .tl-row:last-child{border-bottom:0}
 .tl-name{position:sticky;left:0;z-index:3;flex:0 0 var(--nw);width:var(--nw);padding:8px 12px;background:var(--surface);
 border-right:1px solid var(--border-strong);display:flex;flex-direction:column;justify-content:center;min-width:0}
 .tl-name b{font:600 13px/1.25 'Montserrat',sans-serif;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}/* a name never breaks inside itself */
+.dchip{align-self:flex-start;margin-top:4px;border:1px solid color-mix(in srgb,var(--ok) 55%,transparent);background:color-mix(in srgb,var(--ok) 12%,transparent);border-radius:999px;padding:1px 8px;font:600 11px/1.5 'Inter',sans-serif;white-space:nowrap;cursor:default}
 .tl-name small{color:var(--muted);font-size:11.5px;line-height:1.3;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
-.tl-track{position:relative;flex:0 0 auto;min-height:52px}
+.tl-track{position:relative;flex:0 0 auto;min-height:64px}
 .tl-head .tl-track{height:48px;min-height:48px}
 .tl-head .tl-name{align-items:flex-end;color:var(--muted);font-size:12px;background:var(--raised)}
 .tl-head{background:var(--raised)}
@@ -97,21 +101,23 @@ padding:0 10px;border:1px solid var(--border-strong);border-radius:8px;backgroun
 .ms strong{flex:0 0 auto;font:700 12px ui-monospace,monospace;color:var(--gold-hi)}
 .ms.reached{border-color:color-mix(in srgb,var(--ok) 55%,transparent)}
 .ms.reached strong{color:var(--ok)}
-.bar{position:absolute;top:50%;transform:translateY(-50%);height:30px;border-radius:7px;border:1px solid var(--bst,var(--border-strong));
+.bar{position:absolute;top:50%;transform:translateY(-50%);height:52px;border-radius:7px;border:1px solid var(--bst,var(--border-strong));
 background:color-mix(in srgb,var(--bst,var(--muted)) 20%,var(--surface));color:var(--text);
-padding:0 8px;display:flex;align-items:center;gap:6px;cursor:pointer;font:600 12px 'Inter',sans-serif;
-white-space:nowrap;overflow:hidden;min-width:0;z-index:1}
-.bar .bid{flex:0 0 auto}
-.bar .bt{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+padding:4px 8px;display:flex;flex-direction:column;justify-content:center;align-items:stretch;gap:1px;cursor:pointer;font:600 12px 'Inter',sans-serif;
+text-align:start;overflow:hidden;min-width:0;z-index:1}/* opaque, above the arrows: an arrow never covers a label */
+.bar .bid{flex:0 0 auto;white-space:nowrap}
+.bar .bt{min-width:0;overflow:hidden;font-weight:500;font-size:11.5px;line-height:1.2;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;line-clamp:2}
 .bar:hover{background:color-mix(in srgb,var(--bst,var(--muted)) 32%,var(--surface))}
+.bar.rel{box-shadow:0 0 0 2px var(--bg),0 0 0 3px var(--muted)}
+.bar.np{border-style:dashed;background:repeating-linear-gradient(135deg,transparent 0 6px,color-mix(in srgb,var(--bst,var(--muted)) 14%,transparent) 6px 12px),var(--surface)}
 .bar[aria-pressed="true"]{box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--gold-hi)}
 .bar.ready{border-style:dashed;border-width:2px;box-shadow:0 0 12px color-mix(in srgb,var(--gold) 45%,transparent)}
 .bar.off,.bar.off:hover{cursor:default;opacity:.55;background:color-mix(in srgb,var(--bst,var(--muted)) 8%,var(--surface));border-style:dotted;border-width:1px;box-shadow:none}
 .st-done{--bst:var(--ok)}.st-prog{--bst:var(--gold)}.st-block{--bst:var(--danger)}.st-hold{--bst:var(--warn)}.st-pend{--bst:var(--muted)}
-.tl-svg{position:absolute;left:0;top:0;pointer-events:none;z-index:2;overflow:visible}
-.tl-svg path{fill:none;stroke:var(--muted);stroke-width:1.4;opacity:.75}
+.tl-svg{position:absolute;left:0;top:0;pointer-events:none;z-index:0;overflow:visible}/* behind the bars */
+.tl-svg path{fill:none;stroke:var(--gold-hi);stroke-width:1.8}
 .tl-svg line{stroke:var(--border-strong);stroke-dasharray:3 4}
-.tl-svg marker path{fill:var(--muted);stroke:none;opacity:1}
+.tl-svg marker path{fill:var(--gold-hi);stroke:none;opacity:1}
 /* picker */
 .modes{display:flex;gap:8px;margin:0 0 14px;flex-wrap:wrap}
 .ta{position:relative;max-width:560px}
@@ -134,6 +140,7 @@ border-radius:var(--r);background:var(--surface)}
 .chip{cursor:pointer;border:1px solid var(--bst,var(--border-strong));background:color-mix(in srgb,var(--bst,var(--muted)) 14%,transparent);
 border-radius:999px;padding:4px 12px;font:600 12.5px 'Inter',sans-serif}
 .chip.hl{border-width:2px;box-shadow:0 0 10px color-mix(in srgb,var(--gold) 45%,transparent);background:color-mix(in srgb,var(--bst,var(--muted)) 28%,transparent)}
+.chip.np{border-style:dashed}
 .chip[aria-pressed="true"]{outline:2px solid var(--gold-hi);outline-offset:2px}
 .badge{display:inline-block;border-radius:999px;padding:2px 10px;font-size:12px;font-weight:600;
 border:1px solid color-mix(in srgb,var(--bst,var(--muted)) 60%,transparent);background:color-mix(in srgb,var(--bst,var(--muted)) 14%,transparent)}
@@ -157,6 +164,9 @@ padding:8px 16px;font:600 13px 'Inter',sans-serif;white-space:nowrap;position:re
 .launch{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:0 0 14px;font-size:13px}
 .launch code{background:var(--code-bg);border:1px solid var(--border);border-radius:7px;padding:5px 10px;overflow-wrap:anywhere}
 .note-muted{color:var(--muted);font-style:italic;margin:6px 0}
+.noprompt{margin:4px 0 6px;padding:18px 20px;border:2px dashed var(--warn);border-radius:var(--r);background:color-mix(in srgb,var(--warn) 8%,transparent)}
+.noprompt h4{margin:0 0 6px;color:var(--warn)}
+.noprompt p{margin:0;max-width:60ch}
 .pbar{position:sticky;top:var(--tb);z-index:5;display:flex;gap:10px;align-items:center;justify-content:space-between;
 padding:8px 12px;background:var(--raised);border:1px solid var(--border);border-radius:8px 8px 0 0;font-size:13px}
 .pbar .h{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -220,7 +230,7 @@ const D=JSON.parse(document.getElementById('prompts-data').textContent);
 const P=D.plan||{sessions:[],milestones:[],waves:[],edges:[],total:1,implicit:true};
 const S={es:{nav_intro:'Intro',nav_timeline:'Timeline',nav_picker:'Olas',theme:'Cambiar tema',
 howto:'Cada fila del timeline es una sesión de trabajo y cada barra una ola. Elige una ola con un clic en su barra, con el buscador o por sesión; luego abre la fase pendiente, copia su línea LAUNCH y el prompt, y pégalos en una sesión limpia en modo ejecución. Fuente canónica: execute.md §7; si esta página y execute.md difieren, manda execute.md.',
-tl_h:'Sesiones y olas',tl_note:'Las barras ocupan su duración estimada; los hitos cierran cada etapa.',tl_sess:'Sesión',tl_ms:'Hitos',
+tl_h:'Sesiones y olas',tl_note:'Las barras ocupan su duración estimada; los hitos cierran cada etapa. Pasa el cursor o elige una barra para ver de qué depende.',ndone:n=>n+(n===1?' hecha':' hechas'),nosess:'Sin sesión',np_t:'Todavía sin prompt',np_d:'Esta ola está en el plan, pero execute.md §7 no tiene su bloque. Planifícala (prompts de §7) y vuelve a generar esta página.',np:'sin prompt, falta planificar',tl_sess:'Sesión',tl_ms:'Hitos',
 ses:n=>n+(n===1?' sesión':' sesiones'),reached:'alcanzado',ready:'lista para arrancar',off:'Sus prompts no están en esta página',
 pk_h:'Elegir una ola',by_wave:'Por ola',by_session:'Por sesión',ph:'Buscar por id o título…',nores:'Ninguna ola coincide.',
 pick:'Elige una ola para ver sus prompts.',waits:'Espera a',none:'nada',cwd:'Carpeta',copy:'Copiar',copied:'Copiado ✓',manual:'Selecciona y copia (Cmd+C)',
@@ -229,7 +239,7 @@ st:{done:'mergeada',prog:'en curso',block:'bloqueada',hold:'en pausa',pend:'pend
 copyprompt:'Copiar prompt',extra:'Entrega adicional'},
 en:{nav_intro:'Intro',nav_timeline:'Timeline',nav_picker:'Waves',theme:'Toggle theme',
 howto:'Each timeline row is a working session and each bar a wave. Pick a wave by clicking its bar, with the search box, or by session; then open the pending phase, copy its LAUNCH line and the prompt, and paste them into a clean session in execution mode. Canonical source: execute.md §7; if this page and execute.md differ, execute.md wins.',
-tl_h:'Sessions and waves',tl_note:'Bars span their estimated duration; milestones close each stage.',tl_sess:'Session',tl_ms:'Milestones',
+tl_h:'Sessions and waves',tl_note:'Bars span their estimated duration; milestones close each stage. Hover or pick a bar to see what it waits for.',ndone:n=>n+' done',nosess:'No session',np_t:'No prompt yet',np_d:'This wave is in the plan, but execute.md §7 has no block for it. Plan it (the §7 prompts), then regenerate this page.',np:'no prompt yet, needs planning',tl_sess:'Session',tl_ms:'Milestones',
 ses:n=>n+(n===1?' session':' sessions'),reached:'reached',ready:'ready to start',off:'Its prompts are not on this page',
 pk_h:'Pick a wave',by_wave:'By wave',by_session:'By session',ph:'Search by id or title…',nores:'No wave matches.',
 pick:'Pick a wave to see its prompts.',waits:'Waits for',none:'nothing',cwd:'Folder',copy:'Copy',copied:'Copied ✓',manual:'Select and copy (Cmd+C)',
@@ -268,31 +278,44 @@ lg.append(el('span',{},el('i',{style:'border:2px dashed var(--gold)'}),T.ready))
 /* ---------- timeline ---------- */
 const wavesById=Object.fromEntries((P.waves||[]).map(w=>[w.id,w]));
 const dataById=Object.fromEntries((D.waves||[]).map(w=>[w.id,w]));
+const L=D.lines||[];
+const txt=d=>d.t?d.t.map(i=>L[i]).join('\n'):(d.text||'');/* a delivery is a list of indexes into the shared line table */
 const sessions=(P.sessions||[]).slice().sort((a,b)=>a.lane-b.lane);
+const sessIds=new Set(sessions.map(s=>s.id));
 const total=Math.max(1,P.total||1);
 const showMs=!P.implicit&&(P.milestones||[]).length>0;
-const tl=$('#tl');let inner,svg,bars={},tracks=[],msBoxes=[];
+/* a done wave with no duration (e.g. milestone H0) gets no bar: a "N done" chip in its lane name instead */
+const hidden=w=>w.end-w.start<=0&&sk(w.status)==='done';
+const wtitle=w=>w.title||(dataById[w.id]||{}).title||'';
+const lanes=sessions.map(s=>({s,own:w=>w.session===s.id}));
+if((P.waves||[]).some(w=>!sessIds.has(w.session)))lanes.push({s:{id:T.nosess},own:w=>!sessIds.has(w.session)});
+let cur=null;
+const tl=$('#tl');let inner,svg,bars={},tracks=[],msBoxes=[],geo={nw:0,unit:1},hotTmp=null;
 function buildTimeline(){
 tl.replaceChildren();bars={};tracks=[];msBoxes=[];
 inner=el('div',{class:'tl-inner'});
 if(showMs){
 const tr=el('div',{class:'tl-track'});tracks.push(tr);
-P.milestones.forEach(m=>{const n=new Set(m.waves.map(id=>wavesById[id]&&wavesById[id].session).filter(Boolean)).size;
-const b=el('div',{class:'ms'+(m.reached?' reached':''),title:m.exit||''},
+P.milestones.forEach(m=>{if(m.end-m.start<=0)return;/* an empty span (H0) draws no box */
+const n=new Set(m.waves.map(id=>wavesById[id]&&wavesById[id].session).filter(Boolean)).size;
+const b=el('div',{class:'ms'+(m.reached?' reached':''),title:(m.title||'')+(m.exit?' · '+m.exit:'')},
 el('span',{},m.title||'',' ',el('em',{},'· '+T.ses(n))),el('strong',{},(m.reached?'✓ ':'')+m.id));
 b._m=m;msBoxes.push(b);tr.append(b)});
 inner.append(el('div',{class:'tl-row tl-head'},el('div',{class:'tl-name'},el('span',{},'H0 ▸')),tr))}
-sessions.forEach(s=>{
+lanes.forEach(({s,own})=>{
 const tr=el('div',{class:'tl-track'});tracks.push(tr);
-(P.waves||[]).filter(w=>w.session===s.id).forEach(w=>{
-const k=sk(w.status);
-const off=!dataById[w.id];const lab=`${w.id} - ${w.title} · ${T.st[k]}${w.ready?' · '+T.ready:''}`;
-const b=el('button',{type:'button',class:'bar st-'+k+(w.ready?' ready':'')+(off?' off':''),'aria-pressed':off?null:'false',disabled:off,'aria-disabled':off?'true':null,
-title:off?lab+' · '+T.off:lab,'aria-label':off?lab+' · '+T.off:lab,onclick:off?null:()=>select(w.id,null,true)},
-el('span',{class:'bid'},glyph(w.status)+' '+w.id),el('span',{class:'bt'},w.title));
+const mine=(P.waves||[]).filter(own),gone=mine.filter(hidden);
+mine.filter(w=>!hidden(w)).forEach(w=>{
+const k=sk(w.status),np=!!(dataById[w.id]||{}).missing;
+const off=!dataById[w.id];const lab=`${w.id} - ${wtitle(w)} · ${T.st[k]}${w.ready?' · '+T.ready:''}${np?' · '+T.np:''}`;
+const b=el('button',{type:'button',class:'bar st-'+k+(w.ready?' ready':'')+(off?' off':'')+(np?' np':''),'aria-pressed':off?null:'false',disabled:off,'aria-disabled':off?'true':null,
+title:off?lab+' · '+T.off:lab,'aria-label':off?lab+' · '+T.off:lab,onclick:off?null:()=>select(w.id,null,true),
+onmouseenter:()=>hot(w.id),onmouseleave:()=>hot(null),onfocus:()=>hot(w.id),onblur:()=>hot(null)},
+el('span',{class:'bid'},glyph(w.status)+' '+w.id),el('span',{class:'bt'},wtitle(w)));
 b._w=w;bars[w.id]=b;tr.append(b)});
+const chip=gone.length?el('span',{class:'dchip',title:gone.map(w=>w.id+' - '+wtitle(w)).join('\n'),'aria-label':T.ndone(gone.length)+': '+gone.map(w=>w.id).join(', ')},'✅ '+T.ndone(gone.length)):null;
 inner.append(el('div',{class:'tl-row'},
-el('div',{class:'tl-name',title:s.goal||''},el('b',{title:s.id},s.id),el('small',{},s.goal||(s.repos&&s.repos.length?s.repos.join(', '):''))),tr))});
+el('div',{class:'tl-name',title:s.goal||''},el('b',{title:s.id},s.id),el('small',{},s.goal||(s.repos&&s.repos.length?s.repos.join(', '):'')),chip),tr))});
 svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('class','tl-svg');svg.setAttribute('aria-hidden','true');
 inner.append(svg);tl.append(inner)}
 function layout(){
@@ -302,28 +325,39 @@ const pad=cell?parseFloat(getComputedStyle(cell).paddingLeft)*2+1:0;
 const want=Math.max(0,...[...tl.querySelectorAll('.tl-row:not(.tl-head) .tl-name b')].map(b=>{const r=document.createRange();r.selectNodeContents(b);return Math.ceil(r.getBoundingClientRect().width)}))+pad;
 const nw=Math.round(Math.max(base,Math.min(want,document.documentElement.clientWidth*.45)));
 tl.style.setProperty('--nw',nw+'px');
-const unit=Math.max(72,Math.floor((tl.clientWidth-nw-2)/total));
+/* at least 128 px per unit: a bar keeps room for its id and two lines of title; the track scrolls, never the page */
+const unit=Math.max(128,Math.floor((tl.clientWidth-nw-2)/total));
+geo={nw,unit};
 tracks.forEach(t=>t.style.width=unit*total+'px');
 inner.style.minWidth=(nw+unit*total)+'px';
 Object.values(bars).forEach(b=>{const w=b._w;b.style.left=(w.start*unit+1)+'px';b.style.width=Math.max(24,(w.end-w.start)*unit-2)+'px'});
 msBoxes.forEach(b=>{const m=b._m;b.style.left=(m.start*unit+1)+'px';b.style.width=Math.max(24,(m.end-m.start)*unit-2)+'px'});
-drawLinks(nw,unit)}
-function drawLinks(nw,unit){
-const ir=inner.getBoundingClientRect(),W=inner.scrollWidth,H=inner.scrollHeight;
+drawLinks()}
+/* arrows only for the hovered, focused or selected wave, drawn UNDER the bars so they never cover a label */
+const hotId=()=>hotTmp||(cur?cur.id:null);
+function hot(id){hotTmp=id;drawLinks()}
+function drawLinks(){
+const {nw,unit}=geo,ir=inner.getBoundingClientRect(),W=inner.scrollWidth,H=inner.scrollHeight,id=hotId();
 svg.setAttribute('width',W);svg.setAttribute('height',H);svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
 let h='<defs><marker id="ah" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z"/></marker></defs>';
-(P.milestones||[]).forEach(m=>{if(!showMs)return;const x=Math.round(nw+m.end*unit);h+=`<line x1="${x}" x2="${x}" y1="0" y2="${H}"/>`});
-(P.edges||[]).forEach(([a,b])=>{const A=bars[a],B=bars[b];if(!A||!B)return;
+(P.milestones||[]).forEach(m=>{if(!showMs||m.end-m.start<=0)return;const x=Math.round(nw+m.end*unit);h+=`<line x1="${x}" x2="${x}" y1="0" y2="${H}"/>`});
+const rel=new Set();
+(P.edges||[]).forEach(([a,b])=>{if(!id||(a!==id&&b!==id))return;const A=bars[a],B=bars[b];if(!A||!B)return;rel.add(a);rel.add(b);
 const ar=A.getBoundingClientRect(),br=B.getBoundingClientRect();
 const x1=ar.right-ir.left,y1=ar.top+ar.height/2-ir.top,x2=br.left-ir.left,y2=br.top+br.height/2-ir.top;
 const dx=Math.max(14,Math.abs(x2-x1)/2);
 h+=`<path d="M${x1} ${y1}C${x1+dx} ${y1} ${x2-dx} ${y2} ${x2-1} ${y2}" marker-end="url(#ah)"/>`});
+Object.entries(bars).forEach(([k,b])=>b.classList.toggle('rel',rel.has(k)&&k!==id));
 svg.innerHTML=h}
+function reveal(id){
+/* bring the bar into view by scrolling the track only (never the page) */
+const b=bars[id];if(!b)return;const l=b.offsetLeft+geo.nw,r=l+b.offsetWidth,v0=tl.scrollLeft+geo.nw,v1=tl.scrollLeft+tl.clientWidth;
+if(l<v0||r>v1)tl.scrollTo({left:Math.max(0,l-geo.nw-24),behavior:reduced?'auto':'smooth'})}
 let rt;addEventListener('resize',()=>{clearTimeout(rt);rt=setTimeout(layout,60)});
 if(document.fonts&&document.fonts.ready)document.fonts.ready.then(layout);
 
 /* ---------- picker ---------- */
-let mode='wave',cur=null;const pkBody=$('#pk-body'),panel=$('#panel');
+let mode='wave';const pkBody=$('#pk-body'),panel=$('#panel');
 const modes=$('#modes');
 [['wave',T.by_wave],['session',T.by_session]].forEach(([k,l])=>{
 const b=el('button',{type:'button',class:'pill','aria-pressed':String(k===mode),'data-m':k,onclick:()=>{mode=k;syncModes();renderMode()}},l);modes.append(b)});
@@ -356,14 +390,15 @@ else if(e.key==='Escape'){close()}});
 if(cur){const w=dataById[cur.id];if(w)inp.value=w.id+' - '+w.title}}
 function renderSessions(){
 const list=el('div',{class:'sess-list'});
-const names=sessions.length?sessions.map(s=>s.id):[...new Set(allWaves().map(w=>w.session))];
+const names=sessions.length?sessions.map(s=>s.id):[...new Set(allWaves().map(w=>w.session||''))];
+if(sessions.length&&allWaves().some(w=>!sessIds.has(w.session)))names.push('');/* waves with no session */
 names.forEach(n=>{const s=sessions.find(x=>x.id===n)||{id:n};
-const ws=allWaves().filter(w=>w.session===n);
+const ws=allWaves().filter(w=>sessions.length&&n===''?!sessIds.has(w.session):(w.session||'')===n);
 const hl=ws.find(w=>sk(w.status)==='prog')||ws.find(w=>(wavesById[w.id]||{}).ready);
 const chips=el('div',{class:'chips'});
-ws.forEach(w=>{const k=sk(w.status);chips.append(el('button',{type:'button',class:'chip st-'+k+(hl===w?' hl':''),
-'aria-pressed':String(!!cur&&cur.id===w.id),title:w.title+' · '+T.st[k],'data-w':w.id,onclick:()=>select(w.id,null,true)},glyph(w.status)+' '+w.id))});
-list.append(el('div',{class:'sess-card'},el('div',{class:'nm'},el('b',{title:n},n),el('small',{},s.goal||'')),chips))});
+ws.forEach(w=>{const k=sk(w.status);chips.append(el('button',{type:'button',class:'chip st-'+k+(hl===w?' hl':'')+(w.missing?' np':''),
+'aria-pressed':String(!!cur&&cur.id===w.id),title:w.title+' · '+T.st[k]+(w.missing?' · '+T.np:''),'data-w':w.id,onclick:()=>select(w.id,null,true)},glyph(w.status)+' '+w.id))});
+list.append(el('div',{class:'sess-card'},el('div',{class:'nm'},el('b',{title:n||T.nosess},n||T.nosess),el('small',{},s.goal||'')),chips))});
 pkBody.append(list)}
 
 /* ---------- panel ---------- */
@@ -378,7 +413,7 @@ cur={id,p:phase};
 Object.entries(bars).forEach(([k,b])=>{if(!b.disabled)b.setAttribute('aria-pressed',String(k===id))});
 pkBody.querySelectorAll('.chip').forEach(c=>c.setAttribute('aria-pressed',String(c.dataset.w===id)));
 const inp=$('.ta input');if(inp)inp.value=w.id+' - '+w.title;
-renderPanel(w,phase);setHash(id,phase);
+renderPanel(w,phase);setHash(id,phase);reveal(id);drawLinks();
 if(scroll)panel.scrollIntoView({behavior:reduced?'auto':'smooth',block:'start'})}
 function renderPanel(w,phase){
 panel.replaceChildren();
@@ -408,6 +443,7 @@ if(j!=null){e.preventDefault();select(w.id,phases[j].p,false);const nb=$('#tab-'
 return b});
 btns.forEach(b=>tabs.append(b));wp.append(tabs);
 body.setAttribute('aria-labelledby','tab-'+phase)}
+if(w.missing)body.append(el('div',{class:'noprompt'},el('h4',{},T.np_t),el('p',{},T.np_d)));
 wp.append(body);panel.append(wp);
 const ph=legacy?phases[0]:phases.find(x=>x.p===phase)||phases[0];
 if(ph)renderPhase(body,ph,legacy);
@@ -418,10 +454,10 @@ if(ph.launch)body.append(el('div',{class:'launch'},el('span',{class:'tid'},T.lau
 const dl=ph.deliveries||[];
 if(!dl.length){body.append(el('p',{class:'note-muted'},sk(ph.status)==='done'||ph.collapsed?T.nodel:T.noprompt));return}
 dl.forEach((d,i)=>{
-const pre=el('pre',{},el('code',{},d.text));
+const text=txt(d);const pre=el('pre',{},el('code',{},text));
 const label=i===0?T.copyprompt:T.copy;
 body.append(el('div',{class:'dl'},
-el('div',{class:'pbar'},el('span',{class:'h'},d.heading||(i===0?'':T.extra)),copyBtn(()=>d.text,label)),pre))})}
+el('div',{class:'pbar'},el('span',{class:'h'},d.heading||(i===0?'':T.extra)),copyBtn(()=>text,label)),pre))})}
 
 /* ---------- hash ---------- */
 function fromHash(){

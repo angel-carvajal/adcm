@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """script_releases.py - build or check script-releases.json, the table renovate_check.py reads.
 
-The table maps each of the fifteen SCRIPTS files to {sha256: "<plugin.json version at the commit that introduced that blob>"} (informational: a work commit can still carry the previous version; only membership of the hash drives the verdict).
+The table maps each of the sixteen SCRIPTS files to {sha256: "<plugin.json version at the commit that introduced that blob>"} (informational: a work commit can still carry the previous version; only membership of the hash drives the verdict).
 A brain copy whose hash is in the table is an untouched copy of an older release (`outdated`); any other hash is
 the project's own (`custom`). The table is built from git: every commit that touched a file contributes its blob
 (the version is plugin.json at that commit), plus the working-tree file. The checker never needs git: it reads the table.
@@ -27,7 +27,7 @@ PLUGIN_JSON = os.path.join(ROOT, ".claude-plugin", "plugin.json")
 SCRIPTS = ("status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl",
            "prompts-regen.py", "prompts-html.tmpl", "courier_preflight.py", "plan_audit.py", "docsync_apply.py",
            "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md", "spend_report.py",
-           "session_plan.py", "brain_lock.py")
+           "session_plan.py", "brain_lock.py", "env_census.py")
 
 
 def where(name):

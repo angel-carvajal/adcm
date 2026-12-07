@@ -32,9 +32,10 @@ layout. A brand-new client is registered the same day as a `directory` marketpla
     └── <project-b>/         ← own git repo — another engineering project
 ```
 
-**Session workspaces.** A brain planned with sessions (`references/sessions.md`) gives each non-`main` session its own folder of FULL clones,
-`<container>/projects/<Session>/<repo>/` (`<Session>` = `<Project>-<Goal>`; created by `session-workspace --create --apply`, never copied to a
-brain). The main clones stay in `projects/<repo>/`, and a session whose Workspace is `main` keeps working in them.
+**Session workspaces.** A session is one developer (`references/sessions.md`). The folder of the main clones is the **root**, declared by the
+`> **Root:**` line of `execute.md` §5 (default `projects/`). Each non-`main` session gets its own folder of FULL clones of ALL the project's
+repos plus its `.session-env`, `<root>/<Session>/<repo>/` (`<Session>` = `<Project>-Dev<N>`, e.g. `Acme-Dev2`; created by
+`session-workspace --create --apply`, never copied to a brain). The main clones stay in `<root>/<repo>/`; the `main` session (`<Project>-Dev1`) works in them.
 
 Some containers use a different grouping name (`p-engineering/`, `engineering/`) or —
 in single-app businesses — a directly-named repo at container level (e.g. `web/`).

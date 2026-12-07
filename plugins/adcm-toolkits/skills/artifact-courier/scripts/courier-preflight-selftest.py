@@ -618,6 +618,21 @@ def case_default_report_links_pointer(ctx, t):
     t.lacks(bo.out, "=== LINKS ===", "--block-only never prints the section marker")
 
 
+def case_surface_mcp_no_reissue(ctx, t):
+    """--surface mcp: a stale row above the threshold stays in place; artifact (default) re-issues it."""
+    d = ctx.registry("c13", files=("plans.html", "deck.html"), alt_for=())
+    with open(os.path.join(d, "plans.html"), "w", encoding="utf-8") as fh:
+        fh.write("<!doctype html><html><body>" + "x" * (700 * 1024) + "</body></html>\n")
+    for tag, flags, want in (("default", (), "stale-reissue>600KB"), ("--surface artifact", ("--surface", "artifact"), "stale-reissue>600KB"),
+                             ("--surface mcp", ("--surface", "mcp"), "stale-inplace")):
+        r = ctx.run(d, *flags)
+        t.eq(r.rc, 0, f"{tag}: exit code")
+        t.eq(table_rows(r.out).get("plans.html", {}).get("STATE"), want, f"{tag}: state of the 700 KB row")
+        t.eq(table_rows(r.out).get("deck.html", {}).get("STATE"), "stale-inplace", f"{tag}: small row stays in place")
+    t.eq(ctx.run(d, "--surface", "mcp", "--summary").rc, 0, "--surface mcp --summary exit code")
+    t.ok(ctx.run(d, "--surface", "bogus").rc != 0, "an unknown --surface is refused")
+
+
 CASES = [
     ("default_uses_url_and_active_account_equals_default", case_default_uses_url_and_active_account_equals_default),
     ("account_selects_url_other_account", case_account_selects_url_other_account),
@@ -631,6 +646,7 @@ CASES = [
     ("block_only_uses_session_account", case_block_only_uses_session_account),
     ("declare_active_account", case_declare_active_account),
     ("default_report_links_pointer", case_default_report_links_pointer),
+    ("surface_mcp_no_reissue", case_surface_mcp_no_reissue),
 ]
 
 

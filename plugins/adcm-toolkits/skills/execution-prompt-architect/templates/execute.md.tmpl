@@ -11,7 +11,7 @@ of the container's chosen set (project-structure.md rule 9); `execute.md` and
 unknown → the whole value is `_pending — owner sets it_` (no forge) and the final message's "Para ti" lists it.
 -->
 # {{project_name}} — Execution protocol ({{initiative_title}})
-> **Protocol:** adcm-toolkits 0.25.2
+> **Protocol:** adcm-toolkits 0.26.0
 > **Reviewer:** {{reviewer_handle}} ({{forge}}) · **Merge policy:** wait
 
 > **What this is.** The operating manual of the build. It defines HOW the catalog in
@@ -170,7 +170,7 @@ unknown → the whole value is `_pending — owner sets it_` (no forge) and the 
 12. **Claude never merges.** A wave ends with its MR open, pipeline green and simplify
     pass done, assigned to the Reviewer (`> **Reviewer:**` above); the merge is a
     DoD-human item. Rule D4: a wave starts when every wave in its `Depends on` is merged AND the
-    previous wave of its own session is merged; other sessions' open MRs never block, one open MR per session, a brain-only lane's "merged" is the wave ✅.
+    previous wave of its own session is merged; other sessions' open MRs never block, one open MR per session.
     Without a `Session` column the wave map is one implicit session: wave N+1 starts only after MR N is merged (§3).
 
 ## 2. Canonical phase prompts
@@ -191,10 +191,11 @@ Auto-accept edits, never plan mode: the plan IS this prompt (# SCOPE); the only 
 0. `plan-audit --brain {{docs_dir}} --check --wave <Wx>` (the `plan-audit --check` seal gate) must exit 0; otherwise ⛔ stop
    before any code (handoff `Result: fail`).
 0b. SESSION line (2nd line of this prompt; none → skip): `pwd` outside that session's workspace → ⛔ STOP and report; the line's `cwd`
-   is per wave, so test containment in the workspace (own: `<root>/<Session>/`; `main`: the session's main clones; brain-only lane: the
-   brain), never equality.
+   is per wave, so test containment in the workspace (own: `<root>/<Session>/`; `main`: the session's main clones), never equality. Own
+   session: ports, URLs, paths and container names come from the `ENV:` line and `.session-env`, never the main clone's fixed values.
+   REBASE line (two or more sessions): after step 3 and before any executor, rebase the wave branch on `origin/<base>` (§5 note).
 1. Load the skill `{{project_context_skill}}`; never read execute.md or task.md whole. 2. PRECONDITION (omit on the first wave): with a
-   SESSION line, every wave in its `waits` is ✅ (MR merged; `status-digest --session <S>` lists the wave ready); without one, the
+   SESSION line, every wave in its `waits` is closed (✅ done, 🔀 merged or ⛔ superseded) (MR merged; `status-digest --session <S>` lists the wave ready); without one, the
    previous wave's MR is merged. 3. `status-digest --brain {{docs_dir}}` (bare; without the plugin: `python3
    {{docs_dir}}/scripts/status_digest.py --brain {{docs_dir}}`): deps ✅, no foreign `[PARTIAL]` (another wave's; the wave's own never blocks) and no open phase of a wave of THIS session (without a SESSION line, of any wave). Exit 2 → one
    `adcm-toolkits:digester` with `{{docs_dir}}/scripts/status-brief.md`; without an Agent tool, stop and report.
@@ -298,7 +299,7 @@ FORBIDDEN · RETURN>
 # GUARDRAILS & PHASE CLOSE
 Touch nothing outside the tasks' scope — the scope IS the Scope manifest, so the shared helper and its named consumers
 ARE in scope when the manifest lists them. No secrets in code/commits. When the simplify pass has run and the DoD-auto is
-green AFTER it: push, open the MR (pipeline green; UI + Evidence ≠ none: `## Evidencia` filled by `mr-evidence run`), leave it unassigned (phase d assigns it) and never merge it (§3).
+green AFTER it: REBASE line → rebase on `origin/<base>` again and re-run the DoD-auto (§5 note); push, open the MR (pipeline green; UI + Evidence ≠ none: `## Evidencia` filled by `mr-evidence run`), leave it unassigned (phase d assigns it) and never merge it (§3).
 Write the handoff `{{docs_dir}}/handoffs/<Wx>-<nn>-a.md` (§4; `Next phase: b`, or `d` on a NO-gate plain wave), send
 the unsent media by path, one `PushNotification` (§2b step 5), then end with the PHASE CLOSE lines:
 HANDOFF: <path>
@@ -332,7 +333,7 @@ status-digest → read ONLY the newest handoff (phase b, `Next phase: c`); pass 
 read it whole. ⚠gate: ONE `executor` + `model: opus`, serial; advisory: `sonnet` executors on disjoint findings. Fix brief
 per round (TASK: findings <ids> · FILES inside phase a's SCOPE · DOD-SLICE: each finding's repro now passes + the DoD-auto
 · STOP IF · FORBIDDEN: editing the report, weakening tests · RETURN: root cause + diff per finding). YOU run the FULL
-DoD-auto, commit, push, pipeline green; no second simplify pass, no Workflow, no auditor, no verification: DoD green on round 1 → `Next phase: b`, where
+DoD-auto, commit, (REBASE line → rebase on `origin/<base>` and re-run the DoD-auto, §5 note) push, pipeline green; no second simplify pass, no Workflow, no auditor, no verification: DoD green on round 1 → `Next phase: b`, where
 verification lives (advisory: `d`). Adopt the gate's minimal fix unless you cite evidence (log `override: <reason + evidence>`). Fix touches UI and handoff `Evidence:` ≠ none → `mr-evidence run --spec qa/evidence/<Wx>.json --mode <answer> --mr <N> --note` (no re-ask). Handoff, PushNotification, PHASE CLOSE.
 ```
 
@@ -386,7 +387,7 @@ a sheet or a doc:
   a wave's own phases are never withheld; whoever changes a not-started wave's plan re-audits it before closing. Exit 0 →
   continue; exit 2 → the doc-sync changed later waves: ONE `adcm-toolkits:auditor` runs `{{docs_dir}}/scripts/plan-audit-brief.md`
   in scoped mode on the stale waves now, its RETURN saved verbatim to `{{docs_dir}}/qa/plan-audit.md`, {{owner}} answers every
-  contradiction, an executor applies the decisions, then `plan-audit --brain {{docs_dir}} --seal`. The phase does not close
+  contradiction, an executor applies the decisions, a fresh `adcm-toolkits:auditor` re-runs the scoped audit and the main session saves its RETURN verbatim, then `plan-audit --brain {{docs_dir}} --seal`. The phase does not close
   until the check exits 0. If the phase cannot finish after its handoff was written (owner away, session ends), rewrite
   that handoff as `Result: partial` with `Next phase:` the same phase (d or e) before stopping.
 - In phase d the handoff is written BEFORE doc-sync B, so its stamped `**Main thread:**` line can be copied.
@@ -527,7 +528,7 @@ done state never waits for the next wave (the digest would show that wave as not
 
 MR evidence (UI waves): asked once in phase a step 3a, uploaded by `mr-evidence` into the MR's `## Evidencia` section; GitLab only (GitHub: "adjuntar a mano"). Canon: `references/orchestrator-rule.md`.
 
-**Claude never merges.** A wave ends with its MR open, pipeline green, simplify pass done and assigned to the Reviewer (`> **Reviewer:**` above); the merge is a DoD-human item. Rule D4 (merge policy: wait): a wave starts when every wave in its `Depends on` is merged AND the previous wave of its own session is merged; other sessions' open MRs never block, one open MR per session, a brain-only lane's "merged" is the wave ✅. A wave map with no `Session` column is one implicit session: wave N+1 starts only after MR N is merged. This applies to the waves' code MRs — the docs repo (ai-brain, any of its three positions) and the marketplaces commit and push to main directly.
+**Claude never merges.** A wave ends with its MR open, pipeline green, simplify pass done and assigned to the Reviewer (`> **Reviewer:**` above); the merge is a DoD-human item. Rule D4 (merge policy: wait): a wave starts when every wave in its `Depends on` is merged AND the previous wave of its own session is merged; other sessions' open MRs never block, one open MR per session. A wave map with no `Session` column is one implicit session: wave N+1 starts only after MR N is merged. This applies to the waves' code MRs — the docs repo (ai-brain, any of its three positions) and the marketplaces commit and push to main directly.
 
 Nothing is delivered — MR opened or committed for review — on a diff the
 simplify pass has not seen, or on a DoD that predates it (§1.11).
@@ -550,8 +551,8 @@ at the 3rd — so the main session delegates from its first call. Phase a adds s
 `plan-audit --brain {{docs_dir}} --check --wave <W>` must exit 0 before any code (exit 2 = this wave's plan changed since the
 seal; exit 1 = missing, FAIL or unsealed). Remedy inline: the scoped `{{docs_dir}}/scripts/plan-audit-brief.md` audit (the
 full Step 6b audit when there is no report), `qa/plan-audit.md` saved verbatim, the owner's decisions applied by an
-executor, `plan-audit --seal`, then phase a continues; owner away → handoff `Result: fail` · `Next phase: a`. A prompt with a SESSION line adds step 0b (`pwd` must be inside that
-session's workspace, else ⛔ STOP) and starts under rule D4: every wave in its `waits` is ✅ (`Depends on` merged AND
+executor, the scoped audit re-run by a fresh `adcm-toolkits:auditor` with its RETURN saved verbatim, `plan-audit --seal`, then phase a continues; owner away → handoff `Result: fail` · `Next phase: a`. A prompt with a SESSION line adds step 0b (`pwd` must be inside that
+session's workspace, else ⛔ STOP) and starts under rule D4: every wave in its `waits` is closed (✅ done, 🔀 merged or ⛔ superseded) (`Depends on` merged AND
 the previous wave of its own session merged; other sessions' open MRs never block); without the line, the previous wave's MR is merged. After every
 doc-sync, phases d and e re-check the whole plan (§2b) and re-audit stale later waves before closing. The seal covers every heading
 block naming the wave, these §7 phase prompts included, so planning runs plan-audit AFTER the §7 prompts are written and
@@ -584,37 +585,60 @@ Legacy brains (one prompt per wave) keep the `[PARTIAL]` logbook entry with its 
 
 | Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |
 |---|---|---|---|---|---|---|---|
-| **W1** | {{ids}} | — | {{skills}} | {{branch}} | Acme-Base | H1 | — |
-| **W2** | {{ids}} | ⚠ | {{skills}} | {{branch}} | Acme-Quoter | H2 | W1 |
+| **W1** | {{ids}} | — | {{skills}} | {{branch}} | Acme-Dev1 | H1 | — |
+| **W2** | {{ids}} | ⚠ | {{skills}} | {{branch}} | Acme-Dev2 | H2 | W1 |
 
-{{Sessions (optional). A single-session plan OMITS the Session and Milestone columns (and, in
-execute.md §5, the Sessions and Milestones tables): implicit mode, behaves as before. With the
-columns, EVERY wave carries a Session and a Milestone, done waves included. Both go immediately
-BEFORE `Depends on`. Session name = `<Project>-<Goal>` (also its folder name). Milestones are
-H1, H2, …; H0 is the implicit start. A wave belongs to the stage whose milestone closes it.}}
+{{Sessions (optional; canon: the skill's references/sessions.md). A plan for one developer OMITS the Session and Milestone
+columns and every block below: implicit mode, behaves as before. A session is ONE developer: an own folder with ALL the
+project's repos and an own local environment. Name `<Project>-Dev<N>`, devs counted from 1 (also its folder name); the `main` session
+works in the main clones and is Dev 1. Waves go to a session by continuity and load, never by repo or type; only real dependencies
+order sessions, and a cross-session dependency points to an earlier milestone. Shared files, migrations, lockfiles and
+CI/deploy config between sessions are allowed (rebase note below). Pending waves carry a Session and a Milestone, both
+immediately BEFORE `Depends on`; closed waves (done, merged, or superseded: tags supersed, superad, sustitu, reemplaz) need neither, are reported in H0, and a started wave never waits for the previous wave of its session; `session-plan --add-columns` adds the two columns to a map that lacks them; an `Env census ignore` quote line lists the globs of archived or legacy repos.
+Milestones are H1, H2, …; H0 is the implicit start. A wave belongs to the stage whose milestone closes it.}}
+
+> **Root:** ../../projects
 
 > **Max sessions:** {{n}}
 
 ### Sessions
 
-| Session | Goal | Repos | Workspace | Preview |
+| Session | Repos | Workspace | Preview |
+|---|---|---|---|
+| Acme-Dev1 | all | main | {{preview_key}} |
+| Acme-Dev2 | all | own | {{preview_key}} |
+
+### Session environment
+
+| Session | Dev | Dev shift | Stack shift | Project id |
 |---|---|---|---|---|
-| Acme-Base | {{goal}} | {{repo_a, repo_b}} | main | {{preview_key}} |
-| Acme-Quoter | {{goal}} | {{repo_a, repo_b}} | own | {{preview_key}} |
-| Acme-Docs | {{brain-only lane}} | — | — | — |
+| Acme-Dev1 | 1 | 0 | 0 | {{base project id}} |
+| Acme-Dev2 | 2 | 100 | 1000 | {{base project id}}-dev2 |
 
 ### Milestones
 
 | Milestone | Title | Exit |
 |---|---|---|
 | H1 | {{title}} | W1 merged |
-| H2 | {{title}} | W2, W3 merged |
+| H2 | {{title}} | W2 merged |
 
-{{Workspace: `own` (default) = `projects/<Session>/<repo>/`; `main` = the session stays in the main
-clones `projects/<repo>/`; AT MOST ONE session is `main` (on a re-plan, the one holding waves
-already started 🔄). A brain-only lane has `—` for Repos, Workspace and Preview (no MR: "merged"
-= wave ✅). Milestone Exit lists the waves that must be merged. Max sessions caps the sessions
-active in one stage. Omit this whole block (and the two columns above) in a single-session plan.}}
+{{Root: always written; the folder of the main clones, relative to the brain (`../../projects` in the standard
+container) or absolute. Workspace: `own` (default) = `<root>/<Session>/<repo>/`, its `.session-env` in `<root>/<Session>/`; `main` = the session stays
+in the main clones `<root>/<repo>/`; AT MOST ONE session is `main` (on a re-plan, the one holding waves already started 🔄).
+Repos `all` = every clone under the root. Max sessions = how many devs; it caps the sessions active in one stage. Milestone
+Exit lists the waves that must be merged. With Max sessions above 1: paste the `Env census` quote line that `env-census --brain
+<docs_dir>` prints right under Max sessions and replace the Session environment table with `env-census --table` (default rule:
+Dev = the dev's number, main shifts 0, own sessions k = 1, 2, … in table order with dev shift 100 x k, stack shift 1000 x k,
+project id `<base>-dev<N>`); a declared stack with hits adds the `env-census --wave`
+wave (`WENV-<n>`, `--id` overrides; paste its five labelled blocks where each says and render its section 7 prompt from `wave-prompt.tmpl`) as the first wave of the first open milestone, in the main session, plus its `Env wave` quote line, and every own-session
+wave that migrates or resets depends on it; no local stack, no wave. Omit this whole block (and the two columns above) for one developer.}}
+
+> **Rebase between sessions.** When another session's MR merges, the wave branch is rebased before going on: at the start of
+> phase a, before opening the MR and before every MR update, `git fetch origin` and, if `origin/<base>` is not an ancestor of
+> HEAD, `git rebase origin/<base>` ON THE WAVE BRANCH (never on main; merge-guard allows it there), then `git push
+> --force-with-lease` for a branch already pushed. Own migrations are re-stamped after the last merged one, the test suite is
+> renumbered and reset + DoD repeat on the session's own stack; shared files keep both changes. After a rebase the DoD runs
+> again. Claude still never merges.
 
 ## 6. Attack checklists (adversarial verification per gate)
 

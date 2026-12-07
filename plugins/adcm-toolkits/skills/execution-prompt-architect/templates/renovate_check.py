@@ -2,7 +2,7 @@
 """renovate_check.py - what does an existing brain lack against the current execution protocol?
 
 Reads <brain>/execute.md, task.md, artifacts.json, scripts/ and map/ and reports, block by block, whether the
-brain carries the current protocol (adcm-toolkits 0.25.2) or what a renovation has to add. Read-only,
+brain carries the current protocol (adcm-toolkits 0.26.0) or what a renovation has to add. Read-only,
 stdlib only, Python >= 3.8, deterministic (no clock, stable ordering, UTF-8 stdout). The only write is
 --copy-scripts; execute.md, task.md, the registry and any memory/CLAUDE.md note are corrected by an executor
 from this report, never by this script.
@@ -30,7 +30,7 @@ Usage
                     stats, text
 
 Blocks (ok | missing | partial | outdated | needed | n/a)
-  SCRIPTS    the fifteen files of scripts/ (since 0.25.0 also session_plan.py and brain_lock.py, which
+  SCRIPTS    the sixteen files of scripts/ (since 0.25.0 also session_plan.py and brain_lock.py, since 0.26.0 env_census.py, which
              are siblings: prompts-regen.py exits 1 without session_plan.py; status_digest.py falls back to
              the single-session output; session_workspace.py is never copied to a brain); a copy that differs from its
              template is `outdated` when its sha256 is in script-releases.json (next to the templates: an untouched copy
@@ -99,13 +99,13 @@ import shutil
 import sys
 import unicodedata
 
-__version__ = "0.25.2"
+__version__ = "0.26.0"
 TARGET = __version__
 
 SCRIPTS = ("status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl",
            "prompts-regen.py", "prompts-html.tmpl", "courier_preflight.py", "plan_audit.py", "docsync_apply.py",
            "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md", "spend_report.py",
-           "session_plan.py", "brain_lock.py")
+           "session_plan.py", "brain_lock.py", "env_census.py")
 RELEASES = "script-releases.json"
 TABLE_WARN = 'review: %s missing or unreadable next to the templates → every differing copy reads as custom' % RELEASES
 CACHE_MARK = "plugins" + "/cache/"  # built from parts: this file must not trip its own cache-dep check
@@ -131,9 +131,11 @@ RETIRED_RX = re.compile(RETIRED.replace("-", "-?"), re.I)
 DOCS_ES = ("propuesta-ejecutiva.md", "plan-maestro.md", "plan-detallado.md")
 KNOWN = "✅⛔⏸🔄☐🔀🔬"
 DONE = "✅🔀"
+SUPERSEDED = re.compile(r'supersed|superad|sustitu|reemplaz')  # same words as session_plan.SUPERSEDED
 FE0F = "\ufe0f"
 MAX_BYTES = 20 * 1024 * 1024
 MAX_LINES = 40
+SESSIONS_OFFER = 6  # open waves from which an implicit-session brain gets the "plan sessions" notice
 
 SECTION_KINDS = (  # first match wins, so the logbook is never mistaken for a pending list
     ("log", r"(?:logbook|bitacora)\b|log$"),
@@ -264,7 +266,7 @@ def wave_header(row):
     h = [norm(plain(c)) for c in row]
     col = lambda rx: next((i for i, x in enumerate(h) if re.match(rx, x)), None)
     wave = col(r'.*\b(?:wave|ola)\b')
-    return None if wave is None else {'wave': wave, 'status': col(r'(?:status|estado)')}
+    return None if wave is None else {'wave': wave, 'status': col(r'(?:status|estado)'), 'session': col(r'(?:session|sesion)')}
 
 
 def wave_row(c, ix, n):
@@ -336,15 +338,19 @@ def read_task(text):
     """Wave rows, pending-section shape and logbook facts of a task.md (fences and comments ignored)."""
     lines = strip_comments(text)
     secs = sections(lines)
-    rows, ids = [], set()
+    rows, ids, sessions, superseded = [], set(), False, set()
     for chunk in [lines[s['start'] + 1:s['end']] for s in secs if s['kind'] == 'waves'] or [lines]:
         for tb in tables(chunk):
             ix = wave_header(tb[0]) if len(tb) > 1 else None
+            sessions = sessions or bool(ix and ix['session'] is not None)
             for c in (tb[1:] if ix else []):
                 r = wave_row(c, ix, len(tb[0]))
                 if r and r[0] not in ids:
                     ids.add(r[0])
                     rows.append(r)
+                    st = c[ix['status']] if ix['status'] is not None and len(c) == len(tb[0]) else ''
+                    if r[1] == '⛔' and SUPERSEDED.search(norm(st)):  # session_plan's closed rule: a superseded wave is closed
+                        superseded.add(r[0])
     canon = next((s for s in secs if s['level'] == 2 and re.match(r'dod-human pending\b', s['heading'], re.I)), None)
     legacy = next((s for s in secs if s['kind'] == 'pending'), None)
     pend = canon or legacy
@@ -368,7 +374,7 @@ def read_task(text):
         later = up or not down
         e = entries[max(range(len(entries)), key=lambda p: (keys[p], p if later else -p))]
         has_next = any(NEXT_LABEL.search(ln) for ln in lines[e['i'] + 1:e['end'] + 1])
-    return {'rows': rows, 'entries': len(entries), 'has_next': has_next,
+    return {'rows': rows, 'superseded': superseded, 'sessions': sessions, 'entries': len(entries), 'has_next': has_next,
             'shape': 'canonical' if canon else 'legacy' if legacy else 'missing', 'heading': pend['heading'] if pend else None}
 
 
@@ -504,9 +510,12 @@ def review(tdir, lang):
     exe, protocol, ctx = {'state': 'n/a', 'markers': None}, {'found': None, 'inferred': 'unknown'}, read_context([])
     if ex is not None:
         exe, protocol, ctx, counts = read_execute(ex, dict(rows))
-    tsk = ({'state': 'n/a', 'shape': None, 'heading': None, 'last_entry_has_next': False} if task is None else
+    tsk = ({'state': 'n/a', 'shape': None, 'heading': None, 'last_entry_has_next': False,
+            'sessions_implicit': False, 'open_waves': 0} if task is None else
            {'state': 'missing' if task['shape'] == 'missing' else 'ok', 'shape': task['shape'],
-            'heading': task['heading'], 'last_entry_has_next': task['has_next']})
+            'heading': task['heading'], 'last_entry_has_next': task['has_next'],
+            'sessions_implicit': bool(rows) and not task['sessions'],  # notice only: never in `needed`
+            'open_waves': sum(g not in DONE and w not in task['superseded'] for w, g in rows)})
     blocks = {'artifacts': read_artifacts(os.path.join(tdir, 'artifacts.json'), lang, [w for w, _ in rows]),
               'execute': exe, 'task': tsk, 'map': map_block(tdir, ctx), 'context': ctx}
     stats = {'execute_lines': counts.pop('execute_lines')}
@@ -843,6 +852,8 @@ def render(brain, module, args, p, b, mods, inv, stats, needed):
             ru['state'], ru['memory_dir'] or 'none', ru['claude_files'], len(ru['findings']), fx, len(ru['findings']) - fx))
         rules_l = ['  %s:%d %s — %s' % (f['file'], f['line'], f['id'], f['snippet']) for f in ru['findings'][:6]]
         rules_l += ['  … +%d more (use --json)' % (len(ru['findings']) - 6)] if len(ru['findings']) > 6 else []
+    sess_l = (['  · review: sessions implicit · %d open waves → offer the owner "planifica sesiones" (plan sessions)' % t['open_waves']]
+              if t['sessions_implicit'] and t['open_waves'] >= SESSIONS_OFFER else [])  # notice only: never in `needed`
     hook_l = hook_lines(b['hooks'])
     mp = b['map']
     if mp['state'] == 'n/a':
@@ -866,7 +877,7 @@ def render(brain, module, args, p, b, mods, inv, stats, needed):
         inv_l = ['INVARIANTS ' + fmt(inv, stats)] + ['INVARIANTS %s %s' % (m['module'], fmt(m['invariants'], m['stats'])) for m in mods]
     last = 'RENOVATE: needed(%s)' % ','.join(needed) if needed else 'RENOVATE: up-to-date'
     head = lambda: pre + rows_l + rev_l + mid[:1] + exe_l + mid[1:] + rules_l + hook_l + [map_line] + map_l + after + mod_l
-    fits = lambda: len(head() + inv_l) + 1 <= MAX_LINES
+    fits = lambda: len(head() + inv_l + sess_l) + 1 <= MAX_LINES
     if not fits() and (rows_l or rev_l):  # shed order: registry rows (+ the review line), reviewer/hook/map advice, module lines, RULES findings, module INVARIANTS (the root one stays)
         rows_l = ['  … %d rows without regen (use --json)' % len(rows_l)] if rows_l else []
         rev_l = []
@@ -877,9 +888,9 @@ def render(brain, module, args, p, b, mods, inv, stats, needed):
     if not fits() and rules_l:
         rules_l = ['  … %d findings (use --json)' % len(ru['findings'])]
     if not fits():
-        room = MAX_LINES - len(head()) - 1
+        room = MAX_LINES - len(head()) - len(sess_l) - 1
         inv_l = inv_l[:room - 1] + ['INVARIANTS … %d module lines not shown (use --json)' % (len(inv_l) - room + 1)]
-    return head() + inv_l + [last]
+    return head() + inv_l + sess_l + [last]
 
 
 def emit(args, data, lines, code):

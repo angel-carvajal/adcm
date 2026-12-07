@@ -45,6 +45,10 @@ Rules when instantiating:
 - Budget per prompt: a ≤170 lines, b–e ≤90 lines each, before the SCOPE and checklist content is inlined.
 - `{{MAINTHREAD}}` `{{MAP}}` `{{SKILLSYNC}}` `{{SMOKE}}` `{{POSTPROD}}` are doc-sync markers (docsync-brief.md): copy them
   literally, never fill them here.
+- Sessions (a SESSION line; canon: references/sessions.md): a session is one developer. In an own session's prompt, ports, URLs,
+  paths and container names come from the session variables (the `ENV:` line, `.session-env`: `SESSION_DEV_SHIFT`,
+  `SESSION_STACK_SHIFT`, `SESSION_PROJECT_ID`), never the fixed values of the main clone. With a `REBASE:` line (two or more
+  sessions), phase a carries step 3b and the rebase before the MR, and phase c the rebase before its push; without it, drop them.
 - Write for the orchestrator at high effort: dense, precise, zero ambiguity, no filler. Must still run on any model.
 - Generate in the user's language; keep ALL section names in English (incl. VISUAL CHECK, PHASE CLOSE).
 -->
@@ -60,13 +64,14 @@ only re-planning trigger is a diverging census. This prompt is self-contained: n
    exit 0 before any code. Exit 2 = this wave's plan changed since the seal; exit 1 = missing, FAIL or unsealed. Remedy
    inline: ONE `adcm-toolkits:auditor` runs `{{docs_dir}}/scripts/plan-audit-brief.md` in scoped mode on {{Wx}} (no report
    yet: the full Step 6b audit); save its RETURN verbatim to `{{docs_dir}}/qa/plan-audit.md`; {{owner}} decides each
-   contradiction; ONE `sonnet` executor applies the decisions and runs `plan-audit --brain {{docs_dir}} --seal`; re-check, then
+   contradiction; ONE `sonnet` executor applies the decisions, a fresh `adcm-toolkits:auditor` re-runs the scoped audit and the main session saves its RETURN verbatim, then `plan-audit --brain {{docs_dir}} --seal` runs; re-check, then
    continue. {{owner}} must decide and is away → handoff `Result: fail` · `Next phase: a` (never `none`) and stop.
-0b. SESSION line (the 2nd line of this prompt; none → skip this step): `pwd` outside that session's workspace → ⛔ STOP and report. The `cwd` on the line is per wave, so test that `pwd` is INSIDE the workspace (own session: `<root>/<Session>/`; `main`: the session's main clones; brain-only lane: the brain), never that it equals the `cwd`.
+0b. SESSION line (the 2nd line of this prompt; none → skip this step): `pwd` outside that session's workspace → ⛔ STOP and report. The `cwd` on the line is per wave, so test that `pwd` is INSIDE the workspace (own session: `<root>/<Session>/`; `main`: the session's main clones), never that it equals the `cwd`. Own session: the `ENV:`
+   line (3rd) names its `.session-env`; every local port, URL and container of this wave comes from it.
 1. Load the skill `{{project_context_skill}}`. {{Wave-specific preamble: extra skills, repos to open, state assumptions
    and what to do if one fails.}}
-2. PRECONDITION (omit on the first wave). With a SESSION line: every wave in its `waits` is ✅ (MR merged; `status-digest --brain {{docs_dir}}
-   --session <S>` lists this wave ready); a brain-only lane has no MR, so merged = the wave is ✅. Without a SESSION line: the previous
+2. PRECONDITION (omit on the first wave). With a SESSION line: every wave in its `waits` is closed (✅ done, 🔀 merged or ⛔ superseded) (MR merged; `status-digest --brain {{docs_dir}}
+   --session <S>` lists this wave ready). Without a SESSION line: the previous
    wave's MR is merged — `glab mr view {{prev_branch}} --output json` → `merged`, or `gh pr view {{prev_branch}} --json state,mergedAt` →
    `MERGED`; fallback `git fetch && git merge-base --is-ancestor {{prev_branch}} origin/{{base_branch}}` (false "not merged" after a
    squash or a deleted branch). Not merged → ⛔ stop, leave the DoD-human `MR !N reviewed and merged`, never merge it yourself.
@@ -76,6 +81,12 @@ only re-planning trigger is a diverging census. This prompt is self-contained: n
 3a. {{UI waves only:}} after step 3 passes and before any executor, AskUserQuestion once: MR evidence `screenshots | video | both | none`
    (rule: `references/orchestrator-rule.md` "MR evidence"; warn that a dev server on a prod DB cannot be detected). Record `Evidence: <answer>`
    for the handoff; ≠ none → each executor-frontend brief gets the EVIDENCE line. Never re-ask in phases b-e.
+3b. {{REBASE line only:}} REBASE between sessions, before any executor: in every repo the wave touches, on the wave branch (never on
+   {{base_branch}}), `git fetch origin`; `git merge-base --is-ancestor origin/{{base_branch}} HEAD` exit 1 = another session's MR merged →
+   `git rebase origin/{{base_branch}}` (conflict: resolve, `git add <files>`, `git rebase --continue`; ONE executor brief when it needs
+   edits). Own migrations: re-stamp each after the last merged one, renumber the test suite, repeat reset + DoD on THIS session's stack
+   (`.session-env`). Shared files keep both changes. After a rebase the DoD runs again. Never `git pull origin {{base_branch}}` (it merges);
+   a pushed branch goes up with `git push --force-with-lease`. merge-guard allows all of this off main; Claude never merges.
 
 # GOAL — Wave {{Wx}}: {{task_titles}}
 Work EXACTLY the tasks {{IDs}} (specs: `{{docs_dir}}/detailed-plan.md` §{{section}}; the executors read them in full, you
@@ -190,7 +201,8 @@ executors. Pure orchestrator (`references/orchestrator-rule.md`): only ≤~20-li
 # GUARDRAILS & PHASE CLOSE
 Touch nothing outside {{IDs}} ({{explicit allowed paths}}); the SCOPE manifest IS the scope. No secrets in code, commits
 or logs. Side tasks that surface mid-run (a memory-index warning, a stray cleanup) are queued in the handoff Notes and done at the close, never mid-run. {{Wave-specific hard limits and the master-plan §8 inviolable decisions this wave could violate.}}
-When the simplify pass ran and the FULL DoD-auto is green AFTER it: push `{{branch_name}}`, open the MR (pipeline green; UI wave with Evidence ≠ none: description with `## Evidencia`, filled by `mr-evidence run`),
+When the simplify pass ran and the FULL DoD-auto is green AFTER it: {{REBASE line only: repeat step 3b and, if it rebased, the FULL
+DoD-auto;}} push `{{branch_name}}` (`--force-with-lease` after a rebase), open the MR (pipeline green; UI wave with Evidence ≠ none: description with `## Evidencia`, filled by `mr-evidence run`),
 leave it UNASSIGNED (phase d assigns it to `{{reviewer_handle}}`) and NEVER merge it. Run `spend-report --phase a` (no plugin: `python3 {{docs_dir}}/scripts/spend_report.py --phase a`) and copy its line 1 (after `Spend: `) into the handoff's `Spend:` label. Then write the handoff
 `{{docs_dir}}/handoffs/{{Wx}}-<nn>-a.md` from `{{docs_dir}}/scripts/handoff.md.tmpl` (nn = next free number): Result,
 `Next phase: {{b | d (NO-gate plain)}}`, branch/MR, DoD sha, checkpoint sha, Open, every agent line, the `DoD recipe:` and `Traps:` labels, the `Evidence:` label, the logbook notes
@@ -260,7 +272,8 @@ ladder sonnet → opus → you}}. No new simplify pass: these are targeted fixes
 - RETURN: per finding: id · root cause in one line · diff summary · repro before/after · open questions.
 DoD-auto (YOU run it in full after the fixes are integrated):
 - [ ] {{copied from phase a}}
-Then commit (`fix({{scope}}): … Refs: <IDs>`), push, pipeline green; the fix touches UI and the handoff `Evidence:` ≠ none → `mr-evidence run --spec qa/evidence/{{Wx}}.json --mode <answer> --mr <N> --note` (no re-ask). A finding left unfixed → `Result: partial` with it
+Then commit (`fix({{scope}}): … Refs: <IDs>`); {{REBASE line only: before every MR update, `git fetch origin` and, when
+`origin/{{base_branch}}` moved, rebase as in phase a step 3b and re-run the FULL DoD-auto;}} push, pipeline green; the fix touches UI and the handoff `Evidence:` ≠ none → `mr-evidence run --spec qa/evidence/{{Wx}}.json --mode <answer> --mr <N> --note` (no re-ask). A finding left unfixed → `Result: partial` with it
 under Open; a finding the executor disputes → Open with its reason, for the next auditor to judge.
 PHASE CLOSE: run `spend-report --phase c` (no plugin: `python3 {{docs_dir}}/scripts/spend_report.py --phase c`), then write `{{docs_dir}}/handoffs/{{Wx}}-<nn>-c.md` from `{{docs_dir}}/scripts/handoff.md.tmpl` (line 1 of the spend report → `Spend:`; fill `DoD recipe:` and `Traps:`) — Result, `Next phase:
 {{b | d (advisory)}}`, State = fix commit sha + DoD green, Open, the agent and escalation lines. Then one `PushNotification`
@@ -298,7 +311,7 @@ AGENT BUDGET: max 20 in this session (normally 3): the doc-sync executor, {{the 
    the line). Exit 0 → continue. Exit 2 → the doc-sync changed LATER, not-started waves: ONE `adcm-toolkits:auditor` runs
    `{{docs_dir}}/scripts/plan-audit-brief.md` in scoped mode on the stale waves now; save its RETURN verbatim to
    `{{docs_dir}}/qa/plan-audit.md`; ask {{owner}} about every contradiction; ONE `sonnet` executor applies the decisions,
-   runs `plan-audit --brain {{docs_dir}} --seal`, then `brain-lock commit`. This phase does not close until the check exits 0.
+   a fresh `adcm-toolkits:auditor` re-runs the scoped audit and the main session saves its RETURN verbatim, then `plan-audit --brain {{docs_dir}} --seal` runs, then `brain-lock commit`. This phase does not close until the check exits 0.
    Cannot finish after the handoff was written (owner away, session ends) → rewrite that handoff as `Result: partial` ·
    `Next phase: d` before stopping.
 7. DELIVERY — only after B pushed: load `adcm-toolkits:artifact-courier` and spawn one `adcm-toolkits:courier` per batch
@@ -357,7 +370,7 @@ one courier per batch when needed.
    the line). Exit 0 → continue. Exit 2 → the doc-sync changed LATER, not-started waves: ONE `adcm-toolkits:auditor` runs
    `{{docs_dir}}/scripts/plan-audit-brief.md` in scoped mode on the stale waves now; save its RETURN verbatim to
    `{{docs_dir}}/qa/plan-audit.md`; ask {{owner}} about every contradiction; ONE `sonnet` executor applies the decisions,
-   runs `plan-audit --brain {{docs_dir}} --seal`, then `brain-lock commit`. This phase does not close until the check exits 0.
+   a fresh `adcm-toolkits:auditor` re-runs the scoped audit and the main session saves its RETURN verbatim, then `plan-audit --brain {{docs_dir}} --seal` runs, then `brain-lock commit`. This phase does not close until the check exits 0.
    Cannot finish after the handoff was written (owner away, session ends) → rewrite that handoff as `Result: partial` ·
    `Next phase: e` before stopping.
 8. {{If a tailnet preview ran: `tailnet-preview down <slug> --apply` (the session clone's profile).}} DELIVERY: one `adcm-toolkits:courier` per batch

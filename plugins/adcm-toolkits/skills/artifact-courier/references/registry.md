@@ -76,8 +76,8 @@ what a re-issue on an account the registry did not know creates.
 | `new` | The row has no `url`. |
 | `fresh` | `sha256` equals the file's hash, or `published_at` is not older than the file's mtime — and no source is newer than the HTML. |
 | `regen-due` | Would be fresh, but a source is newer than the HTML. With `regen`: the courier runs it, then publishes by size; without: REGEN reads `needs-regen`. |
-| `stale-reissue>600KB` | Not fresh and `max(size, published_bytes)` is above `--threshold-kb`. |
-| `stale-inplace` | Any other not-fresh row. A row with no seal is stale; the first run seals it. |
+| `stale-reissue>600KB` | Not fresh and `max(size, published_bytes)` is above `--threshold-kb`, on `--surface artifact` (default, the `Artifact` tool). With `--surface mcp` (the `claude-artifacts` server: bytes go from disk) such a row is `stale-inplace` and keeps its URL. |
+| `stale-inplace` | Any other not-fresh row (on `--surface mcp`, also a big one). A row with no seal is stale; the first run seals it. |
 | `other-account` | `--account NAME` was given, NAME ≠ `active_account` and the row has no `url_NAME`: not published unless the brief says `REISSUE ON OTHER ACCOUNT: yes`. |
 
 REGEN column: `regen: <cmd>` when the row has `regen`; `regen (due): <cmd>` when it has `regen` and

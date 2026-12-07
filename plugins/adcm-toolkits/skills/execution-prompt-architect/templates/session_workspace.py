@@ -6,7 +6,8 @@ Usage:
 
 Reads the lanes of the brain with session_plan (a sibling module) and manages `<root>/<Session>/<repo>/`, where
 <root> is the container's `projects/` folder. The owner runs it himself (`!` in a session); it is NOT copied into the brain.
-Without --apply only the plan is printed and nothing on disk changes.
+Without --apply only the plan is printed and nothing on disk changes; a problem that --apply would refuse on (a main
+clone with no pre-push hook) is marked `would refuse` in the plan, printed once, and the exit is 1 after the plan.
 
   --create  per repo of the session: a full clone of the main clone's origin URL (fallback: local clone + `remote set-url`);
             copies local user.name/user.email, core.hooksPath and .git/hooks/pre-push (the main clone must have a pre-push
@@ -20,7 +21,12 @@ Without --apply only the plan is printed and nothing on disk changes.
   --status  branch, dirty, ahead/behind, hook, identity, symlink and memory link per repo.
   --remove  refuses on anything dirty (git-ignored content never blocks; it is listed per repo and goes with the folder),
             commits not pushed, a branch with no upstream, or a top-level entry other than the session's repos;
-            otherwise deletes ONLY `<root>/<Session>/` and the README row (same brain-lock commit).
+            otherwise deletes ONLY `<root>/<Session>/` (with its .session-env and SESSION-ENV.md) and the README row
+            (same brain-lock commit).
+After the clones, --create writes `<root>/<Session>/.session-env` (SESSION_NAME, SESSION_DEV, SESSION_DEV_SHIFT,
+SESSION_STACK_SHIFT, SESSION_PROJECT_ID, SESSION_PREVIEW, from the session's `env` in session_plan) and a short
+SESSION-ENV.md beside it on how that dev starts an own stack; both sit outside every repo, are rewritten only when
+they differ and are shown by --status. No environment row: a warning, no file. It never starts containers.
 A session whose Workspace is `main` or that has no repos creates nothing. Claude Code only honours the memory setting
 after the folder is trusted once.
 Exit codes: 0 ok · 1 error or refusal · 64 usage · 75 brain lock timeout.
@@ -43,6 +49,7 @@ except ImportError as exc:
     sys.exit(1)
 
 SETTINGS = os.path.join('.claude', 'settings.local.json')
+ENV_FILE, ENV_DOC = '.session-env', 'SESSION-ENV.md'
 MEMORY_KEY = 'autoMemoryDirectory'
 TRUST = ('Trust: open each new folder in Claude Code once and accept the trust dialog; '
          'the memory link takes effect only after that.')
@@ -159,8 +166,9 @@ def copy_file(src, dst):
 
 
 class Ctx:
-    def __init__(self, apply, root, session, repos, brain):
+    def __init__(self, apply, root, session, repos, brain, env=None, preview=None):
         self.apply, self.root, self.session, self.repos, self.brain = apply, root, session, repos, brain
+        self.env, self.preview = env, preview
         self.base = os.path.join(root, session)
 
     def act(self, text, fn=None):
@@ -171,18 +179,20 @@ class Ctx:
 
 # ---------------------------------------------------------------- create
 def preflight(ctx):
-    errs = []
+    """({repo: problem}, set of repos whose problem blocks the plan itself); each problem once."""
+    errs, hard = {}, set()
     base = os.path.realpath(ctx.base)
     for r in ctx.repos:
         main = os.path.join(ctx.root, r)
         if os.path.dirname(os.path.realpath(os.path.join(ctx.base, r))) != base:
-            errs.append('%s: destination is outside %s' % (r, ctx.base))
-            continue
-        if not os.path.isdir(gitdir(main)):
-            errs.append('%s: main clone not found at %s' % (r, main))
+            errs[r] = '%s: destination is outside %s' % (r, ctx.base)
+            hard.add(r)
+        elif not os.path.isdir(gitdir(main)):
+            errs[r] = '%s: main clone not found at %s' % (r, main)
+            hard.add(r)
         elif not main_hook(main):
-            errs.append('%s: the main clone has no pre-push hook (.git/hooks/pre-push or core.hooksPath): install it first' % r)
-    return errs
+            errs[r] = '%s: the main clone has no pre-push hook (.git/hooks/pre-push or core.hooksPath): install it first' % r
+    return errs, hard
 
 
 def clone(ctx, main, dest):
@@ -206,6 +216,10 @@ def clone(ctx, main, dest):
 def create_repo(ctx, repo):
     main, dest = os.path.join(ctx.root, repo), os.path.join(ctx.base, repo)
     say('%s:' % repo)
+    if repo in ctx.errs:  # dry run only: --apply refuses before any repo is touched
+        say('  would refuse: ' + ctx.errs[repo])
+        if repo in ctx.hard:
+            return 0
     exists = os.path.isdir(gitdir(dest))
     if os.path.lexists(dest) and not exists and (not os.path.isdir(dest) or os.listdir(dest)):
         say('error: %s exists and is not a clone' % dest)
@@ -357,10 +371,83 @@ def commit_readme(ctx, change, msg):
         return 75
 
 
+def env_values(ctx):
+    """[(name, value)] of the session's environment, or None without a complete environment row."""
+    e = ctx.env or {}
+    if any(e.get(k) is None for k in ('dev', 'dev_shift', 'stack_shift', 'project_id')):
+        return None
+    return [('SESSION_NAME', ctx.session), ('SESSION_DEV', e['dev']), ('SESSION_DEV_SHIFT', e['dev_shift']),
+            ('SESSION_STACK_SHIFT', e['stack_shift']), ('SESSION_PROJECT_ID', e['project_id']),
+            ('SESSION_PREVIEW', ctx.preview or '')]
+
+
+def env_texts(ctx, vals):
+    """{file name: content} of .session-env and SESSION-ENV.md."""
+    v = dict(vals)
+    env = ('# Written by session-workspace for session %s; not versioned, rewritten by --create.\n' % ctx.session
+           + ''.join('%s=%s\n' % kv for kv in vals))
+    doc = '\n'.join([
+        '# Session environment · %s (dev %s)' % (ctx.session, v['SESSION_DEV']), '',
+        'This folder is one developer\'s workspace: full clones of %s. Its local environment is its own:' % ', '.join(ctx.repos), '',
+        '| Variable | Value |', '|---|---|',
+        '| SESSION_DEV | %s |' % v['SESSION_DEV'],
+        '| SESSION_DEV_SHIFT | %s (dev-server ports = base port + shift) |' % v['SESSION_DEV_SHIFT'],
+        '| SESSION_STACK_SHIFT | %s (local stack ports = base port + shift) |' % v['SESSION_STACK_SHIFT'],
+        '| SESSION_PROJECT_ID | %s (local stack project id and container names) |' % v['SESSION_PROJECT_ID'],
+        '| SESSION_PREVIEW | %s |' % (v['SESSION_PREVIEW'] or '—'), '',
+        'Start your own stack, from a repo of this folder:', '',
+        '1. `set -a; . ../%s; set +a` loads the values into the shell.' % ENV_FILE,
+        '2. Start the stack with the project\'s own command (for example `supabase start` or `docker compose up -d`). '
+        'The repo scripts read the `SESSION_` variables once the environment-per-session wave is merged '
+        '(`env-census --brain <docs_dir> --expect-zero` says whether they do), so ports and containers are this dev\'s.',
+        '3. Stop it the same way. The main clones keep the base values.', '',
+        'A prompt or script that needs a shifted value writes it in these standard forms:', '',
+        '- dev-server port: `$((<base port> + SESSION_DEV_SHIFT))`',
+        '- local stack port: `$((<base port> + SESSION_STACK_SHIFT))`',
+        '- local stack project id and container names: `${SESSION_PROJECT_ID}`', '',
+        'session-workspace never starts containers and never edits a versioned file; `%s` and this file go with `--remove`.' % ENV_FILE, ''])
+    return {ENV_FILE: env, ENV_DOC: doc}
+
+
+def write_env(ctx):
+    vals = env_values(ctx)
+    if vals is None:
+        warn('session %s has no environment row (### Session environment): %s not written' % (ctx.session, ENV_FILE))
+        return
+    for name, text in env_texts(ctx, vals).items():
+        path = os.path.join(ctx.base, name)
+        cur = None
+        if os.path.isfile(path):
+            with open(path, encoding='utf-8') as fh:
+                cur = fh.read()
+        if cur == text:
+            continue
+
+        def go(path=path, text=text):
+            with open(path, 'w', encoding='utf-8') as fh:
+                fh.write(text)
+        ctx.act('write %s' % os.path.join(ctx.session, name), go)
+
+
+def env_status(ctx):
+    vals = env_values(ctx)
+    if vals is None:
+        return 'env: no environment row'
+    path = os.path.join(ctx.base, ENV_FILE)
+    if not os.path.isfile(path):
+        return 'env: %s missing (run --create --apply)' % ENV_FILE
+    with open(path, encoding='utf-8') as fh:
+        ok = fh.read() == env_texts(ctx, vals)[ENV_FILE]
+    v = dict(vals)
+    return 'env: %s %s · dev %s · dev shift %s · stack shift %s · project %s' % (
+        ENV_FILE, 'ok' if ok else 'differs from the plan (run --create --apply)', v['SESSION_DEV'],
+        v['SESSION_DEV_SHIFT'], v['SESSION_STACK_SHIFT'], v['SESSION_PROJECT_ID'])
+
+
 def do_create(ctx):
-    errs = preflight(ctx)
-    if errs:
-        for e in errs:
+    ctx.errs, ctx.hard = preflight(ctx)
+    if ctx.errs and ctx.apply:
+        for e in ctx.errs.values():
             say('error: ' + e)
         return 1
     say('session %s: %d repo(s) -> %s%s' % (ctx.session, len(ctx.repos), ctx.base, '' if ctx.apply else ' (plan only: add --apply)'))
@@ -368,11 +455,12 @@ def do_create(ctx):
     ctx.unprotected = False
     if any(create_repo(ctx, r) for r in ctx.repos):
         return 1
+    write_env(ctx)
     rc = commit_readme(ctx, lambda t: upsert_row(t, ctx.session, ctx.repos),
                        'docs: workspace row for session %s' % ctx.session) or int(ctx.unprotected)
     say(TRUST)
     say('config dir used: ' + config_dir())
-    return rc
+    return rc or int(bool(ctx.errs))
 
 
 # ---------------------------------------------------------------- status
@@ -399,6 +487,7 @@ def do_status(ctx):
             ('ahead %s behind %s' % (ab[1], ab[0])) if len(ab) == 2 else 'no upstream',
             'ok' if main_hook(dest) else 'missing',
             'ok' if ident else 'differs', sym, mem))
+    say(env_status(ctx))
     return bad
 
 
@@ -416,7 +505,7 @@ def refusals(ctx):
     if os.path.islink(ctx.base):
         return ['%s is a symlink' % ctx.base]
     for n in sorted(os.listdir(ctx.base)):
-        if n not in ctx.repos:
+        if n not in ctx.repos and not (n in (ENV_FILE, ENV_DOC) and os.path.isfile(os.path.join(ctx.base, n))):
             out.append('%s: not created by session-workspace' % n)
     for r in ctx.repos:
         main, dest = os.path.join(ctx.root, r), os.path.join(ctx.base, r)
@@ -502,12 +591,12 @@ def main(argv=None):
             args.session, root, {'status': 'report'}.get(args.mode, args.mode)))
         return 0
     if not ses['repos']:
-        print('session %s has no repos (brain-only lane): no workspace' % args.session)
+        print('session %s has no clones under the root: no workspace' % args.session)
         return 0
     if not os.path.isdir(root):
         print('error: projects folder not found: %s' % root)
         return 1
-    ctx = Ctx(args.apply, root, args.session, ses['repos'], brain)
+    ctx = Ctx(args.apply, root, args.session, ses['repos'], brain, ses.get('env'), ses.get('preview'))
     return {'create': do_create, 'status': do_status, 'remove': do_remove}[args.mode](ctx)
 
 

@@ -15,6 +15,7 @@ courier which rows need work:
                      REGEN column says needs-regen. A stale row with newer sources keeps its
                      stale state (REGEN column "regen (due)" or "needs-regen")
   stale-reissue>NKB  not fresh and max(file size, published_bytes) is above the threshold
+                     (only with --surface artifact, the default; with --surface mcp such a row is stale-inplace)
   stale-inplace      anything else that is not fresh (republish to the same url)
 
 Batches (--batches, also in --summary): every non-fresh row lands in exactly one batch,
@@ -51,7 +52,7 @@ flag the line is exactly the one status_digest.py has always read).
 
 Usage
   courier_preflight.py <docs_dir|artifacts.json> [--module REL]... [--only F,F]
-                       [--threshold-kb 600] [--batch-kb 400] [--page-kb 60] [--account NAME|auto]
+                       [--surface artifact|mcp] [--threshold-kb 600] [--batch-kb 400] [--page-kb 60] [--account NAME|auto]
                        [--summary | --batches | --block-only [--include-hidden]]
   courier_preflight.py <docs_dir> --mark-published FILE URL VERSION
                        [--previous-url OLD] [--reason TEXT] [--account NAME]
@@ -97,7 +98,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
-__version__ = "0.25.2"
+__version__ = "0.26.0"
 
 REGISTRY_CANDIDATES = ("artifacts.json", "ai/ai-brain/artifacts.json", "ai-brain/artifacts.json")
 DEFAULT_MARKERS = ("task.md", "execute.md", "detailed-plan.md")
@@ -321,7 +322,7 @@ def needs_regen_text(file_, abs_file=None):
 
 # --------------------------------------------------------------------------- analysis
 
-def analyse(reg_dir, data, threshold_kb, account=None):
+def analyse(reg_dir, data, threshold_kb, account=None, surface="artifact"):
     markers = normalize_markers(data.get("close_markers"))
     acct = other_account(data, account)
     limit = threshold_kb * KB
@@ -353,7 +354,7 @@ def analyse(reg_dir, data, threshold_kb, account=None):
                 state = "fresh"
             elif pub is not None and pub >= mtime:
                 state = "fresh"
-            elif max(size, pb) > limit:
+            elif surface == "artifact" and max(size, pb) > limit:
                 state = "stale-reissue>%gKB" % threshold_kb
             else:
                 state = "stale-inplace"
@@ -447,7 +448,7 @@ def report(args):
     data = load_registry(reg)
     account, auto = resolve_account(data, args.account)
     acct = other_account(data, account)
-    rows = analyse(reg_dir, data, args.threshold_kb, account)
+    rows = analyse(reg_dir, data, args.threshold_kb, account, args.surface)
 
     # Link block: module filter only (mirrors the guard's per-module block).
     block_rows = rows
@@ -866,6 +867,10 @@ def main():
                    help="only rows of this module (relative to the docs dir; '.' = root); repeatable")
     p.add_argument("--only", action="append", default=[], metavar="F,F", help="only these registry files (narrows the work table, the batches and the link block)")
     p.add_argument("--threshold-kb", type=float, default=600, help="re-issue above this size (default 600)")
+    p.add_argument("--surface", choices=("artifact", "mcp"), default="artifact",
+                   help="publishing surface of the session: `artifact` (the Artifact tool, default; above "
+                        "--threshold-kb a stale row is `stale-reissue`) or `mcp` (claude-artifacts server: bytes "
+                        "go from disk, so a big stale row stays `stale-inplace`, never re-issued)")
     p.add_argument("--version", action="version", version="courier_preflight.py " + __version__)
     p.add_argument("--batch-kb", type=float, default=400,
                    help="byte budget per courier batch: live + local bytes of its rows (default 400, i.e. "

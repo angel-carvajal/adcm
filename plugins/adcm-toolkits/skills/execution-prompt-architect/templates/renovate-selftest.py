@@ -5,7 +5,7 @@ Usage:
   python3 renovate-selftest.py [--checker PATH] [--only NAME] [--keep]
 
 Builds one throwaway `tempfile` tree per case (brains holding execute.md, task.md,
-artifacts.json, scripts/ and a fake skill dir `skilltpl/templates/` whose fifteen template files
+artifacts.json, scripts/ and a fake skill dir `skilltpl/templates/` whose sixteen template files
 have known content), runs the checker as a subprocess (`--brain <dir> --skill-dir <tmp>/skilltpl
 [flags]`, PYTHONDONTWRITEBYTECODE=1, HOME=<tmp>) and prints `PASS|FAIL|SKIP <case> [- why]`.
 Exit code 1 when any case FAILs.
@@ -35,12 +35,12 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RELEASE = "0.25.2"  # what plugin.json, the template Protocol line and __version__ must all say
+RELEASE = "0.26.0"  # what plugin.json, the template Protocol line and __version__ must all say
 VERSION = RELEASE  # the checker's own __version__ (read in main) drives the fixtures
 FILES = ("status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl",
          "prompts-regen.py", "prompts-html.tmpl", "courier_preflight.py", "plan_audit.py", "docsync_apply.py",
          "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md", "spend_report.py",
-         "session_plan.py", "brain_lock.py")
+         "session_plan.py", "brain_lock.py", "env_census.py")
 TYPES = ("executor", "auditor", "researcher", "courier", "digester")
 MAP_FILES = ("utilities.md", "patterns.md", "where-to-look.md")
 BLOCKS = ("scripts", "artifacts", "execute", "task", "rules", "map", "context", "modules")
@@ -546,7 +546,7 @@ def case_legacy_08(ctx, t):
     t.eq(dig(d, "protocol", "found"), None, "protocol.found (prose 'adcm-toolkits 0.8.0' is not a Protocol line)")
     t.eq(dig(d, "protocol", "inferred"), "0.8", "protocol.inferred")
     t.eq(blk(d, "scripts", "state"), "missing", "scripts.state")
-    t.eq(sorted(blk(d, "scripts", "missing") or []), sorted(FILES), "scripts.missing lists the fifteen files")
+    t.eq(sorted(blk(d, "scripts", "missing") or []), sorted(FILES), "scripts.missing lists the sixteen files")
     t.eq([blk(d, "scripts", "outdated"), blk(d, "scripts", "copied")], [[], []], "scripts outdated/copied")
     t.eq([blk(d, "artifacts", "state"), blk(d, "artifacts", "total")], ["missing", 2], "artifacts state/total")
     rows = [{"file": "plans.html", "suggest": plans_cmd("en")},
@@ -579,7 +579,7 @@ def case_legacy_011(ctx, t):
         t.eq(sorted(blk(d, "scripts", "missing") or []),
              sorted(["status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl", "courier_preflight.py",
                      "plan_audit.py", "docsync_apply.py", "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md",
-                     "spend_report.py", "session_plan.py", "brain_lock.py"]),
+                     "spend_report.py", "session_plan.py", "brain_lock.py", "env_census.py"]),
              "scripts.missing")
         t.eq(blk(d, "scripts", "state"), "missing", "scripts.state (missing wins; custom is informational)")
         t.eq([blk(d, "artifacts", "state"), blk(d, "artifacts", "total")], ["missing", 2], "artifacts state/total")
@@ -829,8 +829,8 @@ def case_copy_scripts(ctx, t):
     a, b = legacy_08(ctx, "brain", under="a"), legacy_08(ctx, "brain", under="b")
     d = both(ctx, t, a, "--copy-scripts", rc=1, twin=b, ro=False)
     if d:
-        t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(FILES), "scripts.copied lists the fifteen files")
-        t.ok(files_ok(b) and files_ok(a), "the fifteen files appear with the template content")
+        t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(FILES), "scripts.copied lists the sixteen files")
+        t.ok(files_ok(b) and files_ok(a), "the sixteen files appear with the template content")
         t.eq(d.get("needed"), ["artifacts", "execute", "task"], "needed after the copy")
     d = both(ctx, t, b, rc=1)
     if d:
@@ -878,8 +878,8 @@ def case_copy_scripts(ctx, t):
         d = both(ctx, t, a, "--skill-dir", sd, "--copy-scripts", rc=1, twin=b, ro=False)
         if d:
             t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(FILES),
-                 "scripts.copied lists all fifteen files (courier_preflight.py from ../artifact-courier or ../../artifact-courier)")
-            t.ok(files_ok(a) and files_ok(b), "the fifteen files appear with the template content")
+                 "scripts.copied lists all sixteen files (courier_preflight.py from ../artifact-courier or ../../artifact-courier)")
+            t.ok(files_ok(a) and files_ok(b), "the sixteen files appear with the template content")
         d = both(ctx, t, b, "--skill-dir", sd, rc=1)
         if d:
             t.eq([blk(d, "scripts", "state"), blk(d, "scripts", "missing")], ["ok", []], "second run: scripts ok")
@@ -1897,9 +1897,9 @@ def case_session_protocol(ctx, t):
     sd = real_skill(ctx)
     try:
         old = old_release_scripts()  # the 0.24.1 copies, as a real 0.24.x brain holds them
-        t.eq(sorted(set(FILES) - set(old)), ["brain_lock.py", "session_plan.py"], "0.24.1 lacks exactly the two session scripts")
+        t.eq(sorted(set(FILES) - set(old)), ["brain_lock.py", "env_census.py", "session_plan.py"], "0.24.1 lacks exactly the three session scripts")
     except Skip:  # no git (the plugin cache): the current templates stand in for the 0.24.1 copies, minus the two session scripts
-        old = {n: read(real_template(n)) for n in FILES if n not in ("brain_lock.py", "session_plan.py")}
+        old = {n: read(real_template(n)) for n in FILES if n not in ("brain_lock.py", "env_census.py", "session_plan.py")}
     fx = {"skills": {"W2", "W3"}}
     ex = dict(fx, session_rule=False, brain_lock=False)
     a = ctx.brain("old", under="a", execute=exec_doc(W3, **ex), task=task_doc(W3), art=ok_rows(), scripts=old)
@@ -1910,7 +1910,7 @@ def case_session_protocol(ctx, t):
     known = sorted(blk(d, "scripts", "outdated") or []) if d else []  # the untouched 0.24.1 copies the plain copy replaces
     if d:
         t.eq(d.get("needed"), ["scripts", "execute"], "needed")
-        t.eq(sorted(blk(d, "scripts", "missing") or []), ["brain_lock.py", "session_plan.py"], "scripts.missing")
+        t.eq(sorted(blk(d, "scripts", "missing") or []), ["brain_lock.py", "env_census.py", "session_plan.py"], "scripts.missing")
         t.eq(blk(d, "scripts", "custom"), [], "scripts.custom (an untouched 0.24.1 copy is a known release)")
         markers_check(t, d, session_rule=False, brain_lock=False)
         line = exec_line(d)
@@ -1919,7 +1919,7 @@ def case_session_protocol(ctx, t):
              "plain SCRIPTS line names both files")
     d = both(ctx, t, a, "--skill-dir", sd, "--copy-scripts", "--invariants", rc=1, twin=b, ro=False)
     if d:
-        t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(known + ["brain_lock.py", "session_plan.py"]),
+        t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(known + ["brain_lock.py", "env_census.py", "session_plan.py"]),
              "scripts.copied: the two session scripts plus the known-release copies")
         t.eq(blk(d, "scripts", "custom"), [], "no custom copy in an untouched 0.24.1 brain")
         t.ok(not os.path.exists(os.path.join(b, "scripts", "session_workspace.py")), "session_workspace.py is never copied to a brain")
@@ -1987,7 +1987,7 @@ def case_table_current(ctx, t):
     t.ok(isinstance(table, dict), f"{path} is a JSON object")
     if not isinstance(table, dict):
         return
-    t.eq(sorted(table), sorted(FILES), "the table has exactly the fifteen SCRIPTS files")
+    t.eq(sorted(table), sorted(FILES), "the table has exactly the sixteen SCRIPTS files")
     for n in FILES:
         src = real_template(n)
         if not os.path.isfile(src):
@@ -2059,7 +2059,7 @@ def case_release_aware(ctx, t):
 
 def case_real_old_brain(ctx, t):
     """(d) a brain seeded with the 0.24.1 scripts (git show) is read against the REAL table: the untouched copies are
-    outdated, not custom; plain --copy-scripts brings all fifteen to the current templates; a hand-edited copy reads custom."""
+    outdated, not custom; plain --copy-scripts brings all sixteen to the current templates; a hand-edited copy reads custom."""
     old = old_release_scripts()
     sd = real_skill(ctx)
     if not os.path.isfile(os.path.join(sd, "templates", "script-releases.json")):
@@ -2070,14 +2070,14 @@ def case_real_old_brain(ctx, t):
     t.tag = "(0.24.1 brain) "
     d = both(ctx, t, a, "--skill-dir", sd, rc=1)
     if d:
-        t.eq(sorted(blk(d, "scripts", "missing") or []), ["brain_lock.py", "session_plan.py"], "scripts.missing")
+        t.eq(sorted(blk(d, "scripts", "missing") or []), ["brain_lock.py", "env_census.py", "session_plan.py"], "scripts.missing")
         t.eq(sorted(blk(d, "scripts", "outdated") or []), sorted(n for n in FILES if n not in unchanged and n in old), "scripts.outdated: the other ten")
         t.eq(blk(d, "scripts", "custom"), [], "scripts.custom")
         t.ok(all(n in old and old[n] == read(real_template(n)) for n in unchanged), "the three unchanged files equal the current templates (ok)")
     d = both(ctx, t, a, "--skill-dir", sd, "--copy-scripts", rc=0, twin=b, ro=False)
     if d:
         t.eq([blk(d, "scripts", k) for k in ("state", "missing", "outdated", "custom")], ["ok", [], [], []], "SCRIPTS ok after the plain copy")
-        t.ok(all(read(os.path.join(b, "scripts", n)) == read(real_template(n)) for n in FILES), "all fifteen equal the current templates")
+        t.ok(all(read(os.path.join(b, "scripts", n)) == read(real_template(n)) for n in FILES), "all sixteen equal the current templates")
     t.tag = "(hand-edited) "
     with open(os.path.join(b, "scripts", "plans-regen.py"), "a", encoding="utf-8") as fh:
         fh.write("# my own tweak\n")
@@ -2206,6 +2206,51 @@ def case_corrected_brief_renovation(ctx, t):
         t.eq(d.get("needed"), [], "needed: up to date")
 
 
+def case_sessions_notice(ctx, t):
+    """Implicit sessions + >= 6 open waves: one notice line before the last line; never touches needed or the exit code."""
+    notice = 'planifica sesiones'
+
+    def waves(n_open):
+        return [("W0", "✅")] + [(f"W{i}", "☐") for i in range(1, n_open + 1)]
+
+    def go(tag, name, n_open, explicit=False):
+        w = waves(n_open)
+        tk = task_doc(w)
+        if explicit:  # a Session column in the wave map
+            tk = tk.replace("| Depends on |", "| Depends on | Session |", 1).replace("|---|---|---|---|---|---|---|", "|---|---|---|---|---|---|---|---|", 1)
+            tk = re.sub(r"^(\| [^|]+ \| \*\*W\d+\*\* \|.*\|)$", r"\1 S1 |", tk, flags=re.M)
+        t.tag = tag + ": "
+        b = fresh(ctx, name, waves=w, tk=None)
+        ctx.write(os.path.relpath(os.path.join(b, "task.md"), ctx.root), tk)
+        d = both(ctx, t, b)
+        plain = ctx.run(b)
+        t.tag = ""
+        return d, plain
+
+    d, p = go("6 open", "sess6", 6)
+    t.ok(len(p.lines) >= 2 and notice in p.lines[-2] and "6 open waves" in p.lines[-2], f"6 open: notice just before the last line, got {p.lines[-2:]!r}")
+    t.eq(p.lines[-1], "RENOVATE: up-to-date", "6 open: still up-to-date (the notice never changes the last line)")
+    t.eq([blk(d, "task", "sessions_implicit"), blk(d, "task", "open_waves")], [True, 6], "6 open: json fact") if d else None
+    t.eq(d.get("needed"), [], "6 open: needed stays empty") if d else None
+    d, p = go("5 open", "sess5", 5)
+    t.ok(not anyline(p.lines, notice), "5 open: no notice")
+    d, p = go("explicit", "sessx", 8, explicit=True)
+    t.ok(not anyline(p.lines, notice), "explicit Session column: no notice")
+    t.eq([blk(d, "task", "sessions_implicit"), blk(d, "task", "open_waves")], [False, 8], "explicit: sessions parsed, 8 open waves") if d else None
+    d, p = go("many open", "sess40", 40)
+    t.ok(anyline(p.lines, "40 open waves"), "40 open waves: notice shown on an up-to-date brain")
+    t.eq(p.lines[-1], "RENOVATE: up-to-date", "40 open: last line")
+    w = waves(5) + [("W6", "⛔"), ("W7", "⛔"), ("W8", "⛔")]  # a superseded wave is closed like a done one; a plain blocked wave stays open
+    tk = task_doc(w)
+    tk = re.sub(r"^(\| )⛔[^|]*(\| \*\*W7\*\*)", r"\1⛔ superseded by W1 \2", tk, flags=re.M)
+    tk = re.sub(r"^(\| )⛔[^|]*(\| \*\*W8\*\*)", r"\1⛔ superada \2", tk, flags=re.M)  # the Spanish tag of a real brain
+    t.ok("superseded by W1" in tk and "⛔ superada" in tk, "fixture: W7 and W8 carry the superseded tags")
+    b = fresh(ctx, "sesssup", waves=w, tk=None)
+    ctx.write(os.path.relpath(os.path.join(b, "task.md"), ctx.root), tk)
+    d = both(ctx, t, b)
+    t.eq(blk(d, "task", "open_waves"), 6, "5 pending + 1 blocked = 6 open, the superseded W7 and the superada W8 are closed") if d else None
+
+
 CASES = [
     ("fresh_0141_up_to_date", case_fresh_0141_up_to_date),
     ("legacy_08", case_legacy_08),
@@ -2220,6 +2265,7 @@ CASES = [
     ("context_names", case_context_names),
     ("invariants_stable", case_invariants_stable),
     ("artifacts_no_active_account", case_artifacts_no_active_account),
+    ("sessions_notice", case_sessions_notice),
     ("version_consistency", case_version_consistency),
     ("usage_error", case_usage_error),
     ("no_execute", case_no_execute),

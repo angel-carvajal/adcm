@@ -229,9 +229,52 @@ def c_seal_idempotent(b):
     eq(rc, 0, 'second seal')
     eq(b.get('qa/plan-audit.md'), first, 'byte-identical')
     b.sub('detailed-plan.md', '- [ ] export rows', '- [ ] export rows!')
+    touch(b, 'qa/plan-audit.md', 10)  # the audit ran again after the edit
     eq(b.run('--seal')[0], 0, 'reseal after change')
     eq(b.run('--check')[0], 0, 'fresh again')
     eq(b.get('qa/plan-audit.md').count('plan-audit:seal:start'), 1, 'one block')
+
+
+def touch(b, rel, delta):
+    """Set a file's mtime to now + delta seconds."""
+    t = time.time() + delta
+    os.utime(b.p(rel), (t, t))
+
+
+def c_seal_refuses_old_report(b):
+    b.report()
+    touch(b, 'qa/plan-audit.md', -100)
+    rc, out = b.run('--seal')
+    eq(rc, 1, 'report older than the plan: ' + out)
+    has(out, 'run the plan audit again')
+    has(out, 'detailed-plan.md')
+    eq('plan-audit:seal:start' in b.get('qa/plan-audit.md'), False, 'nothing sealed')
+    touch(b, 'qa/plan-audit.md', 100)
+    eq(b.run('--seal')[0], 0, 'a report newer than the documents seals')
+
+
+def c_exempt_closed_waves(b):
+    b.sealed()
+    b.sub('task.md', '| ☐ | **W1** |', '| 🔀 | **W1** |')
+    b.sub('task.md', '| ☐ | **W2** | T-W2-1 | ⚠ |', '| ⛔ Superseded by W3 | **W2** | T-W2-1 | ⚠ |')
+    b.sub('detailed-plan.md', '- [ ] step one', '- [ ] step one changed')
+    b.sub('detailed-plan.md', '- [ ] export rows', '- [ ] export rows changed')
+    b.sub('detailed-plan.md', '- [ ] report rows', '- [ ] report rows changed')
+    rc, out = b.run('--check', '--json')
+    eq((rc, json.loads(out)['stale_waves']), (2, ['W10']), 'merged and superseded are exempt, an open wave is not: ' + out)
+    b.sub('task.md', '| ⛔ Superseded by W3 |', '| ⛔ blocked |')
+    eq(json.loads(b.run('--check', '--json')[1])['stale_waves'], ['W2', 'W10'], 'a plain blocked wave is not closed')
+
+
+def c_started_and_merged_after_stamp(b):
+    b.sealed()
+    b.sub('task.md', '| ☐ | **W1** |', '| 🔀 | **W1** |')
+    handoff(b, 'W2', '01', 'b', 'done')
+    b.sub('detailed-plan.md', '- [ ] step one', '- [ ] step one restamped')
+    b.sub('detailed-plan.md', '- [ ] export rows', '- [ ] export rows restamped')
+    b.sub('execute.md', 'export prompt', 'export prompt restamped')
+    rc, out = b.run('--check', '--json')
+    eq((rc, json.loads(out)['stale_waves']), (0, []), 'started and merged waves are not listed: ' + out)
 
 
 def c_json_shape(b):
@@ -390,7 +433,7 @@ def c_lock_without_fcntl(b):
 CASES = [(n[2:], f) for n, f in sorted(globals().items(), key=lambda kv: kv[0]) if n.startswith('c_')]
 ORDER = ['missing_report', 'fail_verdict', 'open_gt_zero', 'malformed_first_line', 'unsealed', 'sealed_ok',
          'tick_only_ok', 'status_flip_and_date_ok', 'text_change_one_wave', 'change_in_other_wave',
-         'wave_without_blocks', 'prefix_id_not_confused', 'seal_idempotent', 'json_shape', 'module', 'real_templates', 'exempt_done_wave', 'exempt_started_wave',
+         'wave_without_blocks', 'prefix_id_not_confused', 'seal_idempotent', 'seal_refuses_old_report', 'exempt_closed_waves', 'started_and_merged_after_stamp', 'json_shape', 'module', 'real_templates', 'exempt_done_wave', 'exempt_started_wave',
          'failed_phase_a_not_started', 'not_started_later_wave_stale', 'usage_64',
          'lock_waits', 'lock_reentrant_run', 'lock_without_fcntl']
 CASES.sort(key=lambda c: ORDER.index(c[0]))

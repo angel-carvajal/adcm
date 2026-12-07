@@ -3,8 +3,9 @@ name: artifact-courier
 description: >
   Moves the delivery close of a session off the expensive main model. One Sonnet sub-agent
   (the courier) regenerates and republishes every stale claude.ai Artifact listed in the
-  project's artifacts.json, in place after reading the live version or re-issued as a new
-  artifact above ~600 KB, stamps published_at / version / sha256 so the artifact-guard Stop
+  project's artifacts.json, in place after reading the live version (on the Artifact tool a
+  page above ~600 KB is re-issued as a new artifact; on the MCP surface it is republished in
+  place), stamps published_at / version / sha256 so the artifact-guard Stop
   hook trusts it, returns the visual-check screenshot paths (the main session sends them)
   and the tappable links block of the session's own account, pasted verbatim. The main
   session never calls the Artifact tool, never reads or edits the HTML. Triggers on
@@ -44,7 +45,7 @@ the conversation has not read, so the whole live page (40 KB to 1 MB) lands in t
    and one line when `ACCOUNT:`/`URL CHANGES` reports a new account or URL.
 6. `ERRORS` other than `none`: `SendMessage` the same courier, never publish yourself. `prompts.html: blocked: needs wave ids`:
    set the regen yourself, `courier-preflight <docs_dir> --set-regen prompts.html "python3 scripts/prompts-regen.py --brain .
-   --lang <lang> --init <wave ids> prompts.html"`, re-run the courier. `blocked: no Artifact tool in this session` (headless
+   --lang <lang> --init <wave ids> prompts.html"`, re-run the courier. `blocked: no Artifact tool in this session` (neither the `Artifact` tool nor the `claude-artifacts` MCP server; headless
    runs): report that the close must run from an interactive session; do not investigate. Never call Artifact or open brain HTML.
 7. A `REGISTRY: blocked by permissions` → hand the exact command to the owner to run with `!`; never
    run it yourself; the guard keeps blocking until the row is sealed.
@@ -55,8 +56,9 @@ Read `{{skill_dir}}/references/procedure.md`, follow steps 1 to 10 literally (ro
 
 ## Hard rules
 
-- Sonnet always; the courier is one of the wave's agents, zero Opus quota. Above ~600 KB a row is
-  re-issued: publish WITHOUT `url`, keep the old one as `previous_url`.
+- Sonnet always; the courier is one of the wave's agents, zero Opus quota. On the `Artifact` tool, above ~600 KB a row is
+  re-issued: publish WITHOUT `url`, keep the old one as `previous_url`. On the `claude-artifacts` MCP surface (bytes go from
+  disk, `courier-preflight --surface mcp`) a big page is republished in place under the same URL.
 - Retry rule: "identical content already refused" means repeat the identical call once; the second refusal is a `refused` row.
   A "not found / not owned" error (other account): probe (procedure 2b), retry with `url_<x>` when the row has it, else `blocked`;
   re-issue only with the brief's `REISSUE ON OTHER ACCOUNT: yes`, sealed in `url_<account>`.
@@ -73,6 +75,9 @@ Read `{{skill_dir}}/references/procedure.md`, follow steps 1 to 10 literally (ro
   under `ERRORS`. The courier never edits HTML or docs; its only git is `COMMIT: yes`.
 
 ## Files
+
+The courier publishes through the `Artifact` tool or, when the session has the `claude-artifacts` MCP server instead, through
+its `publish_files` (procedure "MCP surface"); blocked only when neither exists.
 
 `scripts/courier_preflight.py` (as `courier-preflight`; stdlib) · `templates/courier-brief.md` · `references/procedure.md`
 (steps 1-10, 2b probe, RETURN) · `references/registry.md` · `scripts/tailnet_preview.py` (as `tailnet-preview`) ·

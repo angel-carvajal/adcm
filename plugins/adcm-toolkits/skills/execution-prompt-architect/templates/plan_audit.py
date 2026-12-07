@@ -13,7 +13,7 @@ Usage:
 Exit codes: 0 ok · 1 missing report / FAIL / open > 0 / unsealed / nothing to seal ·
 2 stale only (some sealed wave changed; --json lists them) · 64 usage.
 --json prints {status, reasons, stale_waves, sealed_at, started_waves}.
-Done waves (✅ in the wave-map row) and started waves (a handoff closing phase b-e, or phase a with Result
+Closed waves (✅ done, 🔀 merged, or ⛔ superseded: supersed|superad|sustitu|reemplaz in the row) and started waves (a handoff closing phase b-e, or phase a with Result
 done|partial) are exempt from the fingerprint comparison: never stale, also under --wave. --seal covers all.
 
 Waves = the bold ids of the `## Wave map` table of task.md (fallback: execute.md). A wave's blocks =
@@ -33,6 +33,7 @@ import sys
 
 START, END = '<!-- plan-audit:seal:start -->', '<!-- plan-audit:seal:end -->'
 FIRST = re.compile(r'^PLAN-AUDIT:\s*(PASS|FAIL)\s*·\s*contradictions\s+(\d+)\s*·\s*open\s+(\d+)\s*$')
+SUPERSEDED = re.compile(r'supersed|superad|sustitu|reemplaz')
 GL = '✅⛔⏸🔄☐'
 PLANS = ('detailed-plan.md', 'plan-detallado.md')
 ROW = re.compile(r'^\|\s*([A-Z][A-Za-z0-9-]*)\s*\|\s*([0-9a-f]{64}|-)\s*\|\s*([0-9a-f]{64}|-)\s*\|\s*$')
@@ -54,7 +55,8 @@ def read(path):
 
 def wave_map(base):
     """([wave ids], {done ids}) of the wave-map table (task.md, else execute.md), in document order.
-    Done = a cell of the row that starts with ✅."""
+    Done = closed: a cell of the row starts with ✅ (done) or 🔀 (merged), or with ⛔ and the row says superseded
+    (supersed, superad, sustitu, reemplaz)."""
     for name in ('task.md', 'execute.md'):
         text = read(os.path.join(base, name))
         if text is None:
@@ -67,7 +69,9 @@ def wave_map(base):
                     m = re.match(r'\s*\*\*([A-Z][A-Za-z0-9-]*)\*\*', cell)
                     if m and m.group(1) not in ids:
                         ids.append(m.group(1))
-                        if any(c.strip().startswith('✅') for c in line.split('|')[1:]):
+                        cells = [c.strip() for c in line.split('|')[1:]]
+                        if any(c.startswith(('✅', '🔀')) for c in cells) or (
+                                any(c.startswith('⛔') for c in cells) and SUPERSEDED.search(line.lower())):
                             done.add(m.group(1))
                         break
         if ids:
@@ -224,6 +228,11 @@ def seal_report(base, fps, ids):
         return 'refused: ' + '; '.join(problems)
     if not ids:
         return 'refused: no waves found in the wave map'
+    newer = [n for n in PLANS + ('execute.md',) if os.path.isfile(os.path.join(base, n))
+             and os.path.getmtime(os.path.join(base, n)) > os.path.getmtime(path)]
+    if newer:
+        return ('refused: the audit report is older than the documents it fingerprints (%s); '
+                'run the plan audit again, then seal' % ', '.join(newer))
     old, _ = read_seal(text)
     if old == {w: fps[w] for w in ids}:
         return 'sealed: unchanged (%d waves)' % len(ids)

@@ -22,8 +22,9 @@ Usage
                  legacy brains (`### Wave W — title`) give their single prompt; message on stderr and
                  exit 1 when there is none, when `Next phase: none`, or when PLAN-AUDIT withholds it
   --session NAME session lanes: only when the sibling session_plan.py --json reports an explicit (non-implicit) plan.
-                 Scope = --session NAME, else the session named by the cwd (`.../projects/<Session>/...`, checked against
-                 the plan), else every session; an unknown NAME is a usage error (64). The digest then prints one
+                 Scope = --session NAME, else the session named by the cwd (`<root>/<Session>/...` under the plan's
+                 root, or `.../projects/<Session>/...`, checked against the plan), else every session; an unknown
+                 NAME is a usage error (64). The digest then prints one
                  `PHASE [<Session>] <wave> · ...` / `SPEND [<Session>] ...` / `STALE [<Session>]: ...` line per session and
                  NEXT lists the waves session-plan marks ready; `--prompt` with no wave and several sessions pending exits 1
                  listing `--prompt W3 · --prompt W5`. Plan implicit, missing, slow (5 s), failing or unparsable = the
@@ -83,7 +84,7 @@ import sys
 import time
 import unicodedata
 
-__version__ = "0.25.2"
+__version__ = "0.26.0"
 
 KNOWN = "✅⛔⏸🔄☐🔀🔬"  # keep in sync with plans-regen.py GL ('✅⛔⏸🔄☐'), which this set extends
 GLYPH_ORDER = KNOWN[0] + KNOWN[3] + KNOWN[1:3] + KNOWN[4:]  # display order: done, doing, blocked, paused, ...
@@ -128,6 +129,7 @@ HAND_NAME = re.compile(r"^(.+)-(\d{2,})-([a-e])\.md$")
 PROTOCOL = re.compile(r">\s*\*\*Protocol:\*\*\s*adcm-toolkits\s+(\d+)\.(\d+)(?:\.(\d+))?")
 PROMPT_HEAD = re.compile(r"###\s+(?:[^\w\s]+\s+)*(?:(?:Wave|Ola)\s+)?([\w/.-]+)(?:\s*·\s*([a-e])\b)?")
 AUDIT_FROM = (0, 22, 0)  # first protocol that carries the plan audit
+AUDIT_TIMEOUT = 15  # seconds: plan_audit.py needs ~4 s on a 3 MB execute.md
 
 
 # ---------------------------------------------------------------- helpers copied from plans-regen.py
@@ -777,7 +779,7 @@ def plan_audit(brain, module, tdir):
     if not os.path.isfile(script):
         return {'state': 'missing', 'exit': None, 'stale': [], 'reason': '', 'withheld': False}
     rc, out, _ = run([sys.executable, script, '--brain', brain] + (['--module', module] if module else []) +
-                     ['--check', '--json'], timeout=5)
+                     ['--check', '--json'], timeout=AUDIT_TIMEOUT)
     state, stale, why = {0: 'ok', 1: 'blocked', 2: 'stale'}.get(rc, 'unavailable'), [], ''
     try:
         j = json.loads(out)
@@ -795,13 +797,13 @@ def audit_withholds(pa, wave):
 
 
 def session_plan(brain, module):
-    """Normalised `session_plan.py --json` (sibling script, 5 s) of an explicit plan, else None: a missing sibling,
+    """Normalised `session_plan.py --json` (sibling script, 15 s) of an explicit plan, else None: a missing sibling,
     a timeout, a non-zero exit, bad JSON or `implicit: true` all leave the single-session digest untouched."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'session_plan.py')
     if not os.path.isfile(script):
         return None
     rc, out, _ = run([sys.executable, script, '--brain', brain] + (['--module', module] if module else []) + ['--json'],
-                     timeout=5)
+                     timeout=15)
     if rc != 0:
         return None
     try:
@@ -810,26 +812,36 @@ def session_plan(brain, module):
             return None
         ids = [str(x['id']) for x in j['sessions']]
         waves = [{'id': str(w['id']), 'session': str(w['session']), 'status': str(w['status']), 'ready': bool(w['ready']),
-                  'waits': [str(u) for u in w['waits']]} for w in j['waves']]
+                  'closed': bool(w.get('closed', w['status'] == '✅')), 'waits': [str(u) for u in w['waits']]} for w in j['waves']]
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
-    done = {w['id'] for w in waves if w['status'] == '✅'}
+    done = {w['id'] for w in waves if w['closed']}  # session_plan's closed rule: done, merged, superseded
     return {'ids': ids, 'of': {w['id']: w['session'] for w in waves},
             'waves': {i: [w['id'] for w in waves if w['session'] == i] for i in ids},
             'ready': [w['id'] for w in waves if w['ready']],
-            'waiting': {w['id']: [u for u in w['waits'] if u not in done] for w in waves if w['status'] == '☐'}}
+            'waiting': {w['id']: [u for u in w['waits'] if u not in done] for w in waves if w['status'] == '☐'},
+            'root': j.get('root') if isinstance(j.get('root'), str) else None}
 
 
 def session_scope(plan, arg):
     """(session ids in scope, error|None): --session NAME, else the session the cwd sits in
-    (`.../projects/<Session>/...`), else every session."""
+    (`<root>/<Session>/...` under the plan's root, or the legacy `.../projects/<Session>/...`), else every session."""
     ids = plan['ids']
     if arg:
         return ([arg], None) if arg in ids else (None, 'unknown session %r (known: %s)' % (arg, ', '.join(ids)))
     try:
-        parts = re.split(r'[\\/]+', os.getcwd())
+        cwd = os.getcwd()
+        parts = re.split(r'[\\/]+', cwd)
     except OSError:
-        parts = []
+        cwd, parts = None, []
+    if cwd and plan.get('root'):
+        try:
+            rel = os.path.relpath(os.path.realpath(cwd), os.path.realpath(os.path.expanduser(plan['root'])))
+        except ValueError:  # another drive
+            rel = os.pardir
+        head = re.split(r'[\\/]+', rel)[0]
+        if head in ids:
+            return [head], None
     for i, part in enumerate(parts[:-1]):
         if part == 'projects' and parts[i + 1] in ids:
             return [parts[i + 1]], None

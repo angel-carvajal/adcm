@@ -202,18 +202,25 @@ brain planned under an older protocol. It never re-plans and never edits `execut
 ARTIFACTS · EXECUTE · TASK · RULES · MAP · CONTEXT (MAP is `n/a`, never `needed`, without a `code-project-context-*` skill) — and the main session launches ONE `adcm-toolkits:executor`
 per needed block (MAP: step 1b, no executor) with `templates/renovate-brief.md`, then an auditor gate and the courier close.
 `RENOVATE: up-to-date` means 0 agents. RULES annotates obsolete memory notes (a dated `Superseded` note is appended, nothing deleted) and corrects container `CLAUDE.md` lines in place. Full flow, orders and gates: `references/renovate.md`.
+When the check prints `review: sessions implicit · N open waves`, the renovation's final message relays it as ONE offer sentence («planifica
+sesiones» splits them among devs); the renovation itself never plans sessions.
 
 ## Planifica sesiones
 
 On 'planifica sesiones' / 'plan sessions', for a brain already in flight (decision D5: "Renueva el brain" gives it ONE implicit session and no change
-of behaviour; this phrase re-plans only its PENDING waves — never ✅ or started ones — into sessions and milestones). At most 5 agents, canon in
-`references/sessions.md`:
-1. ONE `adcm-toolkits:researcher` extracts dependencies and SCOPE files of the pending waves.
-2. The main session proposes lanes, `Max sessions` and milestones (Step 4b rules); ONE AskUserQuestion confirms them.
-3. ONE `adcm-toolkits:executor` writes the columns and tables, runs `session-plan --check` then `--stamp`.
-4. ONE scoped `adcm-toolkits:auditor` (Step 6b), then `plan-audit --seal`, then the courier close.
+of behaviour; this phrase re-plans only its PENDING waves — never ✅ or started ones — into sessions and milestones). A session is one developer
+(canon: `references/sessions.md`). Agents: 5 up to 40 open waves, one more per further 25 open waves, never above 12, all inside the session's 20:
+1. ONE `adcm-toolkits:researcher` extracts the dependencies and estimates of the pending waves (more researchers, one per slice of waves, when the scale allows).
+2. The main session proposes N devs (`Max sessions`) and splits the pending waves by dependencies + load, never by repo or type (Step 4b
+   rules); ONE AskUserQuestion confirms how many devs and the milestone titles.
+3. ONE `adcm-toolkits:executor` runs `session-plan --brain <docs_dir> --add-columns` (it adds the `Session` and `Milestone` columns before assigning),
+   writes the `Root:` line and the tables, runs the env census steps (Step 4b.3), then `session-plan --check` and `--stamp`. Closed waves (done, merged,
+   or superseded: tags supersed, superad, sustitu, reemplaz) need no Session or Milestone and sit in H0; a started wave never waits for the previous wave
+   of its session. Rows of the previous release with `Repos` — and `Workspace` — keep meaning brain-only and warn: re-plan them.
+4. The audit runs AFTER the stamp: ONE scoped `adcm-toolkits:auditor` (Step 6b), then `plan-audit --seal` (it refuses a report older than the documents it
+   fingerprints), then the courier close. After planning, the prompts page wave list must hold every open wave (`prompts-regen` warns about the missing ones).
 5. The main session prints, for the owner to run with `!`, `session-workspace --brain <docs_dir> --session <S> --create --apply` for every `own`
-   session with repos (it clones, so it is never run by an agent).
+   session (it clones, so it is never run by an agent).
 
 ## Execution flow
 
@@ -445,15 +452,22 @@ propose scope cuts or more sessions — never silently compress estimates to fit
 
 ### Step 4b — Sessions and milestones
 
-Optional: a plan with ONE lane skips it (implicit mode, nothing changes). Step 4 is already the four-question call, so this is a second,
-single AskUserQuestion. Canon: `references/sessions.md`.
-1. The main session proposes lanes from the Step 3 dependency DAG and the disjoint `# SCOPE` manifests: two waves share a stage (milestone)
-   in different sessions only when no dependency and no file connects them. Migrations, lockfiles and CI/deploy config never run in parallel.
-2. ONE AskUserQuestion: the maximum simultaneous sessions (`Max sessions`) + a goal name per session (`<Project>-<Goal>`, e.g. `Acme-Quoter`)
-   + a title per milestone (H1, H2, …; H0 is the start).
-3. Step 5 writes the `Session` and `Milestone` columns (before `Depends on`) in `task.md` and `execute.md` §5, the Sessions and Milestones
-   tables and `Max sessions` in §5, and `Session`/`Milestone`/`Duration (sessions)` in `timeframe-plan.md`. Then `session-plan --brain <docs_dir> --check`
-   must exit 0 (bare launcher; without the plugin `python3 {{skill_dir}}/templates/session_plan.py`).
+Optional: a plan for ONE developer skips it (implicit mode, nothing changes). Step 4 is already the four-question call, so this is a second,
+single AskUserQuestion. Canon: `references/sessions.md`. A session is one developer: an own folder with ALL the project's repos
+(`Repos` = all) and an own local environment, named `<Project>-Dev<N>` with devs counted from 1; the `main` session works in the main clones and is `<Project>-Dev1` (e.g. `Acme-Dev1`
+main, `Acme-Dev2` and `Acme-Dev3` own).
+1. The main session proposes N devs and splits the waves from the Step 3 dependency DAG and estimates: a wave goes to a session by
+   continuity (it follows the wave it builds on) and by load (balanced `Duration (sessions)` per milestone), never by repo or by type. Only real
+   dependencies (a wave needs what another delivers) order sessions, and one that crosses sessions points to an earlier milestone. Files,
+   migrations, lockfiles and CI/deploy config shared between sessions are allowed: the rebase rule (`references/sessions.md` §6) absorbs them.
+2. ONE AskUserQuestion: how many devs (`Max sessions`) + a title per milestone (H1, H2, …; H0 is the start). Never topics or goals per session.
+3. Step 5 writes the `Session` and `Milestone` columns (before `Depends on`; on a brain without them `session-plan --add-columns` adds them first; closed waves, that is done, merged or superseded, need neither and sit in H0) in `task.md` and `execute.md` §5, the `Root:` line (always), the
+   Sessions and Milestones tables and `Max sessions` in §5, and `Session`/`Milestone`/`Duration (sessions)` in `timeframe-plan.md`. With
+   `Max sessions` above 1 it then runs `env-census --brain <docs_dir>`, pastes its `Env census` line and the `--table` output (`references/sessions.md`
+   §8); archived or legacy repos go in the `Env census ignore` line or out of an explicit `Repos` list; when a stack exists and hits remain it pastes the five
+   labelled blocks of `--wave` (wave `WENV-<n>`, `--id` overrides) where each says, as the first wave of the first open milestone, in the main session, renders its
+   section 7 prompt from `wave-prompt.tmpl` like any wave, and writes `Env wave`; every own-session wave that migrates or resets depends on it, so it sits in a later milestone. No local stack → no wave.
+   Then `session-plan --brain <docs_dir> --check` must exit 0 (bare launchers; without the plugin `python3 {{skill_dir}}/templates/<script>.py`).
 
 ### Step 5 — Generate the six documents
 
@@ -490,7 +504,7 @@ reads to know what an old brain lacks. Every fact in
 the prompts must trace back to the analysis — never invent commands, paths or repo
 names; use the ones found in Step 3.
 
-Also copy `templates/status_digest.py`, `templates/status-brief.md`, `templates/plan_audit.py`, `templates/docsync_apply.py`, `templates/session_plan.py`, `templates/brain_lock.py` (`session_workspace.py` is owner-run and never copied to a brain), `templates/handoff.md.tmpl`, `templates/spend_report.py`, `templates/docsync-brief.md`, `templates/plan-audit-brief.md` and `courier_preflight.py` (from the
+Also copy `templates/status_digest.py`, `templates/status-brief.md`, `templates/plan_audit.py`, `templates/docsync_apply.py`, `templates/session_plan.py`, `templates/brain_lock.py`, `templates/env_census.py` (`session_workspace.py` is owner-run and never copied to a brain), `templates/handoff.md.tmpl`, `templates/spend_report.py`, `templates/docsync-brief.md`, `templates/plan-audit-brief.md` and `courier_preflight.py` (from the
 `artifact-courier` skill's `scripts/`, so the digest finds it from the brain) to
 `{{docs_dir}}/scripts/` here, and create the empty folders `{{docs_dir}}/handoffs/` and `{{docs_dir}}/qa/` (none of these copied files is part of Step 7, which is
 conditional on the HTML question): sessions without the plugin run
@@ -579,8 +593,11 @@ Legacy brains keep `### <Wave> — <title>`, one prompt per wave. Non-negotiable
    wrong-language text, or overlap. The wave-prompt emits a `# VISUAL CHECK` section for these waves; if the
    project has no screenshot helper, the first UI task creates one. MR evidence (screenshots/video in the MR) is asked in phase a step 3a and uploaded by `mr-evidence`: `references/orchestrator-rule.md`, "MR evidence".
 
-With sessions (Step 4b), the last act of Step 6 is `session-plan --stamp --brain <docs_dir>`: it writes the `SESSION:` line (2nd line inside each
-pending fence) and fixes the repo paths of every pending prompt. A stamp changes the §7 fingerprint, so it runs BEFORE Step 6b and the seal comes after it.
+With sessions (Step 4b), prompts of own sessions take ports, URLs, paths and container names from the session variables (the `ENV:` line,
+`.session-env`), never the fixed values of the main clone, and every phase a/c carries the rebase steps (`references/sessions.md` §6). Shifted values use the standard forms `$((<base port> + SESSION_DEV_SHIFT))`, `$((<base port> + SESSION_STACK_SHIFT))` and `${SESSION_PROJECT_ID}`. The last
+act of Step 6 is `session-plan --stamp --brain <docs_dir>`: it writes the `SESSION:` line (2nd line inside each pending fence), the `ENV:` line
+(own sessions), the `REBASE:` line (two or more sessions; it names origin plus the wave's base branch) and fixes the repo paths of every pending prompt. A stamp changes the §7 fingerprint,
+so it runs BEFORE Step 6b and the seal comes after it: the audit runs after the stamp, and `plan-audit --seal` refuses a report older than the documents.
 
 ### Step 6b — Plan-contradiction audit (mandatory, after Step 6 and before Step 7)
 
@@ -590,15 +607,16 @@ pending fence) and fixes the repo paths of every pending prompt. A stamp changes
 2. Its RETURN is saved verbatim to `<docs_dir>/qa/plan-audit.md`; the first line is `PLAN-AUDIT: PASS|FAIL · contradictions <n> · open <n>`.
 3. Every contradiction is asked to the owner (AskUserQuestion) before anything is rendered or executed. The decisions are applied by ONE
    `adcm-toolkits:executor`, never by the main session.
-4. Re-audit until PASS with open 0, then `plan-audit --brain <docs_dir> --seal`.
+4. Re-audit until PASS with open 0, then `plan-audit --brain <docs_dir> --seal` (it refuses a report older than the documents; the audit report is written after them).
 5. Step 7 may not start unless `plan-audit --brain <docs_dir> --check` exits 0 (`prompts-regen` refuses anyway, message prefix `plan-audit gate:`).
    Exit 2 = stale: a wave's plan changed since the seal, re-audit that wave. A wave session's phase a starts with `--check --wave <Wave>`.
 
 Pending waves only: `plan-audit` exempts waves that are done or already started. When a doc-sync changes a LATER wave's plan, the closing phase
 re-audits those waves in scoped mode before it closes: `plan-audit --check` exit 2, the scoped `plan-audit-brief.md`, then `--seal`.
 A brain renovated to this protocol runs Step 6b once for its pending waves. With sessions, the audit also cross-checks that dependencies between
-sessions point to an earlier milestone, that two sessions of one stage never share a SCOPE file, migration, lockfile or CI/deploy config, and that
-each SESSION line matches the wave map (it quotes `session-plan --check`).
+sessions point to an earlier milestone and that each SESSION line matches the wave map (it quotes `session-plan --check`). Shared files between
+sessions are never a finding; a fixed port, path or container name of the main clone inside a pending own-session prompt is a contradiction,
+found with `env-census --brain <docs_dir> --prompts` (it ends with `ENV PROMPTS: N fixed values in M waves`).
 
 ### Step 7 — The visual artifacts (plans.html + prompts.html)
 
@@ -625,7 +643,7 @@ at any close.
   to replace an existing custom layout; `--check` exits 3 when the file has no `doc-*` articles (a
   hand-maintained layout: keep `regen none`, or `--init --force`); later runs
   patch only the four document articles, so head and scripts stay byte-identical (the `<style>` block and shell marker are refreshed when the template's shell version is newer), and wave statuses derive from the `task.md` wave map.
-  With a `Session` column the Timeline lanes are the sessions (the column named exactly `Session`/`Sesión`, ahead of any stream column).
+  With a `Session` column the Timeline rows are the sessions (the column named exactly `Session`/`Sesión`, ahead of any stream column).
 - **`prompts.html`**: the §7 wave prompts rendered as copy-paste cards, with a status
   badge per wave and a nav to jump between waves. Audience: the operator, reading on
   a phone. Its state has exactly ONE source of truth — the `### <Wave> · <phase> — <title>` headers of
