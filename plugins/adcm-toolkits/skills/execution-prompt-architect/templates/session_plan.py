@@ -58,6 +58,8 @@ LOCK_TIMEOUT = brain_lock.LockTimeout if brain_lock else ()
 
 GLYPHS = '✅🔄⛔⏸☐🔀'
 NAME_RX = re.compile(r'^[A-Z][A-Za-z0-9]+-[A-Z][A-Za-z0-9]+$')
+# Project id and Preview land in `.session-env`, which a shell sources: a plain identifier or nothing (session_workspace uses this one).
+SAFE_ENV_VALUE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*\Z')
 DASH = ('', '—', '–', '-', 'n/a')
 SESSION_LINE = re.compile(r'^SESSION: (\S+) · cwd (.+?) · waits (.+)$')
 ENV_LINE = re.compile(r'^ENV: (\S+) · dev (-?\d+) · dev shift (-?\d+) · stack shift (-?\d+)$')
@@ -677,6 +679,9 @@ def validate(plan, c):
                           % (m['id'], len(active), ', '.join(active), plan['max_sessions']))
     pv = {}
     for s in sessions:
+        if s['preview'] and not SAFE_ENV_VALUE.match(s['preview']):
+            errors.append('session %s: Preview %r is not a plain identifier (letters, digits, dot, dash, underscore): '
+                          'it is written to .session-env, which the shell sources' % (s['id'], s['preview']))
         if s['preview']:
             pv.setdefault(s['preview'], []).append(s['id'])
     for p, ids in sorted(pv.items()):
@@ -744,6 +749,10 @@ def validate_env(plan, c, sdict, stage, waves):
                     errors.append('Session environment: %s %d is shared by %s' % (label, v, ', '.join(ids)))
         pids = {}
         for sid, r in by.items():
+            if r['project_id'] and not SAFE_ENV_VALUE.match(r['project_id']):
+                errors.append('Session environment: session %s: Project id %r is not a plain identifier (letters, digits, '
+                              'dot, dash, underscore): it is written to .session-env, which the shell sources'
+                              % (sid, r['project_id']))
             if r['project_id'] and sid in sdict:
                 pids.setdefault(r['project_id'], []).append(sid)
         for v, ids in sorted(pids.items()):

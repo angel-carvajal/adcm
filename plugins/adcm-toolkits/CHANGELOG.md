@@ -1,5 +1,12 @@
 # Changelog — adcm-toolkits
 
+## 0.26.1 — 2026-12-08
+
+- **Security: shell injection through `.session-env`.** `session-workspace --create` wrote `Project id` and `Preview` (cells of the brain's `execute.md` tables) unquoted into `<root>/<Session>/.session-env`, which a shell sources (`. ../.session-env`), so a value such as `x; touch pwned` or `$(id)` ran on the developer's machine. Now both values must be plain identifiers (`[A-Za-z0-9][A-Za-z0-9._-]*`, one regex, `session_plan.SAFE_ENV_VALUE`, used by both scripts): `--create` exits 1 with "is not a plain identifier" and writes no `.session-env`. `Preview` is a `tailnet-preview` slug, and the allowed set is a superset of the slug rule. A `.session-env` already written by 0.26.0 is not rewritten: see the upgrade note in the README.
+- **`session-plan --check`** reports the same rule as an ERROR naming the session, the column and the value (`Project id`, `Preview`), so the plan fails before any workspace is created.
+- **Selftest.** New cases in `session-workspace-selftest.py` (metacharacters, command substitution, backtick, space, quote refused with no file on disk; plain values pass) and `session-plan-selftest.py`.
+- **Version constants.** The version markers read 0.26.1; `script-releases.json` regenerated.
+
 ## 0.26.0 — 2026-12-07
 
 - **A session is one developer.** A session now owns a folder with ALL the project's repos and its own local environment, named `<Project>-Dev<N>` (the `main` session is Dev 1 and works in the main clones). Waves go to a session by continuity and load, never by repo or type; files, migrations, lockfiles and CI/deploy config may be shared between sessions. The one question to the owner is how many devs (`Max sessions`) plus a title per milestone.

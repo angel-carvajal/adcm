@@ -598,6 +598,45 @@ def create_writes_the_session_env(fx):
     need(code == 0 and not os.path.exists(fx.ws('Acme-Dev2')), 'remove with env files: %s %s' % (out, err))
 
 
+# a backtick form: the cell parser drops the backticks of a pure `id` cell (markdown code span), so the injected one keeps a `;`
+BAD_ENV_VALUES = ('x; touch pwned', '$(id)', 'x;`id`', 'a b', 'x\nid', '-rf', '.hidden', "a'b", 'a&b')
+
+
+@case
+def unsafe_project_id_or_preview_refuses_and_writes_no_env(fx):
+    ex = os.path.join(fx.brain, 'execute.md')
+    orig = open(ex, encoding='utf-8').read()
+    table_row = '| Acme-Dev2 | 2 | 100 | 1000 | acme-dev2 |'
+    need(table_row in orig, 'fixture env row not found')
+    pwned = os.path.join(fx.ws('Acme-Dev2'), 'pwned')
+    for col, good in (('project_id', 'acme-dev2'), ('preview', 'acme-quoter')):
+        for bad in BAD_ENV_VALUES:
+            if '\n' in bad:
+                continue  # a table cell cannot hold a newline; the regex refuses it (\Z) and the plan parser never yields one
+            text = orig.replace(table_row, table_row.replace(good, bad)) if col == 'project_id' \
+                else orig.replace('| acme-quoter |', '| %s |' % bad, 1)
+            need(text != orig, 'could not inject %r into %s' % (bad, col))
+            with open(ex, 'w', encoding='utf-8') as fh:
+                fh.write(text)
+            sh(fx.brain, 'git', 'commit', '-q', '-am', 'bad value')
+            code, out, err = fx.run('--session', 'Acme-Dev2', '--create', '--apply')
+            need(code != 0 and 'not a plain identifier' in out + err,
+                 '%s=%r: exit %s, output %r' % (col, bad, code, out + err))
+            need(not os.path.exists(fx.ws('Acme-Dev2', '.session-env')) and not os.path.exists(pwned),
+                 '%s=%r left a .session-env or ran the value' % (col, bad))
+    with open(ex, 'w', encoding='utf-8') as fh:
+        fh.write(orig)
+    sh(fx.brain, 'git', 'commit', '-q', '-am', 'good value')
+    for good in ('acme.dev_2-x', 'A1'):
+        with open(ex, 'w', encoding='utf-8') as fh:
+            fh.write(orig.replace('| acme-dev2 |', '| %s |' % good, 1))
+        sh(fx.brain, 'git', 'commit', '-q', '-am', 'plain value')
+        created(fx)
+        need(('SESSION_PROJECT_ID=%s' % good) in open(fx.ws('Acme-Dev2', '.session-env'), encoding='utf-8').read().split('\n'),
+             'plain value %s not written' % good)
+        fx.run('--session', 'Acme-Dev2', '--remove', '--apply')
+
+
 @case
 def no_env_row_warns_and_writes_no_file(fx):
     out = created(fx)
@@ -615,6 +654,7 @@ def create_clones_every_project_repo_by_default(fx):
 
 CONFIG = {
     'create_writes_the_session_env': {'env_rows': ENV_ROWS},
+    'unsafe_project_id_or_preview_refuses_and_writes_no_env': {'env_rows': ENV_ROWS},
     'create_clones_every_project_repo_by_default': {'sessions': [('Acme-Dev2', 'Quoter engine', 'all', 'own', 'acme-quoter')]
                                                     + SESSIONS[1:]},
     'identity_from_an_include_that_misses_the_clone_is_an_error': {},

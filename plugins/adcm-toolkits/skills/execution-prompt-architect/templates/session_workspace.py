@@ -376,9 +376,15 @@ def env_values(ctx):
     e = ctx.env or {}
     if any(e.get(k) is None for k in ('dev', 'dev_shift', 'stack_shift', 'project_id')):
         return None
-    return [('SESSION_NAME', ctx.session), ('SESSION_DEV', e['dev']), ('SESSION_DEV_SHIFT', e['dev_shift']),
+    vals = [('SESSION_NAME', ctx.session), ('SESSION_DEV', e['dev']), ('SESSION_DEV_SHIFT', e['dev_shift']),
             ('SESSION_STACK_SHIFT', e['stack_shift']), ('SESSION_PROJECT_ID', e['project_id']),
             ('SESSION_PREVIEW', ctx.preview or '')]
+    # The file is sourced by a shell (`. ../.session-env`): a value is a plain identifier or nothing is written.
+    for name, val in vals[4:]:  # the two table-fed strings; the rest is a session name or an integer
+        if str(val) and not session_plan.SAFE_ENV_VALUE.match(str(val)):
+            sys.exit('session-workspace: %s value %r of session %s is not a plain identifier (letters, digits, dot, dash, '
+                     'underscore): %s is sourced by the shell, refusing to write it' % (name, str(val), ctx.session, ENV_FILE))
+    return vals
 
 
 def env_texts(ctx, vals):

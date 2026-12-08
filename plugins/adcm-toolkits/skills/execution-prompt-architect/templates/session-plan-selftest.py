@@ -794,6 +794,20 @@ def t_env_table_rules(env):
 
 
 @case
+def t_env_values_must_be_plain_identifiers(env):
+    for i, bad in enumerate(('x; touch pwned', '$(id)', 'a b', "a'b", '-rf')):
+        envr = [DEV_ENV[0], ('Acme-Dev2', '2', '10', '100', bad), DEV_ENV[2]]
+        has_error(env, make_dev(os.path.join(env.root, 'pid%d' % i), env=envr), 'session Acme-Dev2',
+                  'Project id', repr(bad), 'not a plain identifier')
+    sess = [DEV_SESSIONS[0], DEV_SESSIONS[1][:4] + ('x; touch pwned',), DEV_SESSIONS[2]]
+    has_error(env, make_dev(os.path.join(env.root, 'pv'), sessions=sess), 'session Acme-Dev2', 'Preview',
+              "'x; touch pwned'", 'not a plain identifier')
+    good = [DEV_SESSIONS[0], DEV_SESSIONS[1][:4] + ('acme.dev_2-x',), DEV_SESSIONS[2]]
+    code, p = env.plan(make_dev(os.path.join(env.root, 'ok'), sessions=good))
+    need(code == 0 and not any('plain identifier' in e for e in p['errors']), 'plain values must pass: %r' % p['errors'])
+
+
+@case
 def t_env_census_and_env_wave_rules(env):
     meta = DEV_META[:2]
     has_error(env, make_dev(env.root, meta=meta), 'Env census reports 12 hits and stack supabase', 'no Env wave')

@@ -65,6 +65,9 @@ reemplaz) needs neither: it is reported in `H0`, is never stamped and blocks nob
 - `Workspace`: `own` (default) = `<root>/<Session>/<repo>/`; `main` = the session stays in the main clones `<root>/<repo>/`. At most ONE session
   is `main`: on a re-plan it is the one holding waves already started (🔄), which never change clone.
 - `Preview`: the session's `tailnet-preview` slug, one profile per session clone; two sessions never share one.
+- `Preview` and `Project id` are plain identifiers (letters, digits, dot, dash, underscore; the first a letter or digit), because `session-workspace --create`
+  writes them to `.session-env`, which the shell sources (`. ../.session-env`). `session-plan --check` reports anything else as an error naming the
+  session, the column and the value, and `--create` refuses to write the file.
 - `session-plan --check` rejects: unknown dependency, cycle, a dependency across sessions inside the same stage (it must point to an earlier
   milestone), a dependency on a later stage, a bad or duplicate session name, a session or milestone missing from its table, Session in §5 ≠
   `task.md`, more active sessions in a stage than `Max sessions`, a repeated `Preview`, more than one `main`, and the §8 environment errors.
