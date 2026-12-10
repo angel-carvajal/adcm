@@ -220,7 +220,7 @@ of behaviour; this phrase re-plans only its PENDING waves — never ✅ or start
 4. The audit runs AFTER the stamp: ONE scoped `adcm-toolkits:auditor` (Step 6b), then `plan-audit --seal` (it refuses a report older than the documents it
    fingerprints), then the courier close. After planning, the prompts page wave list must hold every open wave (`prompts-regen` warns about the missing ones).
 5. The main session prints, for the owner to run with `!`, `session-workspace --brain <docs_dir> --session <S> --create --apply` for every `own`
-   session (it clones, so it is never run by an agent).
+   session (it clones, so it is never run by an agent); the owner opens each session at `<root>/<Session>/` and accepts the trust dialog once, not once per repo.
 
 ## Execution flow
 
@@ -596,7 +596,7 @@ Legacy brains keep `### <Wave> — <title>`, one prompt per wave. Non-negotiable
 With sessions (Step 4b), prompts of own sessions take ports, URLs, paths and container names from the session variables (the `ENV:` line,
 `.session-env`), never the fixed values of the main clone, and every phase a/c carries the rebase steps (`references/sessions.md` §6). Shifted values use the standard forms `$((<base port> + SESSION_DEV_SHIFT))`, `$((<base port> + SESSION_STACK_SHIFT))` and `${SESSION_PROJECT_ID}`. The last
 act of Step 6 is `session-plan --stamp --brain <docs_dir>`: it writes the `SESSION:` line (2nd line inside each pending fence), the `ENV:` line
-(own sessions), the `REBASE:` line (two or more sessions; it names origin plus the wave's base branch) and fixes the repo paths of every pending prompt. A stamp changes the §7 fingerprint,
+(own sessions), the `REBASE:` line (two or more sessions; it names origin plus the wave's base branch) and fixes the repo paths of every pending prompt. Its `cwd` is where the session OPENS: the session's root `<root>/<Session>/` (the folder that holds its clones; one per session, never inside a repo), the project root (the nearest folder that holds both the brain and the workspace root (`~/acme` for `~/acme/ai/ai-brain` + `~/acme/projects`); when the common folder is the home directory or above it, or is the brain or the workspace root itself, the brain's parent) for the `main` session, the brain for a session without repos. A prompt never tells the author to open the session in a clone: repo commands use absolute paths or `cd <repo>` from the session root. `session-plan --check` warns about a pending fence still stamped with another cwd (`run --stamp`). A stamp changes the §7 fingerprint,
 so it runs BEFORE Step 6b and the seal comes after it: the audit runs after the stamp, and `plan-audit --seal` refuses a report older than the documents.
 
 ### Step 6b — Plan-contradiction audit (mandatory, after Step 6 and before Step 7)

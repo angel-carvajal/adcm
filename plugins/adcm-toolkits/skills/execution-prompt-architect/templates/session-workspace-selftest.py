@@ -52,7 +52,7 @@ class Fx:
     """A container: projects/<clones>, ai/ai-brain (git, with a bare remote), cfg and home dirs."""
 
     def __init__(self, script, tmp, brain_fixture=True, hook=True, settings=None, make_cfg=True, env_content=None, sessions=None, readme=None,
-                 env_rows=None):
+                 env_rows=None, empty_memory=False, flat=False):
         self.script, self.tmp = script, tmp
         self.root = os.path.join(tmp, 'c')
         self.home, self.cfg = os.path.join(tmp, 'home'), os.path.join(tmp, 'cfg')
@@ -67,6 +67,10 @@ class Fx:
             with open(os.path.join(self.brain, 'execute.md'), 'w', encoding='utf-8') as fh:
                 fh.write('# Acme\n\n## 5. Wave map (identity)\n\n| Wave | Tasks | Gate | Skills to load | Base branch | Depends on |\n'
                          '|---|---|---|---|---|---|\n| **W1** | T-W1-1 | — | acme-ctx | main | — |\n\n## 7. Phase prompts\n')
+        if flat:  # <root>/ai-brain next to <root>/projects: the brain's parent is the project root
+            flat_brain = os.path.join(self.root, 'ai-brain')
+            shutil.move(self.brain, flat_brain)
+            self.brain = flat_brain
         if env_rows is not None:  # the `### Session environment` table, appended to section 5
             ex = os.path.join(self.brain, 'execute.md')
             text = open(ex, encoding='utf-8').read()
@@ -101,10 +105,17 @@ class Fx:
                 fh.write(settings if settings is not None else json.dumps({'env': {'TOKEN': SECRET}}))
             with open(os.path.join(main, '.env.local'), 'w') as fh:
                 fh.write('API_KEY=%s\n' % SECRET)
+        self.proj = self.root  # the project root the default memory source resolves to (container `c` holds ai/ai-brain and projects)
         if make_cfg:
-            for r in REPOS:
-                p = os.path.join(self.projects, r)
-                os.makedirs(os.path.join(self.cfg, 'projects', re.sub(r'[^A-Za-z0-9]', '-', p), 'memory'), exist_ok=True)
+            self.memory_dir(self.proj, files=not empty_memory)
+
+    def memory_dir(self, proj, files=True):
+        d = os.path.join(self.cfg, 'projects', re.sub(r'[^A-Za-z0-9]', '-', proj), 'memory')
+        os.makedirs(d, exist_ok=True)
+        if files:
+            with open(os.path.join(d, 'MEMORY.md'), 'w') as fh:
+                fh.write('# memory\n')
+        return d
 
     @staticmethod
     def init_repo(path, bare):
@@ -155,6 +166,39 @@ def created(fx):
 CASES = []
 
 
+def root_settings(fx):
+    return fx.ws('Acme-Dev2', '.claude', 'settings.local.json')
+
+
+def root_key(fx):
+    p = root_settings(fx)
+    return json.load(open(p)).get('autoMemoryDirectory') if os.path.isfile(p) else None
+
+
+def clone_settings(fx, r):
+    return fx.ws('Acme-Dev2', r, '.claude', 'settings.local.json')
+
+
+def tree_stats(fx):
+    """bytes and mtime of every file under the session folder, outside the clones' .git."""
+    out = {}
+    for d, dirs, files in os.walk(fx.ws('Acme-Dev2')):
+        dirs[:] = [x for x in dirs if x != '.git']
+        for n in files:
+            p = os.path.join(d, n)
+            out[p] = (hashlib.sha256(open(p, 'rb').read()).hexdigest(), os.stat(p).st_mtime_ns)
+    return out
+
+
+def make_old(fx):
+    """A workspace as 0.26 made it: the key in each clone next to another key, no root .claude."""
+    created(fx)
+    shutil.rmtree(fx.ws('Acme-Dev2', '.claude'))
+    for r in REPOS:
+        with open(clone_settings(fx, r), 'w') as fh:
+            json.dump({'env': {'TOKEN': SECRET}, 'autoMemoryDirectory': '/old/%s/memory' % r}, fh)
+
+
 def case(fn):
     CASES.append(fn)
     return fn
@@ -189,14 +233,13 @@ def create_builds_the_workspace(fx):
         need(open(os.path.join(d, '.env.local')).read() == 'API_KEY=%s\n' % SECRET, '.env.local not copied')
         data = json.load(open(os.path.join(d, '.claude', 'settings.local.json')))
         need(data['env']['TOKEN'] == SECRET, 'settings content lost')
-        slug = re.sub(r'[^A-Za-z0-9]', '-', os.path.realpath(main))
-        need(data['autoMemoryDirectory'] in (os.path.join(fx.cfg, 'projects', slug, 'memory'),
-             os.path.join(fx.cfg, 'projects', re.sub(r'[^A-Za-z0-9]', '-', main), 'memory')), 'memory key: %s' % data['autoMemoryDirectory'])
+        need('autoMemoryDirectory' not in data, 'no clone may carry the memory key: %s' % data)
         excl = open(os.path.join(d, '.git', 'info', 'exclude')).read().split('\n')
         need('.claude/settings.local.json' in excl and '.env.local' in excl, 'exclude entries: %s' % excl)
         need(sh(d, 'git', 'status', '--porcelain') == '', 'fresh workspace must be clean')
     row = '| projects/Acme-Dev2/ | Session workspace (acme-api, acme-web) | per clone |'
     need(row in open(os.path.join(fx.brain, 'README.md'), encoding='utf-8').read(), 'README row missing')
+    need(root_key(fx) == fx.memory_dir(fx.proj), 'one link at the session root: %s' % root_key(fx))
     remote = os.path.join(fx.tmp, 'remotes', 'brain.git')
     need(row in sh(remote, 'git', 'show', 'HEAD:README.md'), 'README row not pushed')
     need(sh(fx.brain, 'git', 'rev-parse', 'HEAD') == sh(remote, 'git', 'rev-parse', 'HEAD'), 'brain HEAD differs from remote')
@@ -223,8 +266,10 @@ def status_reports_each_repo(fx):
     need(code == 0, 'status exit %s' % code)
     for r in REPOS:
         line = next((l for l in out.split('\n') if l.startswith(r + ':')), '')
-        for piece in ('branch main', 'clean', 'ahead 0 behind 0', 'hook ok', 'identity ok', 'symlink ok', 'memory linked'):
+        for piece in ('branch main', 'clean', 'ahead 0 behind 0', 'hook ok', 'identity ok', 'symlink ok'):
             need(piece in line, '%s: %r missing in %r' % (r, piece, line))
+        need('legacy' not in line, 'a clean workspace has no legacy link: %r' % line)
+    need('memory: %s · 1 file(s)' % fx.memory_dir(fx.proj) in out, 'root memory line: %s' % out)
     open(fx.ws('Acme-Dev2', 'acme-api', 'x.txt'), 'w').write('x')
     need('dirty' in fx.run('--session', 'Acme-Dev2', '--status')[1], 'dirty not reported')
 
@@ -317,6 +362,10 @@ def memory_link_degrades_with_a_warning(fx):
     need(code == 0 and 'warning: memory link left out' in out, 'missing projects dir must warn: %s' % out)
     data = json.load(open(fx.ws('Acme-Dev2', 'acme-api', '.claude', 'settings.local.json')))
     need('autoMemoryDirectory' not in data and data['env']['TOKEN'] == SECRET, 'no key expected, content kept')
+    need(root_key(fx) is None and not os.path.exists(root_settings(fx)), 'no key at the root either')
+    for piece in (fx.cfg, '--memory-from', 'CLAUDE_CONFIG_DIR', os.path.join(fx.cfg, 'projects')):
+        need(piece in out, 'warning must carry %r: %s' % (piece, out))
+    need('memory: not set' in fx.run('--session', 'Acme-Dev2', '--status')[1], 'status must say not set')
 
 
 @case
@@ -327,11 +376,207 @@ def invalid_settings_json_warns_without_echo(fx):
 
 
 @case
-def main_memory_key_is_kept(fx):
-    value = os.path.join(fx.cfg, 'elsewhere', 'memory')
+def a_key_copied_from_the_main_clone_is_removed_from_the_clones(fx):
+    out = created(fx)
+    for r in REPOS:
+        data = json.load(open(clone_settings(fx, r)))
+        need('autoMemoryDirectory' not in data and data['env']['TOKEN'] == SECRET, 'clone key must go, the rest stay: %s' % data)
+    need(os.path.join(fx.cfg, 'elsewhere', 'memory') in out and 'remove' in out, 'the removed value must be printed: %s' % out)
+    need(root_key(fx) == fx.memory_dir(fx.proj), 'the root link comes from the project, not the clone key: %s' % root_key(fx))
+
+
+@case
+def empty_memory_warns_and_writes_no_key(fx):
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--create', '--apply')
+    need(code == 0 and 'warning: memory link left out' in out, 'empty memory must warn: %s' % out)
+    need(fx.memory_dir(fx.proj, files=False) in out and '--memory-from' in out and 'CLAUDE_CONFIG_DIR' in out, 'warning text: %s' % out)
+    need(not os.path.exists(root_settings(fx)) and not any('autoMemoryDirectory' in open(clone_settings(fx, r)).read() for r in REPOS),
+         'no key anywhere')
+
+
+@case
+def the_source_projects_own_key_is_the_target(fx):
+    elsewhere = os.path.join(fx.cfg, 'elsewhere', 'memory')
+    os.makedirs(elsewhere)
+    open(os.path.join(elsewhere, 'a.md'), 'w').write('a')
+    os.makedirs(os.path.join(fx.proj, '.claude'))
+    json.dump({'autoMemoryDirectory': elsewhere}, open(os.path.join(fx.proj, '.claude', 'settings.local.json'), 'w'))
     created(fx)
-    data = json.load(open(fx.ws('Acme-Dev2', 'acme-api', '.claude', 'settings.local.json')))
-    need(data['autoMemoryDirectory'] == value, 'main clone key must be kept: %s' % data)
+    need(root_key(fx) == elsewhere, 'the project key must win: %s' % root_key(fx))
+
+
+@case
+def default_memory_source_is_the_project_root_in_the_container_layout(fx):
+    wrong = fx.memory_dir(os.path.join(fx.root, 'ai'))  # the brain's parent also holds memory: it must not win
+    created(fx)
+    need(root_key(fx) == fx.memory_dir(fx.root) and root_key(fx) != wrong, 'container layout: memory of the project root: %s' % root_key(fx))
+
+
+@case
+def default_memory_source_is_the_brains_parent_in_the_flat_layout(fx):
+    created(fx)
+    need(os.path.basename(fx.brain) == 'ai-brain' and os.path.dirname(fx.brain) == fx.root, 'flat fixture')
+    need(root_key(fx) == fx.memory_dir(fx.root), 'flat layout: memory of the brain parent: %s' % root_key(fx))
+
+
+@case
+def memory_from_replaces_and_without_it_the_root_key_is_kept(fx):
+    created(fx)
+    first = fx.memory_dir(fx.proj)
+    other_proj = os.path.join(fx.tmp, 'other-project')
+    os.makedirs(other_proj)
+    other = fx.memory_dir(other_proj)
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--create', '--apply', '--memory-from', other_proj)
+    need(code == 0 and root_key(fx) == other and first + ' -> ' + other in out, 'replace with old -> new: %s' % out)
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--create', '--apply')
+    need(code == 0 and root_key(fx) == other and 'memory link kept' in out and 'kept memory folder' not in out, 'sticky key: %s' % out)
+    os.unlink(os.path.join(other, 'MEMORY.md'))
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--create', '--apply')
+    need(root_key(fx) == other and 'warning: the kept memory folder %s is missing or empty' % other in out, 'a kept key with an empty folder must warn: %s' % out)
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--create', '--apply', '--memory-from', fx.proj)
+    need(root_key(fx) == first and 'already set' not in out, 'back to the project: %s' % out)
+    need('already set' in fx.run('--session', 'Acme-Dev2', '--create', '--apply', '--memory-from', fx.proj)[1], 'equal key: already set')
+
+
+@case
+def repair_fixes_an_old_workspace_once(fx):
+    make_old(fx)
+    before, stats = fx.snapshot(), tree_stats(fx)
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--repair')
+    need(code == 0 and out.rstrip().split('\n')[-1] == 'repair: 3 change(s) pending (add --apply)', 'dry run summary: %s' % out)
+    need(fx.snapshot() == before, 'repair dry run wrote something')
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--repair', '--apply')
+    need(code == 0 and out.rstrip().split('\n')[-1] == 'repair: 3 change(s)', 'apply summary: %s' % out)
+    for r in REPOS:
+        need(json.load(open(clone_settings(fx, r))) == {'env': {'TOKEN': SECRET}}, 'key removed, other key intact in ' + r)
+        need('/old/%s/memory' % r in out, 'removed value printed')
+    need(root_key(fx) == fx.memory_dir(fx.proj), 'root link written')
+    after, stats = fx.snapshot(), tree_stats(fx)
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--repair', '--apply')
+    need(code == 0 and out.rstrip().split('\n')[-1] == 'repair: nothing to change', 'second run: %s' % out)
+    need(fx.snapshot() == after and tree_stats(fx) == stats, 'second repair changed a byte or an mtime')
+    need('Trust:' in out and fx.ws('Acme-Dev2') in out, 'trust line with the real path: %s' % out)
+
+
+@case
+def repair_without_a_workspace_exits_1_and_skips_missing_clones(fx):
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--repair', '--apply')
+    need(code == 1 and 'run --create' in out and not os.path.exists(fx.ws('Acme-Dev2')), 'missing workspace: %s' % out)
+    make_old(fx)
+    shutil.rmtree(fx.ws('Acme-Dev2', 'acme-web'))
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--repair', '--apply')
+    need(code == 0 and 'warning' in out and 'acme-web' in out and not os.path.exists(fx.ws('Acme-Dev2', 'acme-web')), 'skip: %s' % out)
+    need('autoMemoryDirectory' not in open(clone_settings(fx, 'acme-api')).read(), 'the present clone is repaired')
+
+
+@case
+def status_flags_a_legacy_link_and_remove_allows_the_root_claude(fx):
+    make_old(fx)
+    out = fx.run('--session', 'Acme-Dev2', '--status')[1]
+    need(out.count('legacy memory link (run --repair)') == len(REPOS) and 'memory: not set' in out, 'legacy status: %s' % out)
+    fx.run('--session', 'Acme-Dev2', '--repair', '--apply')
+    need('legacy' not in fx.run('--session', 'Acme-Dev2', '--status')[1], 'legacy flag must clear')
+    need(os.path.isdir(fx.ws('Acme-Dev2', '.claude')), 'root .claude expected')
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--remove')
+    need(code == 0 and '.claude' in out and 'refused' not in out, 'dry remove lists .claude: %s' % out)
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--remove', '--apply')
+    need(code == 0 and not os.path.exists(fx.ws('Acme-Dev2')), 'remove with root .claude: %s' % out)
+    created(fx)
+    open(fx.ws('Acme-Dev2', 'stray.txt'), 'w').write('x')
+    need('refused: stray.txt' in fx.run('--session', 'Acme-Dev2', '--remove', '--apply')[1], 'other entries still refuse')
+
+
+@case
+def remove_refuses_a_root_claude_that_holds_more_than_the_memory_link(fx):
+    created(fx)
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--remove')
+    need(code == 0 and '.claude/settings.local.json' in out and 'refused' not in out, 'settings only: listed, not refused: %s' % out)
+    open(fx.ws('Acme-Dev2', '.claude', 'notes.md'), 'w').write('keep me')
+    for flag in ((), ('--apply',)):
+        code, out, _ = fx.run('--session', 'Acme-Dev2', '--remove', *flag)
+        need(code == 1 and 'refused: .claude/notes.md: not created by session-workspace' in out, 'extra entry must refuse: %s' % out)
+    need(os.path.isfile(fx.ws('Acme-Dev2', '.claude', 'notes.md')), 'nothing may be deleted')
+
+
+@case
+def a_brain_given_through_a_clone_symlink_does_not_make_the_clone_the_project_root(fx):
+    fx.brain = os.path.join(fx.projects, 'acme-api', 'ai-brain')
+    need(os.path.islink(fx.brain), 'fixture: the clone links the brain')
+    created(fx)
+    need(root_key(fx) == fx.memory_dir(fx.root), 'project root is the container: %s' % root_key(fx))
+
+
+@case
+def memory_source_falls_back_to_the_brains_parent_when_the_common_folder_is_above_the_home(fx):
+    fx.home = os.path.join(fx.root, 'h')
+    os.makedirs(fx.home)
+    ai_mem = fx.memory_dir(os.path.join(fx.root, 'ai'))
+    created(fx)
+    need(root_key(fx) == ai_mem, 'common folder above the home: the brain parent: %s' % root_key(fx))
+
+
+@case
+def a_settings_symlink_is_never_written_through(fx):
+    make_old(fx)
+    outside = os.path.join(fx.tmp, 'outside.json')
+    open(outside, 'w').write('{"keep": 1}\n')
+    ghost = os.path.join(fx.tmp, 'ghost.json')
+    os.makedirs(fx.ws('Acme-Dev2', '.claude'))
+    os.symlink(outside, root_settings(fx))
+    os.unlink(clone_settings(fx, 'acme-api'))
+    os.symlink(outside, clone_settings(fx, 'acme-api'))
+    os.unlink(clone_settings(fx, 'acme-web'))
+    os.symlink(ghost, clone_settings(fx, 'acme-web'))
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--repair', '--apply')
+    need(open(outside).read() == '{"keep": 1}\n', 'symlink target changed: %s' % out)
+    need(not os.path.lexists(ghost) and 'warning' in out and 'symlink' in out, 'dangling target created or no warning: %s' % out)
+    os.unlink(root_settings(fx))
+    os.symlink(ghost, root_settings(fx))
+    fx.run('--session', 'Acme-Dev2', '--repair', '--apply')
+    need(not os.path.lexists(ghost), 'dangling root symlink was written through')
+
+
+@case
+def a_read_only_settings_file_warns_and_repair_carries_on(fx):
+    if hasattr(os, 'geteuid') and os.geteuid() == 0:
+        return
+    make_old(fx)
+    os.makedirs(fx.ws('Acme-Dev2', '.claude'))
+    json.dump({'other': 1}, open(root_settings(fx), 'w'))
+    os.chmod(root_settings(fx), 0o444)
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--repair', '--apply')
+    os.chmod(root_settings(fx), 0o644)
+    need(code == 1 and 'Traceback' not in out and 'warning' in out and root_settings(fx) in out, 'warning naming the file, exit 1: %s' % out)
+    need(out.rstrip().split('\n')[-1].startswith('repair:'), 'summary still printed: %s' % out)
+    need('autoMemoryDirectory' not in open(clone_settings(fx, 'acme-api')).read(), 'the rest carries on')
+
+
+@case
+def a_dangling_settings_or_env_link_in_a_clone_is_not_copied_through(fx):
+    created(fx)
+    ghost, ghost_env = os.path.join(fx.tmp, 'outside', 'ghost.json'), os.path.join(fx.tmp, 'outside', 'ghost.env')
+    os.makedirs(os.path.dirname(ghost))
+    os.unlink(clone_settings(fx, 'acme-api'))
+    os.symlink(ghost, clone_settings(fx, 'acme-api'))
+    env_path = fx.ws('Acme-Dev2', 'acme-web', '.env.local')
+    os.unlink(env_path)
+    os.symlink(ghost_env, env_path)
+    fx.run('--session', 'Acme-Dev2', '--create', '--apply')
+    need(not os.path.lexists(ghost) and not os.path.lexists(ghost_env), 'copy was written through a dangling link')
+    need(os.path.islink(clone_settings(fx, 'acme-api')) and os.path.islink(env_path), 'the links must stay links')
+
+
+@case
+def a_settings_directory_in_the_root_claude_is_refused_and_an_empty_one_is_worded(fx):
+    created(fx)
+    os.unlink(root_settings(fx))
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--remove')
+    need(code == 0 and '.claude/ (empty) goes with the folder' in out and 'memory link' not in out, 'empty wording: %s' % out)
+    os.mkdir(root_settings(fx))
+    for flag in ((), ('--apply',)):
+        code, out, _ = fx.run('--session', 'Acme-Dev2', '--remove', *flag)
+        need(code == 1 and 'refused: .claude/settings.local.json: not created by session-workspace' in out, 'directory must refuse: %s' % out)
+    need(os.path.isdir(root_settings(fx)), 'nothing may be deleted')
 
 
 @case
@@ -657,6 +902,7 @@ CONFIG = {
     'unsafe_project_id_or_preview_refuses_and_writes_no_env': {'env_rows': ENV_ROWS},
     'create_clones_every_project_repo_by_default': {'sessions': [('Acme-Dev2', 'Quoter engine', 'all', 'own', 'acme-quoter')]
                                                     + SESSIONS[1:]},
+    'default_memory_source_is_the_brains_parent_in_the_flat_layout': {'flat': True},
     'identity_from_an_include_that_misses_the_clone_is_an_error': {},
     'ignored_hooks_folder_leaves_the_clone_unprotected': {}, 'tilde_hookspath_is_a_hook_git_runs': {},
     'remote_tag_on_an_off_branch_commit_does_not_refuse_remove': {},
@@ -672,6 +918,11 @@ CONFIG = {
     'unknown_and_implicit_sessions_fail': {}, 'implicit_plan_fails': {'brain_fixture': False},
     'missing_hook_refuses_before_creating': {'hook': False}, 'dry_run_prints_the_full_plan_and_marks_a_missing_hook': {'hook': False},
     'memory_link_degrades_with_a_warning': {'make_cfg': False},
+    'empty_memory_warns_and_writes_no_key': {'empty_memory': True},
+    'a_key_copied_from_the_main_clone_is_removed_from_the_clones': {},
+    'the_source_projects_own_key_is_the_target': {}, 'memory_from_replaces_and_without_it_the_root_key_is_kept': {},
+    'repair_fixes_an_old_workspace_once': {}, 'repair_without_a_workspace_exits_1_and_skips_missing_clones': {},
+    'status_flags_a_legacy_link_and_remove_allows_the_root_claude': {},
     'invalid_settings_json_warns_without_echo': {'settings': '{ %s,' % SECRET},
 }
 
@@ -692,8 +943,8 @@ def main():
         tmp = os.path.realpath(tempfile.mkdtemp(prefix='sw-selftest-'))
         try:
             kw = dict(CONFIG.get(fn.__name__, {}))
-            if fn.__name__ == 'main_memory_key_is_kept':
-                kw['settings'] = json.dumps({'autoMemoryDirectory': os.path.join(tmp, 'cfg', 'elsewhere', 'memory')})
+            if fn.__name__ == 'a_key_copied_from_the_main_clone_is_removed_from_the_clones':
+                kw['settings'] = json.dumps({'env': {'TOKEN': SECRET}, 'autoMemoryDirectory': os.path.join(tmp, 'cfg', 'elsewhere', 'memory')})
             fx = Fx(args.script, tmp, **kw)
             try:
                 fn(fx)

@@ -18,7 +18,10 @@ Usage:
   --check  print errors and warnings; exit 0 clean, 1 with errors
   --json   print the layout (sorted keys, no timestamps); exit 1 when it carries errors
   --stamp  write `SESSION: <S> · cwd <cwd> · waits <W..|—>` as the 2nd line inside every pending
-           section-7 fence (own sessions with an environment row add
+           section-7 fence; the cwd is the session's ROOT `<root>/<S>` (the folder that holds its clones, one per
+           session, never a clone), the project root (nearest folder holding the brain and the root) for the `main` session, the brain for a
+           session without repos; open the session there, reach a repo by an absolute path or `cd <repo>`.
+           Own sessions with an environment row add
            `ENV: <root>/<S>/.session-env · dev N · dev shift D · stack shift S` as the 3rd; plans of two or more
            sessions add `REBASE: fetch and rebase onto origin/<base> when another session's MR merges, at phase
            start and before opening or updating the MR; then repeat the DoD (execute.md section 5)`, <base> from
@@ -170,6 +173,27 @@ def parse_meta(text):
         elif out['root'] is None and val and val.lower() not in DASH:
             out['root'] = val
     return out
+
+
+def project_root(brain, root):
+    """The PROJECT ROOT: the nearest folder that holds both the brain and the workspace root; the brain's parent
+    when root is empty, the two share no folder (other drive), or the shared one is the filesystem root, the home
+    directory or a folder above it, or the brain or the root itself. A brain given as a symlink is resolved first."""
+    b = os.path.abspath(brain)
+    if os.path.islink(b):
+        b = os.path.realpath(b)
+    fallback = os.path.dirname(b)
+    if not root:
+        return fallback
+    r = os.path.abspath(os.path.expanduser(root))
+    try:
+        common = os.path.commonpath([b, r])
+    except ValueError:
+        return fallback
+    home = os.path.abspath(os.path.expanduser('~'))
+    if common in (os.path.abspath(os.sep), home, b, r) or home.startswith(common + os.sep):
+        return fallback
+    return common
 
 
 def find_root(brain, override, declared=None):
@@ -481,22 +505,6 @@ def s7_blocks(exec_text, numbered=False):
     return out
 
 
-def prompt_repos(blocks, root_path, session_ids, repos_all):
-    """{wave: [(repo, session folder or None)]} named by the wave's own section-7 prompts, as `<root>/<repo>`
-    or `<root>/<Session>/<repo>` (absolute, ~ or relative form)."""
-    rx, out = repo_path_rx(root_path), {}
-    for wid, lines in blocks.items():
-        for line in lines:
-            if stamped(line):
-                continue
-            for m in rx.finditer(line):
-                a, b = m.group(2), m.group(3)
-                repo = b if a in session_ids else a
-                if repo in repos_all:
-                    out.setdefault(wid, []).append((repo, a if a in session_ids else None))
-    return out
-
-
 def build(brain, module, root_override):
     """(plan, {session id: 'main'|'own'}); the workspace map feeds --stamp and is not part of the JSON contract."""
     base = module_dir(brain, module)
@@ -508,7 +516,8 @@ def build(brain, module, root_override):
     explicit = task_ses or exec_ses
     meta = parse_meta(exec_text)
     root, root_exists = find_root(brain, root_override, meta['root'])
-    plan = {'implicit': not explicit, 'max_sessions': None, 'root': tilde(root), 'errors': errors,
+    plan = {'implicit': not explicit, 'max_sessions': None, 'root': tilde(root),
+            'project_root': tilde(project_root(brain, root)), 'errors': errors,
             'warnings': warnings, 'total': 0, 'sessions': [], 'milestones': [], 'waves': [], 'edges': [],
             'env_census': meta['census'], 'env_wave': meta['env_wave']}
     if not order:
@@ -831,20 +840,13 @@ def explicit_plan(plan, brain, c):
     sdict, stage = validate(plan, c)
     order, deps, glyph, ses_of, ms_of = c['order'], c['deps'], c['glyph'], c['ses_of'], c['ms_of']
     sessions, root = c['sessions'], c['root']
-    named = prompt_repos(c['blocks'], root, set(sdict), {r for s in sessions for r in s['repos']})
-
-    def clone(s, repo):
-        return tilde(os.path.join(root, repo) if s['workspace'] == 'main' else os.path.join(root, s['id'], repo))
 
     def cwd_of(s, w=None):
-        """The wave's clone when its prompts name exactly one repo of the session, else the dev folder
-        (`<root>/<Session>`, the root for main); a session without repos works at the brain."""
+        """Where the session is opened: its own folder `<root>/<Session>` (one cwd per session, never a clone),
+        the project root (plan['project_root']) for the main session; a session without repos works at the brain."""
         if not s['repos']:
             return tilde(brain)
-        seen = list(dict.fromkeys(r for r, _ in named.get(w, []) if r in s['repos']))
-        if len(seen) == 1:
-            return clone(s, seen[0])
-        return tilde(root if s['workspace'] == 'main' else os.path.join(root, s['id']))
+        return tilde(plan['project_root'] if s['workspace'] == 'main' else os.path.join(root, s['id']))
     slots, bounds, total = lay_out(order, deps, c['dur'], stage, ses_of, sessions, c['milestones'])
     waves = {}
     for w in order:
@@ -856,6 +858,16 @@ def explicit_plan(plan, brain, c):
                     'start': start, 'end': end, 'deps': dep_list, 'waits': waits_after(dep_list, prev, glyph[w]),
                     'status': glyph[w], 'closed': c['closed'][w], 'ready': False,
                     'cwd': cwd_of(s, w) if s else tilde(brain)}
+    for w in order:  # a pending fence still stamped with another cwd (a per-repo one of 0.26.x) is stale
+        if c['closed'][w]:
+            continue
+        for line in c['blocks'].get(w, []):
+            m = SESSION_LINE.match(line)
+            if m:
+                if m.group(2) != waves[w]['cwd']:
+                    plan['warnings'].append('wave %s: the SESSION line is stamped with cwd %s, the plan says %s: run --stamp'
+                                            % (w, m.group(2), waves[w]['cwd']))
+                break
     env = validate_env(plan, c, sdict, stage, waves)
     for i, s in enumerate(sessions):
         e = env.get(s['id'])

@@ -405,7 +405,7 @@ def with_prompts(fx):
     r = fx.projects
     w2 = ('cd %s/acme-api\ncd %s/Acme-Dev2/acme-web\ncurl http://localhost:54321/health --retry 127.0.0.1:3000\n'
           'docker exec acme-redis redis-cli ping\nDB_PORT=${SESSION_DB_PORT:-54322}\n'
-          'SESSION: Acme-Dev2 · cwd %s/Acme-Dev2/acme-api · waits W1\n%s\n' % (r, r, r, plan_st.REBASE))
+          'SESSION: Acme-Dev2 · cwd %s/Acme-Dev2 · waits W1\n%s\n' % (r, r, r, plan_st.REBASE))
     s7 = (plan_st.prompt('W1', 'a', 'curl http://localhost:54321').replace('☐ pending', '✅ done') + '\n'
           + plan_st.prompt('W2', 'b', w2) + '\n' + plan_st.prompt('W3', 'a', 'cd %s/acme-web' % r))
     with open(os.path.join(fx.brain, 'execute.md'), 'a', encoding='utf-8') as fh:

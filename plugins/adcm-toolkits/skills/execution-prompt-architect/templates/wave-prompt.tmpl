@@ -66,7 +66,7 @@ only re-planning trigger is a diverging census. This prompt is self-contained: n
    yet: the full Step 6b audit); save its RETURN verbatim to `{{docs_dir}}/qa/plan-audit.md`; {{owner}} decides each
    contradiction; ONE `sonnet` executor applies the decisions, a fresh `adcm-toolkits:auditor` re-runs the scoped audit and the main session saves its RETURN verbatim, then `plan-audit --brain {{docs_dir}} --seal` runs; re-check, then
    continue. {{owner}} must decide and is away → handoff `Result: fail` · `Next phase: a` (never `none`) and stop.
-0b. SESSION line (the 2nd line of this prompt; none → skip this step): `pwd` outside that session's workspace → ⛔ STOP and report. The `cwd` on the line is per wave, so test that `pwd` is INSIDE the workspace (own session: `<root>/<Session>/`; `main`: the session's main clones), never that it equals the `cwd`. Own session: the `ENV:`
+0b. SESSION line (the 2nd line of this prompt; none → skip this step): `pwd` outside that session's workspace → ⛔ STOP and report. The `cwd` on the line is where the session opens (own session: `<root>/<Session>/`; `main`: the project root), so test that `pwd` is that folder or INSIDE it; repo commands use absolute paths or `cd <repo>` from there. Own session: the `ENV:`
    line (3rd) names its `.session-env`; every local port, URL and container of this wave comes from it.
 1. Load the skill `{{project_context_skill}}`. {{Wave-specific preamble: extra skills, repos to open, state assumptions
    and what to do if one fails.}}

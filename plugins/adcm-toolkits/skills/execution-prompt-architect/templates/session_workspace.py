@@ -2,7 +2,7 @@
 """session-workspace - one folder of full clones per session (stdlib only).
 
 Usage:
-  session_workspace.py --brain DIR --session NAME (--create | --status | --remove) [--apply] [--module M] [--root DIR]
+  session_workspace.py --brain DIR --session NAME (--create | --status | --remove | --repair) [--apply] [--module M] [--root DIR] [--memory-from DIR]
 
 Reads the lanes of the brain with session_plan (a sibling module) and manages `<root>/<Session>/<repo>/`, where
 <root> is the container's `projects/` folder. The owner runs it himself (`!` in a session); it is NOT copied into the brain.
@@ -14,21 +14,31 @@ clone with no pre-push hook) is marked `would refuse` in the plan, printed once,
             hook by one route or the other, else exit 1 before anything is created); mirrors the main clone's `ai-brain`
             symlink at the new depth and checks it is git-ignored; copies .claude/settings.local.json and the untracked
             top-level `.env*` files (content never printed; they are added to .git/info/exclude unless already ignored);
-            sets "autoMemoryDirectory" in the clone's .claude/settings.local.json to the MAIN clone's memory folder
-            (<config>/projects/<slug>/memory; config = $CLAUDE_CONFIG_DIR or ~/.claude; slug = the path with every
-            non-alphanumeric character replaced by `-`); upserts a row in the brain's README.md (Spanish `| projects/<S>/ | Workspace de sesión (<repos>) |
+            links the auto memory ONCE, at the session root: "autoMemoryDirectory" in <root>/<Session>/.claude/settings.local.json
+            (sessions start in that folder, never inside a repo) points at the memory of the project where the main session
+            starts: --memory-from DIR, else the project root (session_plan.project_root: the nearest folder that holds both the brain and the workspace root; when the common folder is the home directory or above it, or is the brain or the workspace root itself, the brain's parent). Target = that folder's own
+            autoMemoryDirectory (its .claude/settings.local.json) else <config>/projects/<slug>/memory (config = $CLAUDE_CONFIG_DIR
+            or ~/.claude; slug = the path with every non-alphanumeric character replaced by `-`). The target must be a folder with
+            at least one file, else a warning and no key. An existing different root key is kept unless --memory-from is given.
+            It never writes the key in a clone and REMOVES it from each clone's settings (that key only);
+            upserts a row in the brain's README.md (Spanish `| projects/<S>/ | Workspace de sesión (<repos>) |
             por clone |` under a `| Carpeta |` table, English under a `| Folder |` table) and commits it with `brain-lock commit --push`. Idempotent.
-  --status  branch, dirty, ahead/behind, hook, identity, symlink and memory link per repo.
+  --status  branch, dirty, ahead/behind, hook, identity and symlink per repo (`legacy memory link (run --repair)` when a clone still
+            carries the key) and one memory line for the session root.
+  --repair  for a workspace that already exists (dry run by default, --apply writes): removes the key from each clone, links the
+            memory at the session root, rewrites the env files that differ, prints the Trust line. Never clones, never touches
+            the brain or its README. A missing session folder: error, run --create. Idempotent. Last line: `repair: N change(s)`
+            or `repair: nothing to change`.
   --remove  refuses on anything dirty (git-ignored content never blocks; it is listed per repo and goes with the folder),
-            commits not pushed, a branch with no upstream, or a top-level entry other than the session's repos;
-            otherwise deletes ONLY `<root>/<Session>/` (with its .session-env and SESSION-ENV.md) and the README row
+            commits not pushed, a branch with no upstream, or a top-level entry other than the session's repos, or anything in the session `.claude/` other than settings.local.json;
+            otherwise deletes ONLY `<root>/<Session>/` (with its .session-env, SESSION-ENV.md and .claude/) and the README row
             (same brain-lock commit).
 After the clones, --create writes `<root>/<Session>/.session-env` (SESSION_NAME, SESSION_DEV, SESSION_DEV_SHIFT,
 SESSION_STACK_SHIFT, SESSION_PROJECT_ID, SESSION_PREVIEW, from the session's `env` in session_plan) and a short
 SESSION-ENV.md beside it on how that dev starts an own stack; both sit outside every repo, are rewritten only when
 they differ and are shown by --status. No environment row: a warning, no file. It never starts containers.
 A session whose Workspace is `main` or that has no repos creates nothing. Claude Code only honours the memory setting
-after the folder is trusted once.
+after the session folder is trusted once.
 Exit codes: 0 ok · 1 error or refusal · 64 usage · 75 brain lock timeout.
 """
 import argparse
@@ -51,8 +61,11 @@ except ImportError as exc:
 SETTINGS = os.path.join('.claude', 'settings.local.json')
 ENV_FILE, ENV_DOC = '.session-env', 'SESSION-ENV.md'
 MEMORY_KEY = 'autoMemoryDirectory'
-TRUST = ('Trust: open each new folder in Claude Code once and accept the trust dialog; '
-         'the memory link takes effect only after that.')
+
+
+def trust_line(ctx):
+    return ('Trust: open the session folder %s in Claude Code once and accept the trust dialog (sessions start there, '
+            'not in a repo); the memory link takes effect only after that.' % ctx.base)
 
 
 class Parser(argparse.ArgumentParser):
@@ -94,21 +107,23 @@ def read_json(path):
     return (data, None) if isinstance(data, dict) else (None, 'invalid')
 
 
-def memory_value(main):
-    """(absolute path to link, None) or (None, reason). The main clone's own key wins."""
-    data, err = read_json(os.path.join(main, SETTINGS))
+def memory_target(src):
+    """(path of the memory folder of project folder src, None) or (None, reason). src's own key wins, else <config>/projects/<slug>/memory."""
+    data, err = read_json(os.path.join(src, SETTINGS))
     if err:
-        return None, 'main clone settings are not valid JSON'
+        return None, '%s is not valid JSON' % os.path.join(src, SETTINGS)
     if data and data.get(MEMORY_KEY):
         return data[MEMORY_KEY], None
-    cfg = config_dir()
-    slugs = list(dict.fromkeys(re.sub(r'[^A-Za-z0-9]', '-', p) for p in (os.path.abspath(main), os.path.realpath(main))))
+    slugs = list(dict.fromkeys(re.sub(r'[^A-Za-z0-9]', '-', p) for p in (os.path.abspath(src), os.path.realpath(src))))
     if any(len(s) > 200 for s in slugs):
-        return None, 'main clone path is over 200 characters (the project slug carries a hash)'
-    for s in slugs:
-        if os.path.isdir(os.path.join(cfg, 'projects', s)):
-            return os.path.join(cfg, 'projects', s, 'memory'), None
-    return None, 'no projects/<slug> folder under %s for the main clone' % cfg
+        return None, 'the project path is over 200 characters (the project slug carries a hash)'
+    paths = [os.path.join(config_dir(), 'projects', s, 'memory') for s in slugs]
+    return next((p for p in paths if memory_files(p)), paths[0]), None
+
+
+def memory_files(path):
+    """Number of files under path (0 when it is missing or empty)."""
+    return sum(len(f) for _, _, f in os.walk(path)) if os.path.isdir(path) else 0
 
 
 def gitdir(repo):
@@ -170,8 +185,10 @@ class Ctx:
         self.apply, self.root, self.session, self.repos, self.brain = apply, root, session, repos, brain
         self.env, self.preview = env, preview
         self.base = os.path.join(root, session)
+        self.changes, self.memory_from, self.project_root, self.failed = 0, None, None, False
 
     def act(self, text, fn=None):
+        self.changes += 1
         say('  %s%s' % ('' if self.apply else 'would ', text))
         if self.apply and fn:
             fn()
@@ -227,12 +244,12 @@ def create_repo(ctx, repo):
     if not exists:
         clone(ctx, main, dest)
         if not ctx.apply:
-            say('  would copy identity and pre-push hook, link ai-brain, copy settings and .env* files, set the memory link')
+            say('  would copy identity and pre-push hook, link ai-brain, copy settings and .env* files, drop any memory key')
             return 0
     copy_git_setup(ctx, main, dest)
     link_brain(ctx, main, dest, repo)
     copy_local_files(ctx, main, dest)
-    link_memory(ctx, main, dest)
+    strip_key(ctx, dest)
     if ctx.apply and not main_hook(dest):
         say('error: %s: the clone is unprotected, no executable pre-push runs there and its hooks folder does not come '
             'with a fresh clone: set it up there and re-run' % dest)
@@ -279,39 +296,72 @@ def link_brain(ctx, main, dest, repo):
 def copy_local_files(ctx, main, dest):
     """The settings file and the untracked top-level .env* files, kept out of git."""
     s_src, s_dst = os.path.join(main, SETTINGS), os.path.join(dest, SETTINGS)
-    if os.path.isfile(s_src) and not os.path.exists(s_dst):
+    if os.path.isfile(s_src) and not os.path.lexists(s_dst):
         ctx.act('copy %s' % SETTINGS, lambda: (copy_file(s_src, s_dst), exclude(dest, SETTINGS)))
     for n in untracked_env(main):
-        if not os.path.exists(os.path.join(dest, n)):
+        if not os.path.lexists(os.path.join(dest, n)):
             ctx.act('copy %s' % n, lambda n=n: (copy_file(os.path.join(main, n), os.path.join(dest, n)), exclude(dest, n)))
         elif ctx.apply:
             exclude(dest, n)
 
 
-def link_memory(ctx, main, dest):
-    val, why = memory_value(main)
+def write_settings(ctx, path, data):
+    """Write a settings file; an OS error is a warning naming the file (never its content) and a failed run."""
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(json.dumps(data, indent=2) + '\n')
+    except OSError as exc:
+        warn('cannot write %s: %s' % (path, exc.strerror or exc.__class__.__name__))
+        ctx.failed = True
+
+
+def strip_key(ctx, dest):
+    """Remove autoMemoryDirectory (that key only) from a clone's settings; the file stays."""
+    path = os.path.join(dest, SETTINGS)
+    if os.path.islink(path):
+        warn('%s is a symlink: left untouched' % path)
+        return
+    data, err = read_json(path)
+    if err:
+        warn('%s is not valid JSON: left untouched' % path)
+    elif data and MEMORY_KEY in data:
+        old = data[MEMORY_KEY]
+        ctx.act('remove %s from %s (was %s)' % (MEMORY_KEY, os.path.join(os.path.basename(dest), SETTINGS), old),
+                lambda: write_settings(ctx, path, {k: v for k, v in data.items() if k != MEMORY_KEY}))
+
+
+def link_root(ctx):
+    """The one memory link, at the session root (valid target only; an existing different key is sticky)."""
+    src = os.path.abspath(os.path.expanduser(ctx.memory_from)) if ctx.memory_from else ctx.project_root
+    val, why = memory_target(src)
     if val is None:
         warn('memory link left out: ' + why)
         return
-    s_dst = os.path.join(dest, SETTINGS)
-    data, err = read_json(s_dst)
+    if not memory_files(val):
+        warn('memory link left out: no memory files at %s (missing or empty; config dir %s): pass --memory-from DIR with the '
+             'project root where the main session starts, or set CLAUDE_CONFIG_DIR to the config dir that holds its memory'
+             % (val, config_dir()))
+        return
+    path = os.path.join(ctx.base, SETTINGS)
+    if os.path.islink(path):
+        warn('memory link left out: %s is a symlink' % path)
+        return
+    data, err = read_json(path)
     if err:
-        warn('memory link left out: %s is not valid JSON' % SETTINGS)
+        warn('memory link left out: %s is not valid JSON' % path)
         return
-    if data and data.get(MEMORY_KEY):
+    cur = (data or {}).get(MEMORY_KEY)
+    if cur == val:
         say('  memory link already set')
-        if ctx.apply:
-            exclude(dest, SETTINGS)
-        return
-
-    def go():
-        d = dict(data or {})
-        d[MEMORY_KEY] = val
-        os.makedirs(os.path.dirname(s_dst), exist_ok=True)
-        with open(s_dst, 'w', encoding='utf-8') as fh:
-            fh.write(json.dumps(d, indent=2) + '\n')
-        exclude(dest, SETTINGS)
-    ctx.act('set %s in %s -> %s' % (MEMORY_KEY, SETTINGS, val), go)
+    elif cur and not ctx.memory_from:
+        say('  memory link kept: %s (the project says %s; pass --memory-from DIR to replace it)' % (cur, val))
+        if not memory_files(cur):
+            warn('the kept memory folder %s is missing or empty' % cur)
+    else:
+        ctx.act('%s %s in %s -> %s' % ('replace' if cur else 'set', MEMORY_KEY, os.path.join(ctx.session, SETTINGS),
+                                       '%s -> %s' % (cur, val) if cur else val),
+                lambda: write_settings(ctx, path, dict(data or {}, **{MEMORY_KEY: val})))
 
 
 def readme_row(session, repos, es=True):
@@ -390,11 +440,13 @@ def env_values(ctx):
 def env_texts(ctx, vals):
     """{file name: content} of .session-env and SESSION-ENV.md."""
     v = dict(vals)
-    env = ('# Written by session-workspace for session %s; not versioned, rewritten by --create.\n' % ctx.session
+    env = ('# Written by session-workspace for session %s; not versioned, rewritten by --create or --repair.\n' % ctx.session
            + ''.join('%s=%s\n' % kv for kv in vals))
     doc = '\n'.join([
         '# Session environment · %s (dev %s)' % (ctx.session, v['SESSION_DEV']), '',
         'This folder is one developer\'s workspace: full clones of %s. Its local environment is its own:' % ', '.join(ctx.repos), '',
+        'This folder is the session\'s working directory: Claude Code opens here, the repos are subfolders, and the auto memory '
+        'comes from the project through `.claude/settings.local.json` here.', '',
         '| Variable | Value |', '|---|---|',
         '| SESSION_DEV | %s |' % v['SESSION_DEV'],
         '| SESSION_DEV_SHIFT | %s (dev-server ports = base port + shift) |' % v['SESSION_DEV_SHIFT'],
@@ -441,12 +493,12 @@ def env_status(ctx):
         return 'env: no environment row'
     path = os.path.join(ctx.base, ENV_FILE)
     if not os.path.isfile(path):
-        return 'env: %s missing (run --create --apply)' % ENV_FILE
+        return 'env: %s missing (run --create --apply, or --repair)' % ENV_FILE
     with open(path, encoding='utf-8') as fh:
         ok = fh.read() == env_texts(ctx, vals)[ENV_FILE]
     v = dict(vals)
     return 'env: %s %s · dev %s · dev shift %s · stack shift %s · project %s' % (
-        ENV_FILE, 'ok' if ok else 'differs from the plan (run --create --apply)', v['SESSION_DEV'],
+        ENV_FILE, 'ok' if ok else 'differs from the plan (run --create --apply, or --repair)', v['SESSION_DEV'],
         v['SESSION_DEV_SHIFT'], v['SESSION_STACK_SHIFT'], v['SESSION_PROJECT_ID'])
 
 
@@ -461,10 +513,13 @@ def do_create(ctx):
     ctx.unprotected = False
     if any(create_repo(ctx, r) for r in ctx.repos):
         return 1
+    if ctx.apply:
+        os.makedirs(ctx.base, exist_ok=True)
+    link_root(ctx)
     write_env(ctx)
     rc = commit_readme(ctx, lambda t: upsert_row(t, ctx.session, ctx.repos),
                        'docs: workspace row for session %s' % ctx.session) or int(ctx.unprotected)
-    say(TRUST)
+    say(trust_line(ctx))
     say('config dir used: ' + config_dir())
     return rc or int(bool(ctx.errs))
 
@@ -484,17 +539,41 @@ def do_status(ctx):
         tgt = link_target(main)
         lnk = os.path.join(dest, 'ai-brain')
         sym = 'n/a' if tgt is None else ('ok' if os.path.islink(lnk) and os.path.isdir(lnk) else 'missing or broken')
-        val, why = memory_value(main)
         data, _ = read_json(os.path.join(dest, SETTINGS))
-        mem = 'n/a (%s)' % why if val is None else ('linked' if data and data.get(MEMORY_KEY) == val else 'not linked')
-        say('%s: branch %s · %s · %s · hook %s · identity %s · symlink %s · memory %s' % (
+        legacy = ' · legacy memory link (run --repair)' if data and data.get(MEMORY_KEY) else ''
+        say('%s: branch %s · %s · %s · hook %s · identity %s · symlink %s%s' % (
             r, gout(dest, 'rev-parse', '--abbrev-ref', 'HEAD') or '?',
             'dirty' if gout(dest, 'status', '--porcelain') else 'clean',
             ('ahead %s behind %s' % (ab[1], ab[0])) if len(ab) == 2 else 'no upstream',
             'ok' if main_hook(dest) else 'missing',
-            'ok' if ident else 'differs', sym, mem))
+            'ok' if ident else 'differs', sym, legacy))
+    data, _ = read_json(os.path.join(ctx.base, SETTINGS))
+    tgt = (data or {}).get(MEMORY_KEY)
+    say('memory: %s' % ('%s · %d file(s)' % (tgt, memory_files(tgt)) if tgt else 'not set'))
     say(env_status(ctx))
     return bad
+
+
+# ---------------------------------------------------------------- repair
+def do_repair(ctx):
+    if not os.path.isdir(ctx.base):
+        say('error: %s does not exist: run --create' % ctx.base)
+        return 1
+    say('session %s: repair %s%s' % (ctx.session, ctx.base, '' if ctx.apply else ' (plan only: add --apply)'))
+    say('config dir: ' + config_dir())
+    for r in ctx.repos:
+        dest = os.path.join(ctx.base, r)
+        if not os.path.isdir(gitdir(dest)):
+            warn('%s: clone missing at %s, skipped' % (r, dest))
+            continue
+        strip_key(ctx, dest)
+    link_root(ctx)
+    write_env(ctx)
+    say(trust_line(ctx))
+    say('config dir used: ' + config_dir())
+    say('repair: nothing to change' if not ctx.changes else
+        'repair: %d change(s)%s' % (ctx.changes, '' if ctx.apply else ' pending (add --apply)'))
+    return 0
 
 
 # ---------------------------------------------------------------- remove
@@ -510,8 +589,15 @@ def refusals(ctx):
     out = []
     if os.path.islink(ctx.base):
         return ['%s is a symlink' % ctx.base]
+    cl = os.path.join(ctx.base, '.claude')
+    if os.path.isdir(cl) and not os.path.islink(cl):
+        for n in sorted(os.listdir(cl)):
+            sp = os.path.join(cl, n)
+            if not (n == os.path.basename(SETTINGS) and (os.path.islink(sp) or os.path.isfile(sp))):
+                out.append('.claude/%s: not created by session-workspace' % n)
     for n in sorted(os.listdir(ctx.base)):
-        if n not in ctx.repos and not (n in (ENV_FILE, ENV_DOC) and os.path.isfile(os.path.join(ctx.base, n))):
+        if n not in ctx.repos and not (n in (ENV_FILE, ENV_DOC) and os.path.isfile(os.path.join(ctx.base, n))) \
+                and not (n == '.claude' and os.path.isdir(os.path.join(ctx.base, n)) and not os.path.islink(os.path.join(ctx.base, n))):
             out.append('%s: not created by session-workspace' % n)
     for r in ctx.repos:
         main, dest = os.path.join(ctx.root, r), os.path.join(ctx.base, r)
@@ -551,6 +637,12 @@ def do_remove(ctx):
             ign = ignored_entries(ctx, r) if os.path.isdir(gitdir(os.path.join(ctx.base, r))) else []
             if ign:
                 say('  %s: ignored content that goes with the folder: %s' % (r, ', '.join(ign)))
+        cl = os.path.join(ctx.base, '.claude')
+        if os.path.isdir(cl):
+            if os.path.lexists(os.path.join(cl, os.path.basename(SETTINGS))):
+                say('  .claude/%s (the session memory link) goes with the folder' % os.path.basename(SETTINGS))
+            else:
+                say('  .claude/ (empty) goes with the folder')
         ctx.act('delete %s' % ctx.base, lambda: shutil.rmtree(ctx.base))
     else:
         say('  nothing to delete: %s does not exist' % ctx.base)
@@ -563,9 +655,10 @@ def main(argv=None):
     ap.add_argument('--session', required=True)
     ap.add_argument('--module')
     ap.add_argument('--root')
+    ap.add_argument('--memory-from', dest='memory_from')
     ap.add_argument('--apply', action='store_true')
     mode = ap.add_mutually_exclusive_group(required=True)
-    for m in ('create', 'status', 'remove'):
+    for m in ('create', 'status', 'remove', 'repair'):
         mode.add_argument('--' + m, dest='mode', action='store_const', const=m)
     args = ap.parse_args(argv)
     brain = os.path.abspath(os.path.expanduser(args.brain))
@@ -603,7 +696,9 @@ def main(argv=None):
         print('error: projects folder not found: %s' % root)
         return 1
     ctx = Ctx(args.apply, root, args.session, ses['repos'], brain, ses.get('env'), ses.get('preview'))
-    return {'create': do_create, 'status': do_status, 'remove': do_remove}[args.mode](ctx)
+    ctx.memory_from, ctx.project_root = args.memory_from, os.path.expanduser(plan['project_root'])
+    rc = {'create': do_create, 'status': do_status, 'remove': do_remove, 'repair': do_repair}[args.mode](ctx)
+    return rc or int(ctx.failed)
 
 
 if __name__ == '__main__':

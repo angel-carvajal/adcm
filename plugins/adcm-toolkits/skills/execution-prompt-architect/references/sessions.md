@@ -86,8 +86,10 @@ where the load allows, and a dependency that crosses sessions closes an earlier 
 `PHASE x` there):
 
 - 2nd line, every session: `SESSION: Acme-Dev2 · cwd ~/acme/projects/Acme-Dev2 · waits W1, W2`. `waits` = the wave's `Depends on` ∪ the
-  previous wave of its own session, or `—`. The `cwd` is per wave: the session's clone of the one repo the wave's prompts name, else the dev
-  folder (`<root>/<Session>`; the root for `main`).
+  previous wave of its own session, or `—`. The `cwd` is one per session, where it is opened: its root `<root>/<Session>` (the folder that holds its
+  clones, never a clone), the project root (the nearest folder that holds both the brain and the workspace root (`~/acme` for `~/acme/ai/ai-brain` + `~/acme/projects`); when the common folder is the home directory or above it, or is the brain or the workspace root itself, the brain's parent) for `main`, the brain for a session without repos. Repo commands use absolute
+  paths or `cd <repo>` from there; a prompt never starts with a bare `cd <clone>` as the session start. `session-plan --check` warns about a
+  pending fence stamped with another cwd; `--stamp` rewrites it.
 - 3rd line, own sessions with an environment row: `ENV: ~/acme/projects/Acme-Dev2/.session-env · dev 2 · dev shift 100 · stack shift 1000`.
 - With two or more sessions, the `REBASE:` line right after them: fetch and rebase onto origin/<base> (origin plus the wave's `Base branch`, default main) when another session's MR merges,
   at phase start and before opening or updating the MR, then repeat the DoD (the §6 rule, echoed in `execute.md` §5).
@@ -108,7 +110,7 @@ the `ENV:` line and `.session-env` (`SESSION_DEV_SHIFT`, `SESSION_STACK_SHIFT`, 
 A wave starts when every wave in its `Depends on` is merged AND the previous wave of its own session is merged; a wave already started (🔄) waits only
 for its dependencies, never for the previous wave of its session. Other sessions' open MRs never
 block; there is at most one open MR per session. Claude never merges: the merge is DoD-human. Phase a step 0b stops (⛔) when `pwd` is outside
-the session's workspace (own: `<root>/<Session>/`; `main`: its main clones). `status-digest --brain <docs_dir> --session <S>` lists the waves
+the `cwd` of its SESSION line (own: `<root>/<Session>/`; `main`: the project root). `status-digest --brain <docs_dir> --session <S>` lists the waves
 ready. Without a Session column (one implicit session) the old rule holds: wave N+1 starts after MR N is merged.
 
 ## 6. Rebase between sessions
@@ -131,7 +133,7 @@ rebase only replays the wave's own commits on top of what the Reviewer merged.
 
 ## 7. `session-workspace` (owner-run, `!` in a session)
 
-`session-workspace --brain <docs_dir> --session NAME (--create | --status | --remove) [--apply] [--module M] [--root DIR]`. Without `--apply` it
+`session-workspace --brain <docs_dir> --session NAME (--create | --status | --remove | --repair) [--apply] [--module M] [--root DIR] [--memory-from DIR]`. Without `--apply` it
 only prints the plan. Exit codes: 0 ok · 1 error or refusal · 64 usage · 75 brain lock timeout. An unknown session, an implicit plan or a plan
 with errors exit 1. The dry run prints the plan and marks `would refuse` on any problem `--apply` would stop on (the exit is 1 after the plan).
 
@@ -145,15 +147,21 @@ with errors exit 1. The dry run prints the plan and marks `would refuse` on any 
   outside every repo; no environment row → a warning, no file. It never starts containers. Idempotent. It exits 1 when a session clone ends
   with no executable pre-push or an identity different from the main clone's; nothing is undone: fix it there and repeat. A `main` session
   creates nothing.
-- `--status`: per repo, branch, dirty, ahead/behind, hook, identity, symlink and memory link, plus the `.session-env` state; exit 1 if a clone is missing.
+- `--status`: per repo, branch, dirty, ahead/behind, hook, identity and symlink, the root memory link, plus the `.session-env` state; a clone that still
+  carries its own `autoMemoryDirectory` is flagged `legacy memory link (run --repair)`; exit 1 if a clone is missing.
+- `--repair` (existing workspaces, 0.27.0): dry run by default, `--apply` writes; never clones and never touches the brain. It strips the per-clone
+  `autoMemoryDirectory` keys (that key only), sets the root link, refreshes `.session-env` and `SESSION-ENV.md`; idempotent.
 - `--remove` refuses on a dirty tree, commits on no remote, stashes, a branch without upstream or with unpushed commits, a symlinked folder, or
   an entry that is not one of the session's repos. Git-ignored content never blocks: it is listed and goes with the folder. Otherwise it deletes
-  only `<root>/<Session>/` (with its `.session-env` and `SESSION-ENV.md`) and the README row.
+  only `<root>/<Session>/` (with its `.session-env`, `SESSION-ENV.md` and the root `.claude/`) and the README row.
 
-**Project memory.** Claude Code keys a project's memory by the clone path. `--create` sets `autoMemoryDirectory` (absolute path) in the session
-clone's `.claude/settings.local.json` to the MAIN clone's memory folder (`<config dir>/projects/<slug>/memory`; config dir = `$CLAUDE_CONFIG_DIR`
-or `~/.claude`) and prints the config dir it used. Claude Code honours it only after the owner opens each new folder once and accepts the trust
-dialog.
+**Project memory.** Claude Code keys a project's memory by the folder the session starts in, so the session starts at its root `<root>/<Session>/`
+and ONE `autoMemoryDirectory` (absolute path) lives in `<root>/<Session>/.claude/settings.local.json`; no clone carries the key (`--create` and
+`--repair` remove it from the clones, that key only). The target is the memory of the project root (the nearest folder that holds both the brain and the workspace root (`~/acme` for `~/acme/ai/ai-brain` + `~/acme/projects`); when the common folder is the home directory or above it, or is the brain or the workspace root itself, the brain's parent): its own
+`autoMemoryDirectory` when it sets one, else `<config dir>/projects/<slug>/memory` (config dir = `$CLAUDE_CONFIG_DIR` or `~/.claude`); `--memory-from DIR`
+takes it from another folder. A missing or empty memory folder gives a warning and no link; an existing root link that differs is kept
+unless `--memory-from` is given. The command prints the config dir it used. Claude Code honours the key only after the owner opens the session
+folder once and accepts the trust dialog: once per session, not once per repo.
 
 ## 8. Environment per session
 

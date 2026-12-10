@@ -72,14 +72,19 @@ def make(root, waves=WAVES, sessions=SESSIONS, milestones=MILESTONES, max_sessio
 class Env:
     def __init__(self, script, root):
         self.script, self.root = script, root
+        self.home = os.environ.get('HOME', '')
 
     def run(self, brain, *args):
         p = subprocess.run([sys.executable, '-B', self.script, '--brain', brain] + list(args), capture_output=True,
-                           text=True, env={'PATH': os.environ.get('PATH', ''), 'HOME': os.environ.get('HOME', '')})
+                           text=True, env={'PATH': os.environ.get('PATH', ''), 'HOME': self.home})
         return p.returncode, p.stdout, p.stderr
 
     def plan(self, brain):
         code, out, err = self.run(brain, '--json')
+        return code, json.loads(out)
+
+    def plan_args(self, brain, *args):
+        code, out, err = self.run(brain, '--json', *args)
         return code, json.loads(out)
 
     def errors(self, brain):
@@ -115,6 +120,91 @@ def case(fn):
     return fn
 
 
+def flat_brain(base):
+    """A flat layout: <base>/ai-brain next to <base>/projects."""
+    b = make(base)  # container fixture first, then move the brain up
+    flat = os.path.join(base, 'ai-brain')
+    shutil.move(b, flat)
+    return flat
+
+
+@case
+def t_project_root_container_layout(env):
+    brain = make(env.root)
+    p = env.plan(brain)[1]
+    need(p['project_root'] == env.root, 'container layout: the project root is the container %r' % p['project_root'])
+
+
+@case
+def t_project_root_flat_layout(env):
+    brain = flat_brain(env.root)
+    p = env.plan(brain)[1]
+    need(p['project_root'] == env.root, 'flat layout: the brain parent is the container %r' % p['project_root'])
+    need(p['waves'][3]['cwd'] == env.root, 'main cwd in the flat layout %r' % p['waves'][3]['cwd'])
+
+
+@case
+def t_project_root_with_explicit_root(env):
+    brain = make(env.root)
+    other = os.path.join(env.root, 'work', 'projects')
+    os.makedirs(other)
+    p = env.plan_args(brain, '--root', other)[1]
+    need(p['project_root'] == env.root and p['waves'][3]['cwd'] == env.root, '--root under the container: %r' % p['project_root'])
+
+
+@case
+def t_project_root_falls_back_to_the_brain_parent(env):
+    brain = make(env.root)
+    parent = os.path.dirname(brain)
+    p = env.plan_args(brain, '--root', '/opt/acme-projects')[1]
+    need(p['project_root'] == parent, 'common folder is / : the brain parent %r' % p['project_root'])
+    env.home = env.root
+    try:
+        p = env.plan(brain)[1]
+    finally:
+        env.home = os.environ.get('HOME', '')
+    need(p['project_root'] == '~' + parent[len(env.root):], 'common folder is the home directory: the brain parent, tilde-shortened %r' % p['project_root'])
+    p = env.plan_args(brain, '--root', os.path.join(parent, 'projects'))[1]
+    need(p['project_root'] == parent, 'root inside the brain parent only: the brain parent %r' % p['project_root'])
+    p = env.plan_args(brain, '--root', brain)[1]
+    need(p['project_root'] == parent, 'root equal to the brain: the brain parent %r' % p['project_root'])
+
+
+@case
+def t_project_root_carries_no_absolute_home_path(env):
+    brain = make(env.root)
+    env.home = env.root
+    try:
+        code, out, _ = env.run(brain, '--json')
+    finally:
+        env.home = os.environ.get('HOME', '')
+    p = json.loads(out)
+    need(p['project_root'].startswith('~') and env.root not in out, 'the plan JSON must not carry the absolute home path: %r' % p['project_root'])
+
+
+@case
+def t_project_root_falls_back_when_the_common_folder_is_above_the_home(env):
+    brain = make(env.root)
+    parent = os.path.dirname(brain)
+    env.home = os.path.join(env.root, 'h')
+    try:
+        p = env.plan(brain)[1]
+    finally:
+        env.home = os.environ.get('HOME', '')
+    need(p['project_root'] == parent, 'common folder above the home directory: the brain parent %r' % p['project_root'])
+
+
+@case
+def t_project_root_resolves_a_symlinked_brain(env):
+    brain = make(env.root)
+    clone = os.path.join(env.root, 'projects', 'acme-api')
+    os.makedirs(clone, exist_ok=True)
+    link = os.path.join(clone, 'ai-brain')
+    os.symlink(brain, link)
+    p = env.plan(link)[1]
+    need(p['project_root'] == env.root, 'a brain given through a clone symlink: the container, not the clone %r' % p['project_root'])
+
+
 @case
 def t_clean_check(env):
     brain = make(env.root)
@@ -142,9 +232,10 @@ def t_layout_three_sessions(env):
     need(w['W3']['waits'] == ['W1', 'W2'] and w['W6']['waits'] == ['W3', 'W4'] and w['W2']['waits'] == [], 'waits %r' % w['W3']['waits'])
     need([w[i]['ready'] for i in ('W1', 'W2', 'W3', 'W4', 'W5', 'W6')] == [False, True, False, True, True, False], 'ready')
     root = p['root']
-    need(w['W3']['cwd'] == '%s/Acme-Quoter' % root, 'own cwd without a named repo = dev folder %s' % w['W3']['cwd'])
-    need(w['W4']['cwd'] == root, 'main cwd without a named repo = the root %s' % w['W4']['cwd'])
-    need([s['cwd'] for s in p['sessions'][:2]] == [root, '%s/Acme-Quoter' % root], 'session cwd = dev folder')
+    proj = env.root
+    need(w['W3']['cwd'] == '%s/Acme-Quoter' % root, 'own cwd = the session root %s' % w['W3']['cwd'])
+    need(w['W4']['cwd'] == proj, 'main cwd = the project root (container) %s' % w['W4']['cwd'])
+    need([s['cwd'] for s in p['sessions'][:2]] == [proj, '%s/Acme-Quoter' % root], 'session cwd = session root, project root for main')
     need(w['W5']['cwd'].endswith('/ai/ai-brain') and p['sessions'][2]['repos'] == [], 'brain-only cwd %s' % w['W5']['cwd'])
     need(p['sessions'][1]['preview'] == 'acme-quoter' and p['sessions'][2]['preview'] is None, 'preview')
     need(p['edges'] == [['W1', 'W3'], ['W1', 'W4'], ['W3', 'W6'], ['W4', 'W6']], 'edges %r' % p['edges'])
@@ -347,13 +438,13 @@ def t_stamp_writes_lines_and_rewrites_paths(env):
     txt = open(os.path.join(brain, 'execute.md'), encoding='utf-8').read()
     w1, w2, w3, w4, w5 = (fence_lines(txt, w) for w in ('W1', 'W2', 'W3', 'W4', 'W5'))
     need(not any(l.startswith('SESSION:') for l in w1) and w1[1].startswith('cd %s/acme-api' % root), 'done wave touched: %r' % w1)
-    need(w2[0].startswith('Start a clean session') and w2[1] == 'SESSION: Acme-Quoter · cwd %s/Acme-Quoter/acme-api · waits —' % root, 'W2 %r' % w2[:2])
+    need(w2[0].startswith('Start a clean session') and w2[1] == 'SESSION: Acme-Quoter · cwd %s/Acme-Quoter · waits —' % root, 'W2 %r' % w2[:2])
     need('cd %s/Acme-Quoter/acme-api' % root in w2 and 'work in %s/Acme-Quoter/acme-web/src' % root not in w2
          and 'work in %s/acme-web/src' % root in w2, 'W2 path rewrite (acme-web is not a repo of Acme-Quoter): %r' % w2)
-    need(w3[1] == 'SESSION: Acme-Quoter · cwd %s/Acme-Quoter/acme-api · waits W1, W2' % root, 'W3 line %r' % w3[1])
+    need(w3[1] == 'SESSION: Acme-Quoter · cwd %s/Acme-Quoter · waits W1, W2' % root, 'W3 line %r' % w3[1])
     need('cd %s/Acme-Quoter/acme-api/src' % root in w3, 'W3 subpath rewrite %r' % w3)
     need('old %s/Acme-Quoter/acme-api stays' % root in '\n'.join(w3), 'a path of another session moves to the wave session')
-    need(w4[1] == 'SESSION: Acme-Base · cwd %s/acme-api · waits W1' % root and 'cd %s/acme-api' % root in w4,
+    need(w4[1] == 'SESSION: Acme-Base · cwd %s · waits W1' % env.root and 'cd %s/acme-api' % root in w4,
          'main session goes back to the main clone: %r' % w4)
     need(w5[1] == 'SESSION: Acme-Docs · cwd %s · waits —' % brain and 'brain only %s/acme-api untouched' % root in w5, 'brain-only %r' % w5)
     need('stamp written' in out and 'mystery' in out and 'W6' in out, 'unrecognised path must warn: %s' % out)
@@ -369,6 +460,25 @@ def t_stamp_idempotent(env):
     need(code == 0 and 'unchanged' in out, 'second stamp: %s %s' % (out, err))
     need(open(ex, encoding='utf-8').read() == first, 'second stamp changed the file')
     need(first.count('SESSION: Acme-Quoter') == 2 and first.count('SESSION:') == 5, 'SESSION lines: %d' % first.count('SESSION:'))
+
+
+@case
+def t_check_flags_a_stale_per_repo_cwd_and_stamp_rewrites_it(env):
+    """A pending fence still stamped with a 0.26.x per-repo cwd is reported by --check; --stamp rewrites it."""
+    brain = make(env.root, s7=s7_text(env.root))
+    ex = os.path.join(brain, 'execute.md')
+    root = os.path.join(env.root, 'projects')
+    need(env.run(brain, '--stamp')[0] == 0, 'stamp')
+    fresh = open(ex, encoding='utf-8').read()
+    need('stamped with cwd' not in env.run(brain, '--check')[1], 'a fresh stamp is not reported')
+    old = 'SESSION: Acme-Quoter \u00b7 cwd %s/Acme-Quoter \u00b7 waits \u2014' % root
+    need(old in fresh, 'fixture')
+    open(ex, 'w', encoding='utf-8').write(fresh.replace(old, old.replace('Acme-Quoter \u00b7 waits', 'Acme-Quoter/acme-api \u00b7 waits')))
+    code, out, _ = env.run(brain, '--check')
+    need(code == 0 and 'wave W2: the SESSION line is stamped with cwd %s/Acme-Quoter/acme-api' % root in out and 'run --stamp' in out,
+         'stale cwd warning: %s' % out)
+    need(env.run(brain, '--stamp')[0] == 0 and open(ex, encoding='utf-8').read() == fresh, 'stamp restores the session root')
+    need('stamped with cwd' not in env.run(brain, '--check')[1], 'clean again')
 
 
 @case
@@ -481,8 +591,9 @@ def t_title_timeframe_fallback_then_empty_never_tasks(env):
 
 
 @case
-def t_wave_cwd_follows_its_prompts_second_repo(env):
+def t_wave_cwd_is_the_session_root_whatever_repos_the_prompts_name(env):
     sess = [SESSIONS[0], ('Acme-Quoter', 'Quoter engine', 'acme-api, acme-web', 'own', 'acme-quoter'), SESSIONS[2]]
+    # one cwd per session: the prompts naming a repo (one or two) never move it off the session root
     r = os.path.join(env.root, 'projects')
     s7 = (prompt('W2', 'a', 'cd %s/Acme-Quoter/acme-web\nSESSION line is stamped output' % r)
           + '\n' + prompt('W3', 'a', 'cd %s/acme-api\nthen %s/Acme-Quoter/acme-web' % (r, r))
@@ -490,14 +601,13 @@ def t_wave_cwd_follows_its_prompts_second_repo(env):
           + '\n' + prompt('W6', 'a', 'no repo path here'))
     brain = make(env.root, sessions=sess, s7=s7)
     w = {x['id']: x['cwd'] for x in env.plan(brain)[1]['waves']}
-    need(w['W2'] == '%s/Acme-Quoter/acme-web' % r, 'W2 names the second repo: %r' % w['W2'])
-    need(w['W3'] == '%s/Acme-Quoter' % r, 'W3 names both repos: the dev folder: %r' % w['W3'])
-    need(w['W4'] == '%s/acme-web' % r, 'main session clone of the second repo: %r' % w['W4'])
-    need(w['W6'] == r and w['W5'] == brain, 'fallbacks: the root for main, brain without repos: %r' % w)
+    proj = env.root
+    need(w['W2'] == w['W3'] == '%s/Acme-Quoter' % r, 'own session: its root whatever repos the prompts name: %r' % w)
+    need(w['W4'] == w['W6'] == proj and w['W5'] == brain, 'main: the project root, brain without repos: %r' % w)
     ex = os.path.join(brain, 'execute.md')
     need(env.run(brain, '--stamp')[0] == 0, 'stamp')
     first = open(ex, encoding='utf-8').read()
-    need('SESSION: Acme-Quoter \u00b7 cwd %s/Acme-Quoter/acme-web \u00b7 waits' % r in first, 'W2 SESSION line carries the second repo')
+    need('SESSION: Acme-Quoter \u00b7 cwd %s/Acme-Quoter \u00b7 waits' % r in first, 'W2 SESSION line carries the session root')
     code, out, err = env.run(brain, '--stamp')
     need(code == 0 and 'unchanged' in out and open(ex, encoding='utf-8').read() == first, 'stamp idempotent: %s %s' % (out, err))
     w2 = {x['id']: x['cwd'] for x in env.plan(brain)[1]['waves']}
@@ -857,12 +967,12 @@ def t_stamp_cwd_relative_paths_and_env_line(env):
     need(code == 0, 'stamp %s %s' % (out, err))
     txt = open(ex, encoding='utf-8').read()
     w2, w3, w4 = (fence_lines(txt, w) for w in ('W2', 'W3', 'W4'))
-    need(w2[1] == 'SESSION: Acme-Dev1 · cwd %s/acme-api · waits —' % r and not w2[2].startswith('ENV:'), 'main: main clone, no ENV: %r' % w2[:3])
+    need(w2[1] == 'SESSION: Acme-Dev1 · cwd %s · waits —' % os.path.join(env.root, 'acme') and not w2[2].startswith('ENV:'), 'main: the project root, no ENV: %r' % w2[:3])
     need('cd dev/acme-api' in w2, 'relative path back to the main clone: %r' % w2)
-    need(w3[1] == 'SESSION: Acme-Dev2 · cwd %s/Acme-Dev2/acme-api · waits W2' % r, 'one repo named: its clone: %r' % w3[1])
+    need(w3[1] == 'SESSION: Acme-Dev2 · cwd %s/Acme-Dev2 · waits W2' % r, 'one repo named: still the session root: %r' % w3[1])
     need(w3[2] == 'ENV: %s/Acme-Dev2/.session-env · dev 2 · dev shift 10 · stack shift 100' % r, 'ENV line %r' % w3[2])
     need('see dev/Acme-Dev2/acme-api/src/x.ts' in w3 and 'cd %s/Acme-Dev2/acme-api' % r in w3, 'rewrites %r' % w3)
-    need(w4[1] == 'SESSION: Acme-Dev3 · cwd %s/Acme-Dev3 · waits W2' % r, 'two repos named: dev folder: %r' % w4[1])
+    need(w4[1] == 'SESSION: Acme-Dev3 · cwd %s/Acme-Dev3 · waits W2' % r, 'two repos named: the session root: %r' % w4[1])
     need(w4[2].startswith('ENV: %s/Acme-Dev3/.session-env · dev 3' % r), 'ENV %r' % w4[2])
     need('cd dev/Acme-Dev3/acme-web' in w4 and 'keep dev/notes/a.md' in w4 and 'notes' not in out, 'relative unknown stays quiet: %r %s' % (w4, out))
     code, out, err = env.run(brain, '--stamp')
@@ -880,7 +990,7 @@ def t_stamp_cwd_relative_paths_and_env_line(env):
     code, out, err = env.run(brain, '--stamp')
     need(code == 0, 'swap main: %s %s' % (out, err))
     w3 = fence_lines(open(ex, encoding='utf-8').read(), 'W3')
-    need(not w3[2].startswith('ENV:') and w3[1] == 'SESSION: Acme-Dev2 · cwd %s/acme-api · waits W2' % r, 'a main session loses its ENV line: %r' % w3[:3])
+    need(not w3[2].startswith('ENV:') and w3[1] == 'SESSION: Acme-Dev2 · cwd %s · waits W2' % os.path.join(env.root, 'acme'), 'a main session loses its ENV line: %r' % w3[:3])
 
 
 # ---------------------------------------------------------------- fix round: closed rule, legacy rows, add-columns

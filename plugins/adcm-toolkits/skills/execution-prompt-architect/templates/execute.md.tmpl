@@ -11,7 +11,7 @@ of the container's chosen set (project-structure.md rule 9); `execute.md` and
 unknown → the whole value is `_pending — owner sets it_` (no forge) and the final message's "Para ti" lists it.
 -->
 # {{project_name}} — Execution protocol ({{initiative_title}})
-> **Protocol:** adcm-toolkits 0.26.1
+> **Protocol:** adcm-toolkits 0.27.0
 > **Reviewer:** {{reviewer_handle}} ({{forge}}) · **Merge policy:** wait
 
 > **What this is.** The operating manual of the build. It defines HOW the catalog in
@@ -191,7 +191,7 @@ Auto-accept edits, never plan mode: the plan IS this prompt (# SCOPE); the only 
 0. `plan-audit --brain {{docs_dir}} --check --wave <Wx>` (the `plan-audit --check` seal gate) must exit 0; otherwise ⛔ stop
    before any code (handoff `Result: fail`).
 0b. SESSION line (2nd line of this prompt; none → skip): `pwd` outside that session's workspace → ⛔ STOP and report; the line's `cwd`
-   is per wave, so test containment in the workspace (own: `<root>/<Session>/`; `main`: the session's main clones), never equality. Own
+   is where the session opens (own: `<root>/<Session>/`; `main`: the project root), so test that `pwd` is that folder or inside it; repo commands use absolute paths or `cd <repo>` from there. Own
    session: ports, URLs, paths and container names come from the `ENV:` line and `.session-env`, never the main clone's fixed values.
    REBASE line (two or more sessions): after step 3 and before any executor, rebase the wave branch on `origin/<base>` (§5 note).
 1. Load the skill `{{project_context_skill}}`; never read execute.md or task.md whole. 2. PRECONDITION (omit on the first wave): with a
