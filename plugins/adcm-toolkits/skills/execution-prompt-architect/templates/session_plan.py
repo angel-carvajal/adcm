@@ -37,7 +37,9 @@ Usage:
   --claim  phase a's first act (a conflict, exit 3, repeats the whole cycle once; a brain with no upstream commits locally and exits 0
            with a note): under the brain lock, sync, check (wave exists and is pending, its Session is the caller's
            (--session, else inferred as status-digest does), its waits are closed, --plan equals the current fp: required in an
-           explicit brain), flip ☐ -> 🔄 in the Status cell of task.md and execute.md section 5 and commit + push those two files;
+           explicit brain), flip ☐ -> 🔄 in the Status cell of task.md and execute.md section 5 and commit + push just that flip (HEAD's text of
+           each file plus the flip: another session's uncommitted hunk in the same file is never committed and stays in the tree, staged if it was;
+           a wave with no row or no prompt in HEAD is refused, 6, with the line to `brain-lock commit --push` the plan first; --publish stays whole-file);
            brain_lock re-runs the checks on the synced tree before the push (a re-plan in between fails the claim). Already 🔄
            and the caller's: exit 0 `already claimed`. A failed claim leaves nothing flipped (the inverse edit, never a checkout).
   --add-columns  insert `Session` and `Milestone` before `Depends on` in the wave-map tables of task.md and
@@ -1294,14 +1296,23 @@ def claim_files(base):
     return [n for n in ('task.md', 'execute.md') if os.path.isfile(os.path.join(base, n))]
 
 
+def read_keep(path):
+    """The text of `path` with its line endings as they are (a CRLF file stays CRLF), '' when unreadable."""
+    try:
+        with open(path, encoding='utf-8', errors='replace', newline='') as fh:
+            return fh.read()
+    except OSError:
+        return ''
+
+
 def undo_flips(base, wid, files):
     """The inverse edit of the claim flip, on the CURRENT content of each file: another session's uncommitted hunk in the
     same file stays byte for byte (never a checkout or a discard)."""
     for name in files:
         path = os.path.join(base, name)
-        new = flip_status(read(path) or '', wid, '🔄', '☐')
+        new = flip_status(read_keep(path), wid, '🔄', '☐')
         if new is not None:
-            with open(path, 'w', encoding='utf-8') as fh:
+            with open(path, 'w', encoding='utf-8', newline='') as fh:
                 fh.write(new)
 
 
@@ -1328,6 +1339,18 @@ def held_behind(brain, base, files):
     held = [mine[p] for p in mine if p in moved and p in brain_lock.dirty_paths(brain)]
     return '' if not held else ('; %s has an uncommitted edit that blocked the sync (behind:): commit or drop that edit first, then re-run'
                                 % ', '.join(held))
+
+
+def head_text(brain, path):
+    """`path` as committed at HEAD ('' when HEAD has no such file)."""
+    top = brain_lock.repo_paths(brain)[0]
+    blob = brain_lock.head_blob(top, os.path.relpath(os.path.realpath(path), os.path.realpath(top)))
+    return blob[2].decode('utf-8', 'replace').replace('\r\n', '\n').replace('\r', '\n') if blob else ''  # as `read` sees a file
+
+
+def head_rows(brain, path):
+    """{wave: raw line} of the wave-map rows of `path` as committed at HEAD ({} when HEAD has no such file)."""
+    return row_lines(head_text(brain, path))
 
 
 RETRY = object()  # run_claim: the cycle hit a conflict and starts once more
@@ -1364,22 +1387,29 @@ def run_claim(brain, module, root_override, wid, fp_arg, session_arg, verify_onl
             return say(code, msg)
         files = claim_files(base)
         head = brain_lock.rev(brain, 'HEAD')
+        missing = [n for n in files if wid in row_lines(read(os.path.join(base, n))) and wid not in head_rows(brain, os.path.join(base, n))]
+        in_head = wave_fps(head_text(brain, os.path.join(base, 'execute.md')), plan).get(wid)
+        if not missing and in_head != wave_fps(read(os.path.join(base, 'execute.md')), plan).get(wid):
+            missing = ['execute.md']  # the rows are committed, its prompt is not
+        if missing:  # the claim commits HEAD's text plus its flip: a row that is only in the working tree has nothing to flip
+            return say(EXIT_REFUSED, 'wave %s is not in the committed brain (%s): commit the plan first with `brain-lock --brain %s commit --push -m "<message>" -- <PATHS>`'
+                       % (wid, ', '.join(missing), tilde(brain)))
+        files = [n for n in files if head_text(brain, os.path.join(base, n))]  # an untracked file that does not name the wave is left alone
         flipped = []
-        if msg != 'already claimed':
-            for name in files:
-                text = read(os.path.join(base, name)) or ''
-                new = flip_status(text, wid, '☐', '🔄')
-                if new is not None:
-                    with open(os.path.join(base, name), 'w', encoding='utf-8') as fh:
-                        fh.write(new)
-                    flipped.append(name)
-            if not flipped:
-                return say(EXIT_REFUSED, 'wave %s has no Status cell to flip in task.md or execute.md section 5' % wid)
+        for name in files:  # the tree follows the claim: a file whose row is already 🔄 (by hand) is left as it is
+            new = flip_status(read_keep(os.path.join(base, name)), wid, '☐', '🔄')
+            if new is not None:
+                with open(os.path.join(base, name), 'w', encoding='utf-8', newline='') as fh:
+                    fh.write(new)
+                flipped.append(name)
+        if not flipped and msg != 'already claimed':
+            return say(EXIT_REFUSED, 'wave %s has no Status cell to flip in task.md or execute.md section 5' % wid)
         paths = [os.path.relpath(os.path.join(base, n), brain) for n in files]
         pushed = brain_lock.upstream(brain) is not None
         nonce = os.urandom(6).hex()  # tells our own commit from an identical claim another clone pushed first
         rc = brain_lock.do_commit(brain, ['-m', 'claim wave %s (%s)' % (wid, session), '-m', 'claim-id: ' + nonce], pushed, paths,
-                                  verify=verify_command(brain, module, plan['root'], wid, session, fp_arg))
+                                  verify=verify_command(brain, module, plan['root'], wid, session, fp_arg),
+                                  edit=lambda path, text: flip_status(text, wid, '☐', '🔄'))  # HEAD's text + the flip: another session's hunk stays out
         if rc and brain_lock.rev(brain, 'HEAD') == head:  # nothing committed: the flip goes back, the rest of the file stays
             undo_flips(base, wid, flipped)
             if rc == brain_lock.EXIT_CONFLICT:  # a neighbouring row changed upstream between the sync and the push
@@ -1452,18 +1482,48 @@ def row_lines(text):
     return out
 
 
+def without_closed_runs(exec_text, plan):
+    """execute.md with the run of stamp-managed lines `--stamp` rewrites (the contiguous `stamped()` lines right after the first body
+    line) taken out of every CLOSED prompt fence of section 7: a close without a later --stamp leaves that run there and --stamp then
+    removes it, the one change forgiven; a pending fence is never touched."""
+    lines = (exec_text or '').split('\n')
+    start = s7_start(lines)
+    if start is None:
+        return exec_text or ''
+    wave = {w['id']: w for w in plan['waves']}
+    spans = pending_fences(lines, start, wave, closed=True)[0]
+    for o, c, _ in sorted(spans, reverse=True):
+        k = o + 2
+        while k < c and stamped(lines[k]):
+            k += 1
+        del lines[o + 2:k]
+    return '\n'.join(lines)
+
+
 def wave_facts(brain, module, root):
-    """{wave: {status, session, sig}} of a brain folder; sig = what a re-plan of the wave changes: its two wave-map rows,
-    its prompt fp, and the plan-audit fingerprints of its detailed-plan and execute.md blocks."""
+    """{wave: {status, session, sig, clean}} of a brain folder; sig = what a re-plan of the wave changes: its two wave-map rows,
+    its prompt fp, and the plan-audit fingerprints of its detailed-plan and execute.md blocks; clean = the same tuple computed on
+    the text whose closed fences lost their stamp run (what `--stamp` leaves of a closed wave). Compare with `differs`."""
     plan, _ = build(brain, module, root)
     base = module_dir(brain, module)
     task, exe = read(os.path.join(base, 'task.md')), read(os.path.join(base, 'execute.md'))
     rows_t, rows_e, fps = row_lines(task), row_lines(exe), wave_fps(exe, plan)
     fp_ad = plan_audit.fingerprints(base)[0] if plan_audit else {}
+    fp_clean = fp_ad
+    if plan_audit:
+        bare = without_closed_runs(exe, plan)
+        fp_clean = {w: (d, plan_audit.digest(plan_audit.wave_blocks(bare, w))) for w, (d, _) in fp_ad.items()}
     started = plan_audit.started_waves(base) if plan_audit else set()
+    sig = lambda ad, w: (rows_t.get(w), rows_e.get(w), fps.get(w), ad.get(w))
     return {w['id']: {'status': w['status'], 'session': w['session'], 'started': w['id'] in started,
-                      'sig': (rows_t.get(w['id']), rows_e.get(w['id']), fps.get(w['id']), fp_ad.get(w['id']))}
+                      'sig': sig(fp_ad, w['id']), 'clean': sig(fp_clean, w['id'])}
             for w in plan['waves']}
+
+
+def differs(old, new):
+    """Whether wave facts `new` (the working or synced tree) changed the wave against `old` (a git ref): the only forgiven change is
+    `--stamp` removing the whole stamp run of a closed wave, so `new` may equal `old` with its closed runs removed."""
+    return new['sig'] != old['sig'] and new['sig'] != old['clean']
 
 
 def taken_label(*facts):
@@ -1521,8 +1581,8 @@ def claimed_upstream(brain, module, root, touched, ref, facts=None):
 
 def delta(old, new, upf=None):
     """The waves changed or removed from facts `old` to facts `new` (map order), less those `new` leaves as they are in `upf`."""
-    same = lambda w: upf and w in new and w in upf and new[w]['sig'] == upf[w]['sig']
-    return [w for w in new if w in old and new[w]['sig'] != old[w]['sig'] and not same(w)] + [w for w in old if w not in new]
+    same = lambda w: upf and w in new and w in upf and not differs(upf[w], new[w])
+    return [w for w in new if w in old and differs(old[w], new[w]) and not same(w)] + [w for w in old if w not in new]
 
 
 def merge_base(brain, ref):
@@ -1622,7 +1682,7 @@ def run_publish(brain, module, root_override, msg, msg_file, paths):
         root = os.path.expanduser(plan['root'])
         head, work = ref_facts(brain, module, root, 'HEAD'), wave_facts(brain, module, root)
         added = [w for w in work if w not in head]
-        changed = [w for w in work if w in head and work[w]['sig'] != head[w]['sig']]
+        changed = [w for w in work if w in head and differs(head[w], work[w])]
         removed = [w for w in head if w not in work]
         up = brain_lock.upstream(brain)
         fork = merge_base(brain, up[2]) if up else None  # an earlier unpushed commit is pushed too: its waves are checked as well

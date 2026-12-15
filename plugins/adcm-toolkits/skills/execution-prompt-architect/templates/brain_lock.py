@@ -7,7 +7,10 @@ session-plan --stamp, the doc-sync commit, the courier commit) takes the same fl
 Without `fcntl` (Windows) the lock degrades to a one-time warning and the work goes on.
 
 Library: `with brain_lock.held(brain): ...`  (raises LockTimeout after `timeout` seconds, default 120);
-  under it, `do_commit(brain, ['-m', msg], push, paths, verify=None)` and `do_sync(brain)` (after `discard(brain, paths)`).
+  under it, `do_commit(brain, ['-m', msg], push, paths, verify=None, edit=None)` and `do_sync(brain)` (after `discard(brain, paths)`).
+  With `edit(path, text) -> new text | None` (library only) the commit holds the HEAD text of each path plus that edit and nothing else
+  (built in a temporary index, so the hooks run and see only it): another session's uncommitted hunk in the same file stays in the working
+  tree byte for byte, and staged if it was staged; without `edit` the CLI `commit` and `--publish` commit the whole file.
 CLI:
   brain_lock.py --brain DIR [--timeout 120] run -- CMD...   (exports ADCM_BRAIN_LOCK=<lock path>: a child that
                                                             takes the same lock does not wait for its parent)
@@ -419,29 +422,127 @@ def kept_in_branch(top, base, own):
     return msg in [m.strip() for m in git(top, 'log', '-z', '--format=%B', span).stdout.split('\0')]
 
 
-def do_commit(brain, message_args, push, paths, verify=None):
-    """0 ok (also nothing to commit) · 1 a git step failed or offline (the commit stays local) · EXIT_CONFLICT · EXIT_VERIFY."""
+def head_blob(top, path):
+    """(mode, sha, bytes) of `path` (from the repo root) at HEAD, or None when HEAD has no such file."""
+    ls = subprocess.run(['git', '-C', top, 'ls-tree', '-z', 'HEAD', '--', path], capture_output=True, env=GIT_ENV)
+    for entry in ls.stdout.split(b'\0'):
+        meta, _, name = entry.partition(b'\t')
+        fields = meta.split()
+        if name.decode('utf-8', 'surrogateescape') == path and len(fields) == 3 and fields[1] == b'blob':
+            data = subprocess.run(['git', '-C', top, 'cat-file', 'blob', fields[2].decode()], capture_output=True, env=GIT_ENV).stdout
+            return fields[0].decode(), fields[2].decode(), data
+    return None
+
+
+def put_blob(top, data, env=None):
+    p = subprocess.run(['git', '-C', top, 'hash-object', '-w', '--stdin'], input=data, capture_output=True, env=env or GIT_ENV)
+    return p.stdout.decode().strip() if p.returncode == 0 else None
+
+
+def edited(edit, path, data):
+    """`edit(path, text)` on UTF-8 bytes: the new bytes, or None when it changes nothing (bytes in, bytes out: no newline translation)."""
+    new = edit(path, data.decode('utf-8'))
+    return None if new is None or new.encode('utf-8') == data else new.encode('utf-8')
+
+
+def commit_edited(top, paths, named, message_args, edit):
+    """The commit of `edit` applied to the HEAD text of each path and nothing else, built in a temporary index (`git commit` with
+    GIT_INDEX_FILE, so the hooks run and see only that change). (0, None) nothing to change · (0, [(path, mode, old sha, new sha, original
+    path)]) committed · (rc, None) a git step failed. The real index and the working tree are not touched."""
+    changes = []
+    for orig, path in zip(paths, named):
+        blob = head_blob(top, path)
+        if blob is None:
+            print('brain-lock: %s is not in HEAD: nothing to edit' % orig, file=sys.stderr)
+            return 1, None
+        new = edited(edit, orig, blob[2])
+        if new is not None:
+            changes.append((path, blob[0], blob[1], new, orig))
+    if not changes:
+        return 0, None
+    tmp = tempfile.mkdtemp(prefix='brain-lock-index-')
+    try:
+        env = dict(GIT_ENV, GIT_INDEX_FILE=os.path.join(tmp, 'index'))
+        rt = subprocess.run(['git', '-C', top, 'read-tree', 'HEAD'], capture_output=True, text=True, env=env)
+        if rt.returncode:
+            return failed('read-tree', rt), None
+        done = []
+        for path, mode, old, new, orig in changes:
+            sha = put_blob(top, new, env)
+            ui = subprocess.run(['git', '-C', top, 'update-index', '--cacheinfo', '%s,%s,%s' % (mode, sha, path)], capture_output=True, text=True, env=env) \
+                if sha else None
+            if ui is None or ui.returncode:
+                return failed('update-index', ui) if ui else 1, None
+            done.append((path, mode, old, sha, orig))
+        com = subprocess.run(['git', '-C', top, 'commit'] + list(message_args), capture_output=True, text=True, env=env)
+        if com.returncode:
+            return failed('commit', com), None
+        return 0, done
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def fix_index(top, saved, done, edit):
+    """After a commit_edited commit: the real index of each path follows HEAD. An entry equal to the old HEAD blob becomes the new one;
+    a different one (another session's staged hunk) gets `edit` applied to its staged text; the hunk itself stays staged."""
+    for path, _, old, new, orig in done:
+        entry = saved.get(path)
+        if not entry:  # not in the index, or intent-to-add: left as it is
+            continue
+        meta = entry.split('\t', 1)[0].split()
+        if len(meta) != 3 or meta[2] != '0':
+            continue
+        mode, sha = meta[0], meta[1]
+        if sha != old:
+            staged = subprocess.run(['git', '-C', top, 'cat-file', 'blob', sha], capture_output=True, env=GIT_ENV).stdout
+            fresh = edited(edit, orig, staged)
+            sha = put_blob(top, fresh) if fresh is not None else None
+        else:
+            sha = new
+        if sha:
+            git(top, 'update-index', '--cacheinfo', '%s,%s,%s' % (mode, sha, path))
+
+
+def do_commit(brain, message_args, push, paths, verify=None, edit=None):
+    """0 ok (also nothing to commit) · 1 a git step failed or offline (the commit stays local) · EXIT_CONFLICT · EXIT_VERIFY.
+    With `edit(path, text) -> new text | None` (path as given, relative to the brain) the commit holds only that edit applied to the HEAD
+    text of each path: another session's uncommitted hunk in the same file is never committed, stays in the working tree byte for byte
+    and, if staged, stays staged. Without `edit`: the whole current content of PATHS."""
     top, _, named = repo_paths(brain, paths)
     base, saved = rev(top, 'HEAD'), index_entries(top, named)
-    add = git(top, 'add', '--', *literal(named))
-    if add.returncode:
-        return failed('add', add)
-    staged = git(top, 'diff', '--cached', '--quiet', '--', *literal(named))
     own = None
-    if staged.returncode == 0:
-        print('brain-lock: nothing to commit')
-        if not (push and unpushed(top)):
-            return 0
-    elif staged.returncode != 1:
-        print('brain-lock: git diff failed: ' + staged.stderr.strip(), file=sys.stderr)
-        return 1
+    if edit is not None:
+        rc, done = commit_edited(top, paths, named, message_args, edit)
+        if rc:
+            return rc
+        if done is None:
+            print('brain-lock: nothing to commit')
+            if not (push and unpushed(top)):
+                return 0
+        else:
+            own = rev(top, 'HEAD')
+            fix_index(top, saved, done, edit)
+            if not push:
+                print('brain-lock: committed ' + ' '.join(paths))
     else:
-        com = git(top, 'commit', *message_args, '--', *literal(named))
-        if com.returncode:
-            return failed('commit', com)
-        own = rev(top, 'HEAD')
-        if not push:
-            print('brain-lock: committed ' + ' '.join(paths))
+        add = git(top, 'add', '--', *literal(named))
+        if add.returncode:
+            return failed('add', add)
+        staged = git(top, 'diff', '--cached', '--quiet', '--', *literal(named))
+        if staged.returncode == 0:
+            print('brain-lock: nothing to commit')
+            if not (push and unpushed(top)):
+                return 0
+        elif staged.returncode != 1:
+            print('brain-lock: git diff failed: ' + staged.stderr.strip(), file=sys.stderr)
+            return 1
+        else:
+            com = git(top, 'commit', *message_args, '--', *literal(named))
+            if com.returncode:
+                return failed('commit', com)
+            own = rev(top, 'HEAD')
+            if not push:
+                print('brain-lock: committed ' + ' '.join(paths))
     if push:
         rc = do_sync(brain, True, verify, own, base, saved, named)
         if own and rc not in (EXIT_CONFLICT, EXIT_VERIFY) and kept_in_branch(top, base, own):  # exit 3 and 4 undid the commit: their refusal line says so

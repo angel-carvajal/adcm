@@ -121,10 +121,10 @@ ready. Without a Session column (one implicit session) the old rule holds: wave 
 A session CLAIMS its wave when it starts it. Phase a, after the BRAIN SYNC line and steps 0 (the seal gate) and 0b (the SESSION pwd check) and before any work, runs
 `session-plan --brain <docs_dir> --claim <Wave> --plan <fp>` (`<fp>` from the prompt's own PLAN line; `--session <S>` only when the cwd does not
 name the session, inferred as `status-digest` infers it). Under the brain lock it syncs, checks, flips ☐ → 🔄 in the Status cell of the wave map
-(`task.md` and `execute.md` §5, wherever the doc-sync flips it) and commits and pushes just those two files, so the planner of a later session sees
+(`task.md` and `execute.md` §5, wherever the doc-sync flips it) and commits and pushes just its flip in those two files (the commit holds the text of each file at HEAD plus the flip, built in a temporary index, so another session's half-done hunk in the same file is never published; it stays in the working tree byte for byte, and staged if it was staged; a wave whose row or prompt is not in HEAD yet is refused, ONE line saying to commit the plan with `brain-lock commit --push` first), so the planner of a later session sees
 the wave as taken, and a prompt copied before a re-plan refuses to start. The checks run a second time against the synced tree just before the push
 (brain-lock `--verify`): a re-plan that landed in between fails the claim and the flip is undone by the inverse edit, never by a checkout, so another
-session's uncommitted hunk in the same file survives byte for byte. Checks: the wave exists and is ☐ (already 🔄 and yours = `already claimed`,
+session's uncommitted hunk in the same file survives byte for byte (line endings included), and the claim's index entries are restored as they were. Checks: the wave exists and is ☐ (already 🔄 and yours = `already claimed`,
 exit 0, a resumed phase a, which also pushes a claim left unpushed offline; a brain with no upstream commits locally and exits 0 with a note) · its Session is the caller · its `waits` are closed (the rule above) ·
 `--plan` equals the current fp (required with explicit sessions; an implicit brain has no PLAN line and claims without it). Phase d's doc-sync closes a
 wave that is already 🔄; `status-digest` shows a 🔄 wave with no handoff as in progress, never as ready.
@@ -236,7 +236,7 @@ edits at any moment, and a planner session pushes from its own clone, so the rem
   not wait for its parent).
 Invariants (each one a `brain-lock-selftest` case): never a stash, a force-push or a merge commit; another session's uncommitted
 edits (tracked, staged, untracked or ignored) are never modified or discarded; in OTHER files they are never carried either, but a
-whole-file `commit` carries the edits that sit in the SAME file it commits (§12); never a half-rebased or conflicted tree. When
+whole-file `commit` carries the edits that sit in the SAME file it commits (§12; the claim alone carries only its flip, `do_commit(..., edit=)`); never a half-rebased or conflicted tree. When
 such an edit sits on a file the incoming change touches, the shared tree stays where it was with a `behind:` warning (exit 0, the
 push counted) and the next call converges once that edit is committed or dropped. Phases a, b and c commit and push their own
 handoff (b also its gate report) at the close; the seal commit after a re-audit is `commit --push -- <explicit paths>`.
@@ -273,7 +273,7 @@ Accepted with the audit: `--remove` trusts remote refs without a fetch (a branch
 identity in either clone `--create` says ok · `plan_audit` computes fingerprints before taking the lock (it fails safe: a stale seal) · a
 `brain-lock commit` pathspec can carry a hunk another session already wrote (mixed attribution, no loss) · a writer that skips
 `brain-lock` can still race the final `reset --keep` (git refuses the overwrite, the tree stays `behind:`) · `prompts.html` is rebuilt whole on every
-run, so hand edits to its hero are lost · full clones cost disk and network · N sessions mean up to N MRs waiting on the reviewer (`Max sessions` is the brake) · adjacent wave-map rows conflict textually (a claim on the last row against rows the planner appended under it): the second writer retries · a whole-file commit (`--publish`, `--claim`) can carry another session's hunk of the same file.
+run, so hand edits to its hero are lost · full clones cost disk and network · N sessions mean up to N MRs waiting on the reviewer (`Max sessions` is the brake) · adjacent wave-map rows conflict textually (a claim on the last row against rows the planner appended under it): the second writer retries · a whole-file commit (`--publish`, plain `brain-lock commit`) can carry another session's hunk of the same file (`--claim` carries only its flip).
 
 ## 12. Planner
 
@@ -329,4 +329,4 @@ a dev never starts from a prompt the planner has not re-stamped.
 
 **Seal and doc-sync.** `plan-audit --seal` writes the time each row was sealed (`Sealed` per row, not one time for the block), so the seal time follows each
 wave. Doc-sync B runs `session-plan --stamp` after `docsync-apply --write`, so the stamped lines of the closed waves are
-removed and the PLAN lines stay in step.
+removed and the PLAN lines stay in step. `--publish` forgives exactly that change, removing the whole stamp run of a closed fence (a closed wave's, or one whose section-7 heading says ✅), and no other edit of a ✅ or 🔄 wave.

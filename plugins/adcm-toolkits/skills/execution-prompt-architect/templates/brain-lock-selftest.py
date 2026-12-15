@@ -667,6 +667,166 @@ def t_hooks_never_see_literal_pathspecs(env):
     env.clean()
 
 
+# ---------------------------------------------------------------- 0.28.2: do_commit(edit=...) commits the HEAD text plus the edit
+LINES = ['l%d' % i for i in range(1, 11)]
+DRIVER = (
+    'import importlib.util, sys\n'
+    'spec = importlib.util.spec_from_file_location("bl", sys.argv[1]); bl = importlib.util.module_from_spec(spec); spec.loader.exec_module(bl)\n'
+    'def edit(path, text):\n'
+    '    return text.replace("l2", "l2 DOING", 1) if "l2 DOING" not in text else None\n'
+    'brain, push, verify = sys.argv[2], sys.argv[3] == "push", (sys.argv[4] or None)\n'
+    'with bl.held(brain):\n'
+    '    sys.exit(bl.do_commit(brain, ["-m", "claim w"], push, ["w.md"], verify=verify, edit=edit))\n')
+
+
+def with_flip(lines):
+    return '\n'.join(l if l != 'l2' else 'l2 DOING' for l in lines) + '\n'
+
+
+def lib_commit(env, push=True, verify='', tmp=None):
+    """do_commit with an `edit` that flips `l2` to `l2 DOING` (the claim's shape), run as a library under the brain lock."""
+    drv = os.path.join(env.root, 'driver.py')
+    with open(drv, 'w', encoding='utf-8') as fh:
+        fh.write(DRIVER)
+    run_env = dict(ENV, TMPDIR=tmp) if tmp else ENV
+    p = subprocess.run([sys.executable, '-B', drv, env.script, env.brain, 'push' if push else 'local', verify], capture_output=True, text=True, env=run_env)
+    return p.returncode, p.stdout, p.stderr
+
+
+def edit_setup(env, staged, upstream):
+    """w.md committed and pushed; another session's hunk (line 5) is in the working tree (staged or not) next to the claim's flip,
+    which the caller has written to the tree; `upstream` moves 'none' | 'other' (another file) | 'same' (w.md, line 9)."""
+    env.write('w.md', '\n'.join(LINES) + '\n')
+    env.git('add', 'w.md')
+    env.git('commit', '-q', '-m', 'w')
+    env.git('push', '-q')
+    foreign = [l if l != 'l5' else 'l5 FOREIGN' for l in LINES]
+    env.write('w.md', '\n'.join(foreign) + '\n')
+    if staged:
+        env.git('add', 'w.md')
+    env.write('w.md', with_flip(foreign))  # the tree as run_claim leaves it before the commit: foreign hunk + flip
+    if staged:
+        env.git('add', 'w.md')
+        env.git('reset', '-q', '--', 'w.md')
+        env.git('add', 'w.md')
+    if upstream == 'other':
+        env.remote_commit('r.md', 'remote\n')
+    elif upstream == 'same':
+        env.remote_commit('w.md', '\n'.join(l if l != 'l9' else 'l9 UP' for l in LINES) + '\n')
+    return with_flip(foreign).encode('utf-8')
+
+
+def porcelain(env):
+    return env.top('status', '--porcelain', '--untracked-files=all')
+
+
+def edit_case(env, staged, upstream):
+    tree = edit_setup(env, staged, upstream)
+    if staged:  # the index holds the foreign hunk only: the flip is in the tree
+        env.git('reset', '-q', '--', 'w.md')
+        env.write('w.md', '\n'.join(l if l != 'l5' else 'l5 FOREIGN' for l in LINES) + '\n')
+        env.git('add', 'w.md')
+        env.write('w.md', tree.decode('utf-8'))
+    code, out, err = lib_commit(env)
+    need(code == 0 and 'pushed' in out, 'commit: %s %s %s' % (code, out, err))
+    pushed = subprocess.run(['git', '-C', env.remote, 'show', 'main:' + env.prefix + 'w.md'], capture_output=True, text=True, env=ENV).stdout
+    want = [l if l != 'l9' or upstream != 'same' else 'l9 UP' for l in LINES]
+    need(pushed == with_flip(want), 'the pushed blob is HEAD + the flip (+ the upstream line), no foreign hunk: %r' % pushed)
+    need(env.read('w.md') == tree, 'the working tree changed: %r' % env.read('w.md'))
+    need(porcelain(env) == ('M  ' if staged else ' M ') + env.prefix + 'w.md\n', 'status: %r' % porcelain(env))
+    if staged:
+        need(env.top('show', ':' + env.prefix + 'w.md') == with_flip(l if l != 'l5' else 'l5 FOREIGN' for l in LINES) or
+             env.top('show', ':' + env.prefix + 'w.md') == with_flip([l if l != 'l5' else 'l5 FOREIGN' for l in LINES]), 'the staged text is flip + foreign hunk')
+    else:
+        need(env.top('show', ':' + env.prefix + 'w.md') == env.top('show', 'HEAD:' + env.prefix + 'w.md'), 'the index equals HEAD')
+    env.clean()
+
+
+@case
+def t_edit_commit_leaves_an_unstaged_foreign_hunk_upstream_unmoved(env):
+    edit_case(env, False, 'none')
+
+
+@case
+def t_edit_commit_leaves_an_unstaged_foreign_hunk_upstream_moved_in_another_file(env):
+    edit_case(env, False, 'other')
+
+
+@case
+def t_edit_commit_leaves_an_unstaged_foreign_hunk_upstream_moved_in_the_same_file(env):
+    edit_case(env, False, 'same')
+
+
+@case
+def t_edit_commit_leaves_a_staged_foreign_hunk_upstream_unmoved(env):
+    edit_case(env, True, 'none')
+
+
+@case
+def t_edit_commit_leaves_a_staged_foreign_hunk_upstream_moved_in_another_file(env):
+    edit_case(env, True, 'other')
+
+
+@case
+def t_edit_commit_leaves_a_staged_foreign_hunk_upstream_moved_in_the_same_file(env):
+    edit_case(env, True, 'same')
+
+
+@case
+def t_edit_commit_hooks_see_only_the_edit_and_a_refusal_changes_nothing(env):
+    tree = edit_setup(env, True, 'none')
+    env.git('reset', '-q', '--', 'w.md')
+    env.write('w.md', '\n'.join(l if l != 'l5' else 'l5 FOREIGN' for l in LINES) + '\n')
+    env.git('add', 'w.md')
+    env.write('w.md', tree.decode('utf-8'))
+    seen = os.path.join(env.root, 'hook-saw')
+    hook = os.path.join(env.git_dir(), 'hooks', 'pre-commit')
+    with open(hook, 'w', encoding='utf-8') as fh:
+        fh.write('#!/bin/sh\ngit diff --cached -U0 | grep "^[+-][^+-]" > "%s"\nexit 1\n' % seen)
+    os.chmod(hook, 0o755)
+    tmp = os.path.join(env.root, 'tmp')
+    os.makedirs(tmp)
+    before = env.snapshot()
+    code, out, err = lib_commit(env, tmp=tmp)
+    need(code == 1 and 'commit failed' in err, 'a refusing hook: %s %s %s' % (code, out, err))
+    saw = open(seen, encoding='utf-8').read().split('\n')
+    need(saw[:2] == ['-l2', '+l2 DOING'] and 'FOREIGN' not in ''.join(saw), 'the hook saw only the flip: %r' % saw)
+    need(env.snapshot() == before and env.read('w.md') == tree, 'index, branch, status or tree changed by a refused commit')
+    need(os.listdir(tmp) == [], 'a temporary index was left: %r' % os.listdir(tmp))
+    need(env.remote_head() == env.git('rev-parse', 'origin/main').strip(), 'nothing pushed')
+
+
+@case
+def t_edit_commit_with_a_failing_verify_restores_index_and_tree(env):
+    for staged in (False, True):
+        tree = edit_setup(env, staged, 'none')
+        if staged:
+            env.git('reset', '-q', '--', 'w.md')
+            env.write('w.md', '\n'.join(l if l != 'l5' else 'l5 FOREIGN' for l in LINES) + '\n')
+            env.git('add', 'w.md')
+            env.write('w.md', tree.decode('utf-8'))
+        before, tip = env.snapshot(), env.remote_head()
+        code, out, err = lib_commit(env, verify='exit 7')
+        need(code == 4 and 'verify failed' in err and 'committed' not in out + err, 'verify failure: %s %s %s' % (code, out, err))
+        after = env.snapshot()
+        # the index entry of w.md is what it was before the call: the HEAD blob (unstaged hunk) or the staged hunk
+        need(after[0] == before[0] and after[2] == before[2] and env.remote_head() == tip, 'branch, status or remote changed: %r %r' % (before, after))
+        need(env.read('w.md') == tree, 'the working tree changed')
+        env.clean()
+        env.git('reset', '-q', '--hard', 'HEAD')
+
+
+@case
+def t_edit_commit_with_nothing_to_edit_commits_nothing_and_pushes_the_waiting_commit(env):
+    env.write('w.md', with_flip(LINES))
+    env.git('add', 'w.md')
+    env.git('commit', '-q', '-m', 'w already flipped')
+    head = env.head()
+    code, out, err = lib_commit(env)
+    need(code == 0 and 'nothing to commit' in out and env.head() == head and env.remote_head() == head, 'unpushed commit pushed: %s %s %s' % (code, out, err))
+    env.clean()
+
+
 @case
 def t_usage_64(env):
     for args in (['run'], ['commit', '--', 'a.md'], ['commit', '-m', 'x'], ['commit', '-m', 'x', '-F', 'y', '--', 'a'],
