@@ -26,9 +26,10 @@ clone with no pre-push hook) is marked `would refuse` in the plan, printed once,
             por clone |` under a `| Carpeta |` table, English under a `| Folder |` table) and commits it with `brain-lock commit --push`. Idempotent.
   --status  branch, dirty, ahead/behind, hook, identity and symlink per repo (`legacy memory link (run --repair)` when a clone still
             carries the key) and one memory line for the session root.
-  --repair  for a workspace that already exists (dry run by default, --apply writes): removes the key from each clone, links the
-            memory at the session root, rewrites the env files that differ, prints the Trust line. Never clones, never touches
-            the brain or its README. A missing session folder: error, run --create. Idempotent. Last line: `repair: N change(s)`
+  --repair  for a workspace that already exists (dry run by default, --apply writes): removes the key from each clone (a planner's
+            clones also lose an `env` key, that key only), links the memory at the session root, rewrites the env files that
+            differ, prints the Trust line. Never clones a code repo, never touches the brain or its README; a planner whose
+            brain clone is missing gets it back through --create's own checks and clone (a path that is not that clone: error). A missing session folder: error, run --create. Idempotent. Last line: `repair: N change(s)`
             or `repair: nothing to change`.
   --remove  refuses on anything dirty (git-ignored content never blocks; it is listed per repo and goes with the folder),
             commits not pushed, a branch with no upstream, or a top-level entry other than the session's repos, or anything in the session `.claude/` other than settings.local.json;
@@ -48,7 +49,8 @@ Each repo's `ai-brain` symlink points at the brain folder of that clone. --creat
 project root, computed from the MAIN brain, in the brain clone's git config (`adcm.root`, `adcm.projectRoot`), so session-plan,
 status-digest and prompts-regen resolve the root there with `--brain` alone. The settings file copied to a planner loses its `env` key.
   --refresh  planner only (a dev is refused: devs rebase per their REBASE line); acts at once, no --apply: per repo, clean and on its
-            default branch -> `git pull --ff-only`, anything else skipped with its reason (dirty, other branch, diverged); the brain
+            default branch -> `git pull --ff-only`, anything else skipped with its reason (dirty, other branch, diverged); a clone with no
+            origin/HEAD asks the remote (`git ls-remote --symref`, writes nothing) after the dirty check, local main/master only as fallback; the brain
             clone gets brain-lock do_sync under the lock. One line per clone, exit 1 only when a git step failed.
   --status / --remove / --repair cover the brain clone too (--repair restores the memory link, the brain clone's identity and hooks,
             and the `ai-brain` symlinks).
@@ -61,6 +63,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 
@@ -76,6 +79,7 @@ except ImportError as exc:
 SETTINGS = os.path.join('.claude', 'settings.local.json')
 ENV_FILE, ENV_DOC = '.session-env', 'SESSION-ENV.md'
 MEMORY_KEY = 'autoMemoryDirectory'
+LS_REMOTE_TIMEOUT = 15  # seconds the one network question of --refresh may take
 BRAIN_CLONE = 'ai-brain clone'  # the label of a planner's clone of the brain in plans and refusals
 
 
@@ -289,6 +293,13 @@ def clone(ctx, main, dest, branch=None):
     ctx.act('clone %s -> %s' % (url or main, dest), go)
 
 
+def foreign_path(dest):
+    """The `error:` line for a file, or a folder with content, that is not a clone at a clone path; '' when the path is free or a clone."""
+    if os.path.lexists(dest) and not os.path.isdir(gitdir(dest)) and (not os.path.isdir(dest) or os.listdir(dest)):
+        return 'error: %s exists and is not a clone' % dest
+    return ''
+
+
 def create_repo(ctx, repo, main=None, dest=None):
     code = main is None  # False for the planner's brain clone: no ai-brain link, settings or .env files
     if code:
@@ -299,8 +310,8 @@ def create_repo(ctx, repo, main=None, dest=None):
         if repo in ctx.hard:
             return 0
     exists = os.path.isdir(gitdir(dest))
-    if os.path.lexists(dest) and not exists and (not os.path.isdir(dest) or os.listdir(dest)):
-        say('error: %s exists and is not a clone' % dest)
+    if foreign_path(dest):
+        say(foreign_path(dest))
         return 1
     if not exists:
         clone(ctx, main, dest, None if code else gout(main, 'symbolic-ref', '-q', '--short', 'HEAD'))
@@ -390,19 +401,24 @@ def write_settings(ctx, path, data):
         ctx.failed = True
 
 
-def strip_key(ctx, dest):
-    """Remove autoMemoryDirectory (that key only) from a clone's settings; the file stays."""
+def strip_key(ctx, dest, key=MEMORY_KEY):
+    """Remove one key (default autoMemoryDirectory; that key only) from a clone's settings; the file stays. Only the memory path is shown."""
     path = os.path.join(dest, SETTINGS)
     if os.path.islink(path):
         warn('%s is a symlink: left untouched' % path)
         return
+    if os.path.lexists(path):
+        inside = os.path.realpath(path).startswith(os.path.realpath(dest) + os.sep)
+        if not inside or os.stat(path).st_nlink > 1:  # write_settings writes in place: a link would edit the main clone's file
+            warn('%s is %s: left untouched' % (path, 'outside the clone (a linked folder)' if not inside else 'hard-linked to another file'))
+            return
     data, err = read_json(path)
     if err:
         warn('%s is not valid JSON: left untouched' % path)
-    elif data and MEMORY_KEY in data:
-        old = data[MEMORY_KEY]
-        ctx.act('remove %s from %s (was %s)' % (MEMORY_KEY, os.path.join(os.path.basename(dest), SETTINGS), old),
-                lambda: write_settings(ctx, path, {k: v for k, v in data.items() if k != MEMORY_KEY}))
+    elif data and key in data:
+        was = ' (was %s)' % data[key] if key == MEMORY_KEY else ''
+        ctx.act('remove %s from %s%s' % (key, os.path.join(os.path.basename(dest), SETTINGS), was),
+                lambda: write_settings(ctx, path, {k: v for k, v in data.items() if k != key}))
 
 
 def link_root(ctx):
@@ -672,10 +688,33 @@ def repair_link(ctx, main, dest, repo):
     ctx.act('link %s/ai-brain -> %s' % (repo, rel), go)
 
 
+def repair_brain_clone(ctx):
+    """Planner: a missing brain clone comes back through create_repo; 1 on an error (one `error:` line). The checks --create makes ran before."""
+    ctx.unprotected = False
+    try:
+        if create_repo(ctx, BRAIN_CLONE, ctx.brain_top, ctx.pbrain_repo):
+            return 1
+    except RuntimeError as exc:
+        say('error: %s: %s' % (BRAIN_CLONE, exc))
+        return 1
+    ctx.failed |= ctx.unprotected
+    return 0
+
+
 def do_repair(ctx):
+    """Re-do what --create sets up. Last line: `repair: N change(s)` or `repair: nothing to change`; on a refusal (no base folder, or a
+    missing brain clone that --create would refuse) it is the `error:` line, exit 1, and nothing was changed."""
     if not os.path.isdir(ctx.base):
         say('error: %s does not exist: run --create' % ctx.base)
         return 1
+    if ctx.planner and not os.path.isdir(gitdir(ctx.pbrain_repo)):
+        if foreign_path(ctx.pbrain_repo):
+            say(foreign_path(ctx.pbrain_repo))
+            return 1
+        ctx.errs, ctx.hard = preflight(ctx)
+        if BRAIN_CLONE in ctx.errs:
+            say('error: ' + ctx.errs[BRAIN_CLONE])
+            return 1
     say('session %s: repair %s%s' % (ctx.session, ctx.base, '' if ctx.apply else ' (plan only: add --apply)'))
     say('config dir: ' + config_dir())
     for r in ctx.repos:
@@ -685,13 +724,14 @@ def do_repair(ctx):
             continue
         strip_key(ctx, dest)
         if ctx.planner:
+            strip_key(ctx, dest, 'env')
             repair_link(ctx, os.path.join(ctx.root, r), dest, r)
     if ctx.planner:
         if os.path.isdir(gitdir(ctx.pbrain_repo)):
             copy_git_setup(ctx, ctx.brain_top, ctx.pbrain_repo)
-            store_roots(ctx)
-        else:
-            warn('%s: missing at %s, skipped' % (BRAIN_CLONE, ctx.pbrain_repo))
+        elif repair_brain_clone(ctx):
+            return 1
+        store_roots(ctx)
     link_root(ctx)
     if not ctx.planner:
         write_env(ctx)
@@ -780,6 +820,24 @@ def default_branch(dest):
     h = gout(dest, 'symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD')
     if h:
         return h.split('/', 1)[-1]
+    asked = ''
+    try:  # no answer within the time (or any failure) falls back to the local guess
+        p = subprocess.Popen(['git', '-C', dest, 'ls-remote', '--symref', 'origin', 'HEAD'], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, env=brain_lock.GIT_ENV, start_new_session=True)  # own group: the transport helper dies with git
+        try:
+            out, _ = p.communicate(timeout=LS_REMOTE_TIMEOUT)
+            asked = out.strip() if p.returncode == 0 else ''
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(p.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            p.communicate()
+    except OSError:
+        pass
+    ref = next((l.split()[1] for l in asked.split('\n') if l.startswith('ref:')), '')
+    if ref.startswith('refs/heads/'):  # read-only: asks the remote, writes no ref
+        return ref[len('refs/heads/'):]
     return next((b for b in ('main', 'master') if git(dest, 'rev-parse', '--verify', '-q', 'refs/heads/' + b).returncode == 0), None)
 
 

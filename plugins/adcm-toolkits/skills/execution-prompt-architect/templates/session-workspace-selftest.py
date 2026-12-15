@@ -1161,6 +1161,267 @@ def a_brain_that_is_a_folder_of_its_repo_gets_a_whole_repo_clone(fx):
     need(code == 0 and not os.path.exists(fx.ws('Acme-Planner')), 'remove: %s %s' % (out, err))
 
 
+@case
+def planner_repair_drops_an_env_key_from_a_clone_and_a_dev_keeps_it(fx):
+    pcreated(fx)
+    path = fx.ws('Acme-Planner', 'acme-api', '.claude', 'settings.local.json')
+    with open(path, 'w') as fh:
+        json.dump({'env': {'TOKEN': SECRET}, 'permissions': {'allow': ['x']}}, fh)
+    before = fx.snapshot()
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair')
+    need(code == 0 and 'remove env' in out and out.rstrip().split('\n')[-1] == 'repair: 1 change(s) pending (add --apply)', 'dry run: %s' % out)
+    need(fx.snapshot() == before, 'the dry run wrote something')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    data = json.load(open(path))
+    need(code == 0 and data == {'permissions': {'allow': ['x']}}, 'env gone, other keys stay: %s %s' % (data, out))
+    need(out.rstrip().split('\n')[-1] == 'repair: 1 change(s)', 'apply summary: %s' % out)
+    after = fx.snapshot()
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    need(code == 0 and out.rstrip().split('\n')[-1] == 'repair: nothing to change' and fx.snapshot() == after, 'second run: %s' % out)
+    fx.run('--session', 'Acme-Dev2', '--create', '--apply')
+    fx.run('--session', 'Acme-Dev2', '--repair', '--apply')
+    need(json.load(open(fx.ws('Acme-Dev2', 'acme-api', '.claude', 'settings.local.json')))['env']['TOKEN'] == SECRET, 'a dev keeps env')
+
+
+@case
+def planner_repair_reclones_a_missing_brain_clone_and_refuses_a_foreign_path(fx):
+    pcreated(fx)
+    b = pbrain_path(fx)
+    shutil.rmtree(b)
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair')
+    need(code == 0 and 'clone' in out and not os.path.exists(b), 'the dry run announces the clone and writes nothing: %s' % out)
+    need('pending' in out.rstrip().split('\n')[-1], 'dry run summary: %s' % out)
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    need(code == 0 and os.path.isdir(os.path.join(b, '.git')), 'the clone is back: %s %s' % (out, err))
+    need(sh(b, 'git', 'config', 'user.email') == 'dev@acme.example' and os.access(os.path.join(b, '.git', 'hooks', 'pre-push'), os.X_OK), 'identity and hook')
+    need(stored(b, 'adcm.root') == fx.projects and stored(b, 'adcm.projectRoot') == fx.proj, 'roots stored')
+    need(fx.run('--session', 'Acme-Planner', '--repair', '--apply')[1].rstrip().split('\n')[-1] == 'repair: nothing to change', 'second run')
+    shutil.rmtree(b)
+    os.makedirs(b)
+    with open(os.path.join(b, 'mine.txt'), 'w') as fh:
+        fh.write('keep\n')
+    path = fx.ws('Acme-Planner', 'acme-api', '.claude', 'settings.local.json')
+    with open(path, 'w') as fh:
+        json.dump({'env': {'TOKEN': SECRET}, 'permissions': {}}, fh)
+    before = open(path, 'rb').read()
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    need(code == 1 and 'exists and is not a clone' in out and os.path.isfile(os.path.join(b, 'mine.txt')), 'a foreign path is never touched: %s' % out)
+    need(open(path, 'rb').read() == before, 'the refusal came before any clone was changed: the code clone settings are byte-identical')
+    shutil.rmtree(b)
+    os.remove(os.path.join(fx.brain, '.git', 'hooks', 'pre-push'))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    need(code == 1 and 'the main brain has no pre-push hook' in out and not os.path.exists(b), 'create\'s refusal: %s' % out)
+
+
+@case
+def refresh_asks_the_remote_for_the_default_branch_when_origin_head_is_missing(fx):
+    pcreated(fx)
+    main = os.path.join(fx.projects, 'acme-api')
+    sh(main, 'git', 'push', '-q', 'origin', 'main:trunk')
+    sh(fx.tmp, 'git', '--git-dir', os.path.join(fx.tmp, 'remotes', 'acme-api.git'), 'symbolic-ref', 'HEAD', 'refs/heads/trunk')
+    cl = fx.ws('Acme-Planner', 'acme-api')
+    sh(cl, 'git', 'fetch', '-q', 'origin')
+    sh(cl, 'git', 'checkout', '-q', '-b', 'trunk', 'origin/trunk')
+    sh(cl, 'git', 'remote', 'set-head', 'origin', '-d')
+    with open(os.path.join(main, 'new.txt'), 'w') as fh:
+        fh.write('n\n')
+    sh(main, 'git', 'add', '-A')
+    sh(main, 'git', 'commit', '-q', '-m', 'new')
+    sh(main, 'git', 'push', '-q', 'origin', 'HEAD:trunk')
+    web = fx.ws('Acme-Planner', 'acme-web')
+    sh(web, 'git', 'remote', 'set-url', 'origin', os.path.join(fx.tmp, 'nowhere.git'))
+    sh(web, 'git', 'remote', 'set-head', 'origin', '-d')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    need('acme-api: pulled 1 commit(s)' in out and os.path.isfile(os.path.join(cl, 'new.txt')), 'the remote default is trunk: %s' % out)
+    need('acme-web: fetch failed' in out, 'nothing from the remote falls back to the local guess: %s' % out)
+    sh(cl, 'git', 'remote', 'set-head', 'origin', '-d')  # a later fetch may recreate it: ask again, then look for the ref
+    spec = importlib.util.spec_from_file_location('sw_under_test', fx.script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    need(mod.default_branch(cl) == 'trunk' and not os.path.exists(os.path.join(cl, '.git', 'refs', 'remotes', 'origin', 'HEAD')), 'asking the remote writes no ref')
+
+
+def load_module(fx):
+    spec = importlib.util.spec_from_file_location('sw_under_test', fx.script)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@case
+def refresh_does_not_hang_on_a_remote_that_never_answers_the_default_branch_question(fx):
+    import socket
+    import threading
+    import time
+    pcreated(fx)
+    cl = fx.ws('Acme-Planner', 'acme-api')
+    sh(cl, 'git', 'checkout', '-q', '-b', 'feature')
+    sh(cl, 'git', 'remote', 'set-head', 'origin', '-d')
+    srv = socket.socket()
+    srv.bind(('127.0.0.1', 0))
+    srv.listen(5)
+    held, stop = [], threading.Event()
+
+    def accept():
+        srv.settimeout(0.2)
+        while not stop.is_set():
+            try:
+                held.append(srv.accept()[0])
+            except OSError:
+                pass
+    t = threading.Thread(target=accept, daemon=True)
+    t.start()
+    try:
+        sh(cl, 'git', 'remote', 'set-url', 'origin', 'git://127.0.0.1:%d/x.git' % srv.getsockname()[1])
+        mod = load_module(fx)
+        mod.LS_REMOTE_TIMEOUT = 1
+        def release():  # a missing timeout ends by the silence being cut, which the elapsed check catches
+            stop.set()
+            for c in list(held):
+                c.close()
+        threading.Timer(10, release).start()
+        t0 = time.time()
+        line, failed = mod.refresh_repo(cl)
+        elapsed = time.time() - t0
+    finally:
+        stop.set()
+        t.join()
+        for c in held:
+            c.close()
+        srv.close()
+    need(line == 'skipped: on branch feature, not the default branch main' and not failed, 'fallback line: %s' % line)
+    need(elapsed < 6, 'the call waited %.1f s' % elapsed)
+
+
+@case
+def refresh_leaves_no_transport_helper_behind_when_the_remote_stays_silent(fx):
+    """An https origin on a socket that accepts and says nothing: git's helper (git-remote-https) outlives a killed git, so the
+    call runs in its own process group and the group is gone when the local guess comes back."""
+    import socket
+    import threading
+    import time
+    pcreated(fx)
+    cl = fx.ws('Acme-Planner', 'acme-api')
+    sh(cl, 'git', 'remote', 'set-head', 'origin', '-d')
+    srv = socket.socket()
+    srv.bind(('127.0.0.1', 0))
+    srv.listen(5)
+    held, stop = [], threading.Event()
+
+    def accept():
+        srv.settimeout(0.2)
+        while not stop.is_set():
+            try:
+                held.append(srv.accept()[0])
+            except OSError:
+                pass
+    t = threading.Thread(target=accept, daemon=True)
+    t.start()
+    pids, real = [], subprocess.Popen
+
+    class Seen(real):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            try:
+                if os.getpgid(self.pid) == self.pid:
+                    pids.append(self.pid)
+            except OSError:
+                pass
+    try:
+        sh(cl, 'git', 'remote', 'set-url', 'origin', 'https://127.0.0.1:%d/x.git' % srv.getsockname()[1])
+        mod = load_module(fx)
+        mod.LS_REMOTE_TIMEOUT = 1
+        subprocess.Popen = Seen
+        try:
+            t0 = time.time()
+            got = mod.default_branch(cl)
+            elapsed = time.time() - t0
+        finally:
+            subprocess.Popen = real
+        time.sleep(0.5)
+    finally:
+        stop.set()
+        t.join()
+        for c in held:
+            c.close()
+        srv.close()
+    need(got == 'main' and elapsed < 6, 'the local guess came back in time: %r after %.1f s' % (got, elapsed))
+    need(pids, 'the call ran in a process group of its own')
+    for pid in pids:  # with start_new_session the group id is the pid of the one process the call started
+        try:
+            os.killpg(pid, 0)
+            alive = True
+        except ProcessLookupError:
+            alive = False
+        if alive:
+            os.killpg(pid, 9)
+        need(not alive, 'a process of the group %d is still alive' % pid)
+
+
+@case
+def planner_repair_that_refuses_the_brain_clone_changes_nothing(fx):
+    pcreated(fx)
+    path = fx.ws('Acme-Planner', 'acme-api', '.claude', 'settings.local.json')
+    with open(path, 'w') as fh:
+        json.dump({'env': {'TOKEN': SECRET}}, fh)
+    shutil.rmtree(pbrain_path(fx))
+    os.remove(os.path.join(fx.brain, '.git', 'hooks', 'pre-push'))
+    before = fx.snapshot()
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    need(code == 1 and 'the main brain has no pre-push hook' in out, 'refusal: %s' % out)
+    need('repair:' not in out.split('error:')[-1] and json.load(open(path)) == {'env': {'TOKEN': SECRET}} and fx.snapshot() == before,
+         'a refusal changes nothing: %s' % out)
+
+
+@case
+def planner_repair_reports_a_failing_brain_clone_as_one_error_line(fx):
+    pcreated(fx)
+    shutil.rmtree(pbrain_path(fx))
+    folder = fx.ws('Acme-Planner')
+    os.chmod(folder, 0o555)
+    try:
+        code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    finally:
+        os.chmod(folder, 0o755)
+    need(code == 1 and 'Traceback' not in err and [l for l in out.split('\n') if l.startswith('error:')], 'one error line: %s %s' % (out, err))
+
+
+@case
+def planner_repair_reclone_with_a_different_identity_exits_1(fx):
+    pcreated(fx)
+    top = fx.top
+    for k in ('user.name', 'user.email'):
+        sh(top, 'git', 'config', '--local', '--unset', k)
+    inc = os.path.join(fx.tmp, 'identity.inc')
+    open(inc, 'w').write('[user]\n\tname = Acme Dev\n\temail = dev@acme.example\n')
+    fx.gconfig = os.path.join(fx.tmp, 'gitconfig')
+    open(fx.gconfig, 'w').write('[includeIf "gitdir:%s/"]\n\tpath = %s\n' % (top, inc))
+    shutil.rmtree(pbrain_path(fx))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    need(code == 1 and 'its identity differs' in out, 'the mismatch exits 1: %s %s' % (code, out))
+
+
+@case
+def planner_repair_never_writes_through_a_link_into_the_main_clone(fx):
+    pcreated(fx)
+    main_file = os.path.join(fx.projects, 'acme-api', '.claude', 'settings.local.json')
+    with open(main_file, 'w') as fh:
+        json.dump({'env': {'TOKEN': SECRET}, 'autoMemoryDirectory': '/x/memory'}, fh)
+    want = open(main_file, 'rb').read()
+    cl = fx.ws('Acme-Planner', 'acme-api')
+    shutil.rmtree(os.path.join(cl, '.claude'))
+    os.symlink(os.path.join(fx.projects, 'acme-api', '.claude'), os.path.join(cl, '.claude'))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    need(open(main_file, 'rb').read() == want, 'a linked .claude folder: the main file changed')
+    need(os.path.join(cl, '.claude') in out and SECRET not in out + err, 'a warning names the path, never a value: %s' % out)
+    os.unlink(os.path.join(cl, '.claude'))
+    os.makedirs(os.path.join(cl, '.claude'))
+    os.link(main_file, os.path.join(cl, '.claude', 'settings.local.json'))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    need(open(main_file, 'rb').read() == want, 'a hard-linked file: the main file changed')
+    need(SECRET not in out + err, 'no value in the output')
+
+
 CONFIG = {
     'planner_dry_run_prints_the_plan_and_writes_nothing': PCFG, 'planner_create_builds_clean_clones_and_an_own_brain_clone': PCFG,
     'planner_create_refuses_without_a_brain_remote_or_hook': PCFG, 'planner_create_refuses_until_the_planner_row_is_pushed': PCFG, 'planner_create_refuses_a_brain_without_pre_push': PCFG,
@@ -1168,6 +1429,15 @@ CONFIG = {
     'refresh_is_refused_for_a_dev_and_a_missing_workspace_or_planner_errors': PCFG, 'no_planner_declared_is_an_error': {},
     'planner_status_lists_the_brain_clone': PCFG, 'planner_remove_refuses_an_unpushed_brain_commit_then_removes': PCFG,
     'planner_repair_fixes_a_broken_symlink_and_the_brain_identity': PCFG,
+    'planner_repair_drops_an_env_key_from_a_clone_and_a_dev_keeps_it': PCFG,
+    'planner_repair_reclones_a_missing_brain_clone_and_refuses_a_foreign_path': PCFG,
+    'refresh_asks_the_remote_for_the_default_branch_when_origin_head_is_missing': PCFG,
+    'refresh_does_not_hang_on_a_remote_that_never_answers_the_default_branch_question': PCFG,
+    'refresh_leaves_no_transport_helper_behind_when_the_remote_stays_silent': PCFG,
+    'planner_repair_that_refuses_the_brain_clone_changes_nothing': PCFG,
+    'planner_repair_reports_a_failing_brain_clone_as_one_error_line': PCFG,
+    'planner_repair_reclone_with_a_different_identity_exits_1': PCFG,
+    'planner_repair_never_writes_through_a_link_into_the_main_clone': PCFG,
     'planner_settings_lose_the_env_block': PCFG, 'planner_create_and_repair_store_the_roots_in_the_brain_clone': PCFG,
     'the_planner_clone_resolves_its_root_with_only_brain': PCFG,
     'a_brain_that_is_a_folder_of_its_repo_gets_a_whole_repo_clone': dict(PCFG, sub_repo=True),

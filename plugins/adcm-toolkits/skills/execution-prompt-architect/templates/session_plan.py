@@ -31,17 +31,21 @@ Usage:
            the wave's Base branch cell, default main) and rewrite repo
            paths <root>/<repo> <-> <root>/<Session>/<repo> (also relative `<root name>/<repo>`) to the wave's
            session; idempotent; runs under the brain lock; refuses on errors or in implicit mode;
-           never touches closed waves.
+           never touches closed waves; a 🔄 wave whose pending fences all carry a current PLAN line keeps its body lines (the planner's
+           clone also its REBASE line and its SESSION line when that is a ☐ stamp's: its id and cwd, the deps and at most one
+           other wave of the session as waits), so its fp does not move; --stamp notes a held wave whose paths it would have rewritten
+           (they stay until the wave closes): a wave with no or an old PLAN line is stamped as always.
            then `PLAN: <Wave> · <fp>` as the last line of the block (every explicit brain): fp = first 12 hex of the sha256 of the
            wave's pending fence bodies with every stamp-managed line (SESSION, ENV, REBASE, PLAN) removed.
   --claim  phase a's first act (a conflict, exit 3, repeats the whole cycle once; a brain with no upstream commits locally and exits 0
-           with a note): under the brain lock, sync, check (wave exists and is pending, its Session is the caller's
+           with a note, and a stderr line with the `git push -u <origin, the only remote, else <remote>> <branch>` that lets other clones see it when the brain
+           has a remote; on a detached HEAD the line says to check out the brain's branch and run the same --claim again): under the brain lock, sync, check (wave exists and is pending, its Session is the caller's
            (--session, else inferred as status-digest does), its waits are closed, --plan equals the current fp: required in an
            explicit brain), flip ☐ -> 🔄 in the Status cell of task.md and execute.md section 5 and commit + push just that flip (HEAD's text of
            each file plus the flip: another session's uncommitted hunk in the same file is never committed and stays in the tree, staged if it was;
            a wave with no row or no prompt in HEAD is refused, 6, with the line to `brain-lock commit --push` the plan first; --publish stays whole-file);
            brain_lock re-runs the checks on the synced tree before the push (a re-plan in between fails the claim). Already 🔄
-           and the caller's: exit 0 `already claimed`. A failed claim leaves nothing flipped (the inverse edit, never a checkout).
+           and the caller's, this call committing nothing: exit 0 `already claimed` (`claim ok` when its own commit is in the branch). A failed claim leaves nothing flipped (the inverse edit, never a checkout).
   --add-columns  insert `Session` and `Milestone` before `Depends on` in the wave-map tables of task.md and
            execute.md section 5 that lack them, a `—` in every regular row (a malformed row is skipped with a
            warning naming its line); idempotent; runs under the brain lock.
@@ -49,7 +53,7 @@ Usage:
            --check clean, no stale PLAN line, a CLAIM step in every pending phase-a prompt, plan-audit sealed and current, no changed or
            untracked file under the docs dir left out of PATHS (all 1), then the wave-level diff of the working tree against HEAD (+ added ~ changed: wave-map
            row, prompt fp or detailed-plan section · - removed); a changed or removed wave that is not ☐ at HEAD is refused (7) before
-           any edit (a wave with a handoff, plan_audit.started_waves, counts as taken even while it is ☐); one row is appended to plan-changes.md beside task.md (time · planner · `+W21 ~W14 -W16` · message) and
+           any edit (a wave with a handoff, plan_audit.started_waves, counts as taken even while it is ☐); one row is appended to plan-changes.md beside task.md (time · planner · `+W21 ~W14 -W16` · message; a wave that ends as the upstream has it is left out) and
            PATHS + plan-changes.md are committed and pushed under the brain lock, the synced tree re-checked before the push
            (brain-lock --verify): a touched wave claimed or closed upstream fails it. 3 conflict · 4 a touched wave was claimed or
            closed or handed off upstream: the row is removed by the inverse edit, the working edits stay, ONE line gives the recovery.
@@ -91,6 +95,7 @@ try:
 except ImportError:
     brain_lock = None
 LOCK_TIMEOUT = brain_lock.LockTimeout if brain_lock else ()
+GENV = brain_lock.GIT_ENV if brain_lock else None  # git without GIT_*_PATHSPECS: the brain's hooks see stock pathspec rules
 try:
     import plan_audit  # noqa: E402
 except ImportError:
@@ -1075,11 +1080,11 @@ def env_line(s, root_path):
         tilde(os.path.join(root_path, s['id'], '.session-env')), e['dev'], e['dev_shift'], e['stack_shift'])
 
 
-def restamp(body, w, s, own, ses, repos, path_rx, warns, line3=None, rebase=None):
+def restamp(body, w, s, own, ses, repos, path_rx, warns, line3=None, rebase=None, paths=True, keep=None):
     """The fence body with the SESSION line as its 2nd line, the ENV line (`line3`, own sessions only) and the REBASE
     line (`rebase`, the wave's REBASE text in plans of two or more sessions) right after it, and the session's repo paths pointing at its
     clone: `<root>/<Session>/<repo>` for an own workspace, `<root>/<repo>` for main (absolute, ~ and relative
-    `<root name>/` forms)."""
+    `<root name>/` forms); with `paths` False the body lines are left as they are, `keep` is a SESSION line to write as it is."""
     def fix(m):
         seg1, seg2 = m.group(2), m.group(3)
         if seg1 in ses:
@@ -1094,8 +1099,8 @@ def restamp(body, w, s, own, ses, repos, path_rx, warns, line3=None, rebase=None
             return m.group(0)
         out = m.group(1) + '/' + (s['id'] + '/' if own else '') + repo
         return out + ('/' + tail if tail else '')
-    new = [ln if stamped(ln) else path_rx.sub(fix, ln) for ln in body]
-    line2 = 'SESSION: %s · cwd %s · waits %s' % (s['id'], w['cwd'], ', '.join(w['waits']) or '—')
+    new = [ln if stamped(ln) or not paths else path_rx.sub(fix, ln) for ln in body]
+    line2 = keep or 'SESSION: %s · cwd %s · waits %s' % (s['id'], w['cwd'], ', '.join(w['waits']) or '—')
     j = 1
     while j < len(new) and stamped(new[j]):  # the old stamp block: SESSION, ENV, REBASE
         j += 1
@@ -1108,6 +1113,29 @@ def fence_fp(bodies):
     never changes it, so the PLAN line it writes is itself stable."""
     text = '\n--\n'.join('\n'.join(l for l in b if not stamped(l)) for b in bodies)
     return hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]
+
+
+def held_waves(lines, spans, wave):
+    """Waves in progress (🔄) whose pending fences all carry a PLAN line with the fp of their current text: --stamp leaves their
+    body lines as they are, so the fp the planner's --publish compares does not move for a wave nobody re-planned."""
+    bodies = {}
+    for o, c, wid in spans:
+        bodies.setdefault(wid, []).append(lines[o + 1:c])
+    return {wid for wid, b in bodies.items() if wave[wid]['status'] == '🔄' and all(
+        any((m := PLAN_LINE.match(ln)) and m.group(1) == wid and m.group(2) == fence_fp(b) for ln in body) for body in b)}
+
+
+def kept_session_line(body, w, s, wave):
+    """The SESSION line of a 🔄 wave's fence when it is the one a ☐ stamp left: this id and cwd, the waits the deps list followed by at
+    most one other wave of the same session (a 🔄 wave waits only for its deps; the extra wave is what the claim dropped), else None."""
+    head = 'SESSION: %s · cwd %s · waits ' % (s['id'], w['cwd'])
+    for ln in body:
+        if ln.startswith(head):
+            waits = [x for x in ln[len(head):].split(', ') if x != '—']
+            extra = waits[len(w['deps']):]
+            same = len(extra) <= 1 and all(x != w['id'] and x in wave and wave[x]['session'] == w['session'] for x in extra)
+            return ln if sorted(waits[:len(w['deps'])]) == sorted(w['deps']) and same else None  # the deps as a set: a moved row reorders them
+    return None
 
 
 def stamp(plan, workspace, brain, module, root_path):
@@ -1139,12 +1167,25 @@ def stamp(plan, workspace, brain, module, root_path):
     if unclosed:
         return None, None, ['unclosed prompt fence at line %s of execute.md' % ', '.join(map(str, unclosed))]
     warns, changed, news = [], 0, []
+    held, noted = held_waves(lines, spans, wave), set()
+    pl = plan.get('planner')
+    mine = bool(pl and os.path.realpath(brain) == os.path.realpath(os.path.expanduser(pl['brain'])))
     for o, c, wid in spans:
         w = wave[wid]
         s = ses[w['session']]
         own = workspace.get(s['id']) != 'main'
+        rebase = REBASE_LINE % bases.get(wid, 'main') if len(plan['sessions']) >= 2 else None
+        keep = None
+        if wid in held:
+            probe = restamp(lines[o + 1:c], w, s, own, ses, repos, path_rx, [])
+            if wid not in noted and [x for x in probe if not stamped(x)] != [x for x in lines[o + 1:c] if not stamped(x)]:
+                noted.add(wid)
+                warns.append('%s is in progress: its prompt keeps the old repo paths until it closes' % wid)
+        if wid in held and mine:  # the planner's clone leaves the REBASE line of such a fence as it is (absent stays absent), and its
+            rebase = next((ln for ln in lines[o + 1:c] if REBASE_RX.match(ln)), None)  # SESSION line when a ☐ stamp left it
+            keep = kept_session_line(lines[o + 1:c], w, s, wave)
         news.append(restamp(lines[o + 1:c], w, s, own, ses, repos, path_rx, warns, env_line(s, root_path) if own else None,
-                            REBASE_LINE % bases.get(wid, 'main') if len(plan['sessions']) >= 2 else None))
+                            rebase, wid not in held, keep))
     fps = {wid: fence_fp([n for (_, _, x), n in zip(spans, news) if x == wid]) for _, _, wid in spans}
     for (o, c, wid), new in reversed(list(zip(spans, news))):
         j = 1
@@ -1318,7 +1359,7 @@ def undo_flips(base, wid, files):
 
 def verify_command(brain, module, root, wid, session, fp_arg):
     """The claim checks re-run against the synced tree (brain_lock runs it with cwd and ADCM_BRAIN_SYNCED_TREE = that tree)."""
-    top = subprocess.run(['git', '-C', brain, 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+    top = subprocess.run(['git', '-C', brain, 'rev-parse', '--show-toplevel'], capture_output=True, text=True, env=GENV).stdout.strip()
     rel = os.path.relpath(os.path.realpath(brain), os.path.realpath(top)) if top else '.'
     where = '"$ADCM_BRAIN_SYNCED_TREE"' + ('' if rel == '.' else '/' + shlex.quote(rel))
     args = ['--module', module] if module else []
@@ -1335,7 +1376,7 @@ def held_behind(brain, base, files):
         return ''
     top = brain_lock.repo_paths(brain)[0]
     mine = {os.path.relpath(os.path.join(os.path.realpath(base), n), os.path.realpath(top)): n for n in files}
-    moved = set(subprocess.run(['git', '-C', top, 'diff', '--name-only', 'HEAD', up[2]], capture_output=True, text=True).stdout.split())
+    moved = set(subprocess.run(['git', '-C', top, 'diff', '--name-only', 'HEAD', up[2]], capture_output=True, text=True, env=GENV).stdout.split())
     held = [mine[p] for p in mine if p in moved and p in brain_lock.dirty_paths(brain)]
     return '' if not held else ('; %s has an uncommitted edit that blocked the sync (behind:): commit or drop that edit first, then re-run'
                                 % ', '.join(held))
@@ -1422,9 +1463,19 @@ def run_claim(brain, module, root_override, wid, fp_arg, session_arg, verify_onl
                            '--brain %s --prompt %s:a` for the fresh prompt' % (wid, rc, tilde(brain), wid))
         if rc:
             return say(rc, 'claim of wave %s committed but not pushed (offline?): run the same --claim again to push it' % wid)
-        if flipped and pushed and not subprocess.run(['git', '-C', brain, 'log', '--format=%H', '--grep=claim-id: ' + nonce, head + '..HEAD'],
-                                                     capture_output=True, text=True).stdout.strip():
-            msg = 'already claimed'  # our commit was dropped as already upstream
+        own = subprocess.run(['git', '-C', brain, 'log', '--format=%H', '--grep=claim-id: ' + nonce, head + '..HEAD'],
+                             capture_output=True, text=True, env=GENV).stdout.strip()
+        msg = 'claim ok' if own else 'already claimed'  # no commit of ours: the claim was already in the branch, or dropped as already upstream
+        if not pushed:
+            remote = subprocess.run(['git', '-C', brain, 'remote'], capture_output=True, text=True, env=GENV).stdout.split()
+            branch = subprocess.run(['git', '-C', brain, 'branch', '--show-current'], capture_output=True, text=True, env=GENV).stdout.strip()
+            if remote and branch:
+                name = 'origin' if 'origin' in remote else remote[0] if len(remote) == 1 else '<remote>'
+                print('session-plan: other clones cannot see this claim: git -C %s push -u %s %s' % (shlex.quote(brain), name, branch),
+                      file=sys.stderr)
+            elif remote:
+                print('session-plan: other clones cannot see this claim, HEAD is detached: check out the brain\'s branch and run the same '
+                      '--claim again', file=sys.stderr)
         return say(0, '%s: wave %s · %s%s' % (msg, wid, session, '' if pushed else ' (no upstream: committed locally, nothing pushed)'))
 
     def go():
@@ -1539,7 +1590,7 @@ def taken_label(*facts):
 def ref_facts(brain, module, root, ref):
     """wave_facts of the plan files as they are at git ref `ref` (a copy in a temp folder)."""
     import tempfile
-    top = subprocess.run(['git', '-C', brain, 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+    top = subprocess.run(['git', '-C', brain, 'rev-parse', '--show-toplevel'], capture_output=True, text=True, env=GENV).stdout.strip()
     rel = os.path.relpath(os.path.realpath(brain), os.path.realpath(top))
     mod = (module or '').strip('/')
     with tempfile.TemporaryDirectory(prefix='session-plan-ref-') as tmp:
@@ -1547,14 +1598,14 @@ def ref_facts(brain, module, root, ref):
         os.makedirs(os.path.join(dest, mod) if mod else dest)
         for name in PLAN_FILES:
             path = '/'.join(x for x in (rel if rel != '.' else '', mod, name) if x)
-            p = subprocess.run(['git', '-C', brain, 'show', '%s:%s' % (ref, path)], capture_output=True)
+            p = subprocess.run(['git', '-C', brain, 'show', '%s:%s' % (ref, path)], capture_output=True, env=GENV)
             if p.returncode == 0:
                 with open(os.path.join(dest, mod, name), 'wb') as fh:
                     fh.write(p.stdout)
         hdir = '/'.join(x for x in (rel if rel != '.' else '', mod, 'handoffs') if x)  # the handoffs say which waves were started
         for path in subprocess.run(['git', '-C', brain, 'ls-tree', '-r', '--name-only', '--full-tree', ref, '--', hdir],
-                                   capture_output=True, text=True).stdout.split('\n'):
-            p = subprocess.run(['git', '-C', brain, 'show', '%s:%s' % (ref, path)], capture_output=True) if path else None
+                                   capture_output=True, text=True, env=GENV).stdout.split('\n'):
+            p = subprocess.run(['git', '-C', brain, 'show', '%s:%s' % (ref, path)], capture_output=True, env=GENV) if path else None
             if p is not None and p.returncode == 0:
                 target = os.path.join(dest, mod, 'handoffs', os.path.basename(path))
                 os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -1565,7 +1616,7 @@ def ref_facts(brain, module, root, ref):
 
 def publish_verify_command(brain, module, root, touched):
     """The re-check run by brain_lock on the synced tree: no error in the plan and every touched wave still ☐ upstream."""
-    top = subprocess.run(['git', '-C', brain, 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+    top = subprocess.run(['git', '-C', brain, 'rev-parse', '--show-toplevel'], capture_output=True, text=True, env=GENV).stdout.strip()
     rel = os.path.relpath(os.path.realpath(brain), os.path.realpath(top)) if top else '.'
     where = '"$ADCM_BRAIN_SYNCED_TREE"' + ('' if rel == '.' else '/' + shlex.quote(rel))
     args = ['--module', module] if module else []
@@ -1714,7 +1765,9 @@ def run_publish(brain, module, root_override, msg, msg_file, paths):
             return say(1, 'refusing to publish: changed or untracked files under the docs dir are not in PATHS: %s: PATHS must hold every '
                        'file you changed or created (plan-audit writes qa/plan-audit.md, the seal); add them or discard them'
                        % ', '.join(left))
-        summary = ' '.join(['+' + w for w in added] + ['~' + w for w in changed] + ['-' + w for w in removed]) or '—'
+        final = lambda w: bool(up) and w in work and w in upf and not differs(upf[w], work[w])  # as upstream has it: nothing to report
+        summary = ' '.join(['+' + w for w in added if not final(w)] + ['~' + w for w in changed if not final(w)]
+                           + ['-' + w for w in removed if not up or w in upf]) or '—'
         first = text.strip().split('\n')[0].replace('|', '/')
         row = '| %s | %s | %s | %s |' % (datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
                                          pl['name'], summary, first)

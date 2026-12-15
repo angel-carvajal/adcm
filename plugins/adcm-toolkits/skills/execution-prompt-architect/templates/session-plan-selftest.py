@@ -728,7 +728,7 @@ def t_stamp_plan_read_inside_the_lock(env):
         th.start()
         th.join(0.8)
         txt = open(ex, encoding='utf-8').read().replace('| Acme-Quoter | Quoter engine | acme-api | own |',
-                                                        '| Acme-Quoter | Quoter engine | acme-api | main |')
+                                                        '| Acme-Quoter | Quoter engine | — | own |')
         txt = txt.replace('| Acme-Base | Boilerplate | acme-api, acme-web | main |', '| Acme-Base | Boilerplate | acme-api, acme-web | — |')
         open(ex, 'w', encoding='utf-8').write(txt)  # a replan lands while the stamp waits for the lock
     th.join(20)
@@ -1220,9 +1220,10 @@ def gitify(env, brain):
     return remote, other
 
 
-def claim(env, brain, *args, cwd=None, path=None):
+def claim(env, brain, *args, cwd=None, path=None, extra=None):
     run_env = {'PATH': path or os.environ.get('PATH', ''), 'HOME': env.home}
     run_env.update(GIT_ID)
+    run_env.update(extra or {})
     p = subprocess.run([sys.executable, '-B', env.script, '--brain', brain] + list(args), capture_output=True, text=True,
                        env=run_env, cwd=cwd)
     return p.returncode, p.stdout, p.stderr
@@ -1301,6 +1302,371 @@ def t_plan_line_removed_when_the_wave_closes(env):
     edit_text(brain, 'task.md', '| ☐ | **W5**', '| ✅ | **W5**')
     need(env.run(brain, '--stamp')[0] == 0, 're-stamp')
     need(not any(l.startswith(('PLAN:', 'SESSION:')) for l in fence_lines(read_text(brain, 'execute.md'), 'W5')), 'closed wave lost its stamp lines')
+
+
+def body_of(lines):
+    return [l for l in lines if not l.startswith(('SESSION:', 'ENV:', 'REBASE:', 'PLAN:'))]
+
+
+@case
+def t_stamp_keeps_the_body_of_an_in_progress_wave_with_a_current_plan_line(env):
+    """A new repo of the session makes `--stamp` rewrite paths; a wave already in progress whose PLAN line is current keeps its text
+    (its fp, so the planner's --publish is not refused for it), one with no or an old PLAN line is stamped as before."""
+    brain = stamped_brain(env)
+    root = os.path.join(env.root, 'projects')
+    fp, before = plan_of(brain, 'W2')
+    edit_text(brain, 'task.md', '| ☐ | **W2**', '| 🔄 | **W2**')
+    edit_text(brain, 'execute.md', '| Acme-Quoter | Quoter engine | acme-api | own |', '| Acme-Quoter | Quoter engine | acme-api, acme-web | own |')
+    kept = read_text(brain, 'execute.md')
+    code, out, err = env.run(brain, '--stamp')
+    need(code == 0, 'stamp: %s %s' % (out, err))
+    fp2, after = plan_of(brain, 'W2')
+    need(fp2 == fp and body_of(after) == body_of(before) and 'work in %s/acme-web/src' % root in after, 'W2 text moved: %r' % after)
+    need('PLAN line out of date' not in env.run(brain, '--check')[1], 'check warns about what stamp left')
+    edit_text(brain, 'execute.md', 'PLAN: W2 · ' + fp, 'PLAN: W2 · ' + '0' * 12)  # an out-of-date PLAN line: stamped as today
+    need(env.run(brain, '--stamp')[0] == 0, 'stamp 2')
+    need('work in %s/Acme-Quoter/acme-web/src' % root in plan_of(brain, 'W2')[1], 'an old PLAN line is rewritten: %r' % plan_of(brain, 'W2')[1])
+    edit_text(brain, 'execute.md', 'PLAN: W3 · ' + plan_of(brain, 'W3')[0] + '\n', '')
+    edit_text(brain, 'task.md', '| ☐ | **W3**', '| 🔄 | **W3**')
+    edit_text(brain, 'execute.md', 'old %s/Acme-Quoter/acme-api stays' % root, 'old %s/acme-web stays' % root)
+    need(env.run(brain, '--stamp')[0] == 0 and 'old %s/Acme-Quoter/acme-web stays' % root in fence_lines(read_text(brain, 'execute.md'), 'W3'),
+         'no PLAN line: stamped as today')
+
+
+@case
+def t_publish_after_a_second_session_is_added_keeps_an_in_progress_wave(env):
+    """Adding a session puts a REBASE line into every fence: in the planner's clone an in-progress wave keeps its fence, so
+    the publish is not refused (exit 7) for a wave nobody re-planned."""
+    solo = [w[:2] + ('Acme-Base',) + w[3:] for w in WAVES]
+    brain, other, pb, root = planner_setup(env, sessions=[SESSIONS[0], PLANNER_ROW], waves=solo)
+    for w in ('W2', 'W3'):  # the earlier waves of the session merge, then the dev claims W4 (no stamp after the claim)
+        edit_text(brain, 'task.md', '| ☐ | **%s**' % w, '| ✅ | **%s**' % w)
+    git(brain, 'commit', '-qam', 'W2, W3 merged')
+    git(brain, 'push', '-q')
+    code, out, err = claim(env, brain, '--claim', 'W4', '--plan', plan_of(brain, 'W4')[0], '--session', 'Acme-Base')
+    need(code == 0 and 'claim ok' in out, 'the dev claims W4: %d %s %s' % (code, out, err))
+    git(pb, 'pull', '-q')
+    before = fence_lines(read_text(pb, 'execute.md'), 'W4')
+    need(not any(l.startswith('REBASE:') for l in before), 'fixture: one session, no REBASE line')
+    edit_text(pb, 'execute.md', W_PLAN, '| Acme-Docs | Docs lane | — | — | — |\n' + W_PLAN)
+    restamp_planner(env, pb, root)
+    after = fence_lines(read_text(pb, 'execute.md'), 'W4')
+    need(not any(l.startswith('REBASE:') for l in after) and any(l.startswith('REBASE:') for l in fence_lines(read_text(pb, 'execute.md'), 'W6')),
+         'the planner clone keeps the in-progress fence as it is, the pending ones get the line: %r' % after[:4])
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'second session', '--', AUDIT, 'execute.md')
+    need(code == 0, 'publish: %d %s %s' % (code, out, err))
+    # in the shared brain the line is stamped as today
+    need(claim(env, brain, '--stamp')[0] == 0, 'stamp in the shared brain')
+
+
+ENV_TABLE = ('\n### Session environment\n\n| Session | Dev | Dev shift | Stack shift | Project id |\n|---|---|---|---|---|\n'
+             '| Acme-Base | 1 | 0 | 0 | — |\n| Acme-Quoter | 2 | 10 | 100 | acme-quoter |\n| Acme-Docs | 3 | 20 | 200 | acme-docs |\n')
+
+
+def claimed_wave_setup(env, with_env=False, **kw):
+    """Planner setup where W3 (Acme-Quoter, deps W1) follows W2 of its session, which is stamped as pending and then closes; a dev
+    claims W3 with a plain --claim (no stamp after it) and the planner clone pulls. Returns (brain, pb, root, W3's fence)."""
+    brain, other, pb, root = planner_setup(env, **kw)
+    edit_text(brain, 'task.md', '| ☐ | **W2**', '| ✅ | **W2**')
+    if with_env:  # the session environment rows (and what they need) arrive with the plan, as ENV lines in the fences
+        edit_text(brain, 'execute.md', '\n### Milestones', ENV_TABLE + '\n### Milestones')
+        edit_text(brain, 'execute.md', '\n> **Max sessions:**', '\n> **Env census:** 12 hits · 4 files · stack none · 2026-12-01\n> **Max sessions:**')
+        c = claim(env, brain, '--root', root, '--stamp')
+        need(c[0] == 0, 'stamp with the env rows: %s %s' % c[1:])
+    git(brain, 'commit', '-qam', 'W2 merged')
+    git(brain, 'push', '-q')
+    cwd = os.path.join(root, 'Acme-Quoter')
+    os.makedirs(cwd)
+    code, out, err = claim(env, brain, '--claim', 'W3', '--plan', plan_of(brain, 'W3')[0], cwd=cwd)
+    need(code == 0 and 'claim ok' in out, 'the dev claims W3: %d %s %s' % (code, out, err))
+    git(pb, 'pull', '-q')
+    return brain, pb, root, fence_lines(read_text(pb, 'execute.md'), 'W3')
+
+
+@case
+def t_publish_after_a_plain_claim_keeps_the_session_line_of_the_wave(env):
+    """A claim drops the previous wave of the session from the waits (the stamp writes the line of a ☐ wave): the planner's --stamp
+    must not move that SESSION line, the publish of another wave is not refused (exit 7)."""
+    brain, pb, root, before = claimed_wave_setup(env)
+    need(any(l.startswith('SESSION:') and l.endswith('waits W1, W2') for l in before), 'fixture: the line is the one written for a ☐ wave: %r' % before[:3])
+    edit_text(pb, 'execute.md', 'brain only %s/Acme-Docs/acme-api untouched' % root, 'brain only %s/Acme-Docs/acme-api untouched, more' % root)  # W5
+    restamp_planner(env, pb, root)
+    need(fence_lines(read_text(pb, 'execute.md'), 'W3') == before, 'W3 fence moved: %r' % fence_lines(read_text(pb, 'execute.md'), 'W3'))
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'replan W5', '--', AUDIT, 'execute.md')
+    need(code == 0 and 'published ~W5' in out, 'publish: %d %s %s' % (code, out, err))
+
+
+def add_wave_in_session(pb, root, wid, ses, ms, deps, before=None):
+    """The planner adds a ☐ wave of session `ses` (+ a phase-a fence) to both maps: last, or just above wave `before`."""
+    row_t = '| ☐ | **%s** | T-%s-1 | — | acme-ctx | main | %s | %s | %s |\n' % (wid, wid, ses, ms, deps)
+    row_e = '| **%s** | T-%s-1 | — | acme-ctx | main | %s | %s | %s |\n' % (wid, wid, ses, ms, deps)
+    t, e = read_text(pb, 'task.md'), read_text(pb, 'execute.md')
+    if before:
+        i = t.rindex('\n', 0, t.index('| **%s** |' % before)) + 1
+        t = t[:i] + row_t + t[i:]
+        j = e.index('| **%s** |' % before)
+        e = e[:j] + row_e + e[j:]
+    else:
+        i = t.index('\n## Logbook')
+        t = t[:i].rstrip('\n') + '\n' + row_t.rstrip('\n') + t[i:]
+        j = e.index('\n\n### Sessions')
+        e = e[:j].rstrip('\n') + '\n' + row_e.rstrip('\n') + e[j:]
+    e += '\n' + prompt(wid, 'a', 'cd %s/acme-api\nnew work' % root, claim=True)
+    open(os.path.join(pb, 'task.md'), 'w', encoding='utf-8').write(t)
+    open(os.path.join(pb, 'execute.md'), 'w', encoding='utf-8').write(e)
+
+
+def publish_keeps_w3(env, pb, root, before, paths=('execute.md',)):
+    restamp_planner(env, pb, root)
+    need(fence_lines(read_text(pb, 'execute.md'), 'W3') == before, 'W3 fence moved: %r' % fence_lines(read_text(pb, 'execute.md'), 'W3'))
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'replan', '--', AUDIT, *paths)
+    need(code == 0, 'publish: %d %s %s' % (code, out, err))
+
+
+@case
+def t_publish_keeps_the_session_line_when_map_order_differs_from_milestone_order(env):
+    """W3 sits above W2 in the map but W2 (H1) is scheduled before W3 (H2): the kept line is not rebuilt from either order."""
+    waves = [WAVES[0], WAVES[2], WAVES[1]] + WAVES[3:]
+    brain, pb, root, before = claimed_wave_setup(env, waves=waves)
+    need(any(l.startswith('SESSION:') and l.endswith('waits W1, W2') for l in before), 'fixture: %r' % before[:3])
+    edit_text(pb, 'execute.md', 'brain only %s/Acme-Docs/acme-api untouched' % root, 'brain only %s/Acme-Docs/acme-api untouched, more' % root)
+    publish_keeps_w3(env, pb, root, before)
+
+
+@case
+def t_publish_keeps_the_session_line_when_a_wave_is_added_before_the_claimed_one(env):
+    brain, pb, root, before = claimed_wave_setup(env)
+    add_wave_in_session(pb, root, 'W7', 'Acme-Quoter', 'H2', '—', before='W3')
+    publish_keeps_w3(env, pb, root, before, paths=('task.md', 'execute.md'))
+
+
+def move_row_above(pb, name, wid, above):
+    """The planner moves the map row of wave `wid` just above the row of wave `above` (task.md or execute.md)."""
+    ls = read_text(pb, name).split('\n')
+    row = ls.pop(next(k for k, l in enumerate(ls) if l.startswith('|') and '**%s**' % wid in l))
+    ls.insert(next(k for k, l in enumerate(ls) if l.startswith('|') and '**%s**' % above in l), row)
+    open(os.path.join(pb, name), 'w', encoding='utf-8').write('\n'.join(ls))
+
+
+@case
+def t_publish_keeps_the_session_line_when_the_row_of_a_closed_dep_moves(env):
+    """W3 depends on W1, W4 (both closed); the planner moves W4's row above W1's: the deps change order, not content, so the kept
+    line stays. A really different dep list is refused (t_publish_refuses_new_deps_of_a_claimed_wave)."""
+    waves = [WAVES[0], WAVES[1], ('W3', '☐', 'Acme-Quoter', 'H2', 'W1, W4', 2), ('W4', '✅', 'Acme-Base', 'H2', 'W1', 1)] + WAVES[4:]
+    brain, pb, root, before = claimed_wave_setup(env, waves=waves)
+    need(any(l.startswith('SESSION:') and l.endswith('waits W1, W4, W2') for l in before), 'fixture: the line is the one the claim left: %r' % before[:3])
+    move_row_above(pb, 'task.md', 'W4', 'W1')
+    move_row_above(pb, 'execute.md', 'W4', 'W1')
+    edit_text(pb, 'execute.md', 'brain only %s/Acme-Docs/acme-api untouched' % root, 'brain only %s/Acme-Docs/acme-api untouched, more' % root)
+    publish_keeps_w3(env, pb, root, before, paths=('task.md', 'execute.md'))
+
+
+@case
+def t_stamp_refreshes_the_session_line_when_the_extra_wait_is_of_another_session(env):
+    """Only one more wave of the wave's own session after its deps is the leftover of the ☐ stamp: W4 is Acme-Base's."""
+    brain, pb, root, before = claimed_wave_setup(env)
+    edit_text(pb, 'execute.md', 'waits W1, W2', 'waits W1, W4')
+    restamp_planner(env, pb, root)
+    line = [l for l in fence_lines(read_text(pb, 'execute.md'), 'W3') if l.startswith('SESSION:')][0]
+    need(line.endswith('waits W1'), 'the line is refreshed to the deps: %r' % line)
+
+
+PLAIN_S7 = s7_text
+
+
+def s7_with_web(root, claim=False):
+    r = os.path.join(root, 'projects')
+    return PLAIN_S7(root, claim).replace('old %s/Acme-Docs/acme-api stays' % r, 'old %s/Acme-Docs/acme-api stays\nalso %s/acme-web/x' % (r, r))
+
+
+@case
+def t_stamp_says_a_held_wave_keeps_old_paths_only_when_they_would_change(env):
+    globals()['s7_text'] = s7_with_web
+    try:
+        brain, pb, root, before = claimed_wave_setup(env)
+    finally:
+        globals()['s7_text'] = PLAIN_S7
+    code, out, err = claim(env, pb, '--root', root, '--stamp')
+    need(code == 0 and 'in progress' not in out, 'nothing would change, no note: %d %s %s' % (code, out, err))
+    edit_text(pb, 'execute.md', '| Acme-Quoter | Quoter engine | acme-api | own |', '| Acme-Quoter | Quoter engine | acme-api, acme-web | own |')
+    code, out, err = claim(env, pb, '--root', root, '--stamp')
+    notes = [l for l in out.split('\n') if 'in progress' in l]
+    need(code == 0 and len(notes) == 1 and 'W3' in notes[0] and 'until it closes' in notes[0], 'one note for W3: %d %s %s' % (code, out, err))
+    web = lambda ls: [l for l in ls if 'acme-web/x' in l]
+    need(web(fence_lines(read_text(pb, 'execute.md'), 'W3')) == web(before), 'the held body keeps its old paths')
+
+
+@case
+def t_publish_after_a_plain_claim_in_a_module_brain(env):
+    """The same flow as the plain-claim publish, the plan living in <brain>/mod-a: every command carries --module."""
+    brain = make(env.root, sessions=PLANNER_SESSIONS, s7=s7_text(env.root, True))
+    mod = os.path.join(brain, 'mod-a')
+    os.makedirs(os.path.join(mod, 'qa'))
+    for f in ('task.md', 'execute.md', 'timeframe-plan.md'):
+        shutil.move(os.path.join(brain, f), os.path.join(mod, f))
+    edit_text(mod, 'task.md', '| ☐ | **W2**', '| ✅ | **W2**')
+    need(claim(env, brain, '--module', 'mod-a', '--stamp')[0] == 0, 'stamp')
+    open(os.path.join(mod, AUDIT), 'w', encoding='utf-8').write('PLAN-AUDIT: PASS · contradictions 0 · open 0\n\n| id | A | B |\n')
+    remote, other = gitify(env, brain)
+    root = os.path.join(env.root, 'projects')
+    pb = os.path.join(root, 'Acme-Planner', 'ai-brain')
+    os.makedirs(os.path.dirname(pb))
+    subprocess.run(['git', 'clone', '-q', remote, pb], check=True, capture_output=True, env=dict(os.environ, **GIT_ID))
+    git_config_root(pb, root, env.root)
+    pm = os.path.join(pb, 'mod-a')
+    cwd = os.path.join(root, 'Acme-Quoter')
+    os.makedirs(cwd)
+    code, out, err = claim(env, brain, '--module', 'mod-a', '--claim', 'W3', '--plan', plan_of(mod, 'W3')[0], cwd=cwd)
+    need(code == 0 and 'claim ok' in out, 'the dev claims W3: %d %s %s' % (code, out, err))
+    git(pb, 'pull', '-q')
+    before = fence_lines(read_text(pm, 'execute.md'), 'W3')
+    edit_text(pm, 'execute.md', 'brain only %s/Acme-Docs/acme-api untouched' % root, 'brain only %s/Acme-Docs/acme-api untouched, more' % root)
+    need(claim(env, pb, '--module', 'mod-a', '--root', root, '--stamp')[0] == 0, 'planner stamp')
+    need(fence_lines(read_text(pm, 'execute.md'), 'W3') == before, 'W3 fence moved')
+    seal_dir(env, pm)
+    code, out, err = claim(env, pb, '--module', 'mod-a', '--root', root, '--publish', '-m', 'replan W5', '--', 'mod-a/' + AUDIT,
+                           'mod-a/execute.md')
+    need(code == 0 and 'published ~W5' in out, 'publish: %d %s %s' % (code, out, err))
+
+
+def refused_change(env, what):
+    """A real change of the claimed wave W3 (not the claim's own SESSION line) still ends in exit 7."""
+    brain, pb, root, before = claimed_wave_setup(env, with_env=what == 'env')
+    if what == 'env':
+        need(any(l.startswith('ENV:') for l in before), 'fixture: the fence has an ENV line: %r' % before[:4])
+    edit = {'cwd': None,
+            'deps': ('| **W3** | T-W3-1 | — | acme-ctx | main | Acme-Quoter | H2 | W1 |', '| **W3** | T-W3-1 | — | acme-ctx | main | Acme-Quoter | H2 | W1, W4 |'),
+            'env': ('| Acme-Quoter | 2 | 10 | 100 | acme-quoter |', '| Acme-Quoter | 2 | 11 | 100 | acme-quoter |')}[what]
+    if what == 'cwd':  # the wave moves to a session with another folder
+        edit_text(pb, 'task.md', '| main | Acme-Quoter | H2 | W1 |', '| main | Acme-Docs | H2 | W1 |')
+        edit_text(pb, 'execute.md', '| main | Acme-Quoter | H2 | W1 |', '| main | Acme-Docs | H2 | W1 |')
+    else:
+        edit_text(pb, 'execute.md', *edit)
+    restamp_planner(env, pb, root)
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'change ' + what, '--', AUDIT, 'execute.md')
+    need(code == 7 and 'wave W3 is 🔄' in err, '%s: expected exit 7, got %d %s %s' % (what, code, out, err))
+
+
+@case
+def t_publish_refuses_a_new_cwd_of_a_claimed_wave(env):
+    refused_change(env, 'cwd')
+
+
+@case
+def t_publish_refuses_new_deps_of_a_claimed_wave(env):
+    refused_change(env, 'deps')
+
+
+@case
+def t_publish_refuses_a_new_environment_of_a_claimed_wave(env):
+    refused_change(env, 'env')
+
+
+@case
+def t_claim_that_commits_a_hand_flipped_row_says_claim_ok(env):
+    """The row was flipped to 🔄 by hand while HEAD still has ☐: the claim commits the flip, so it is a claim ok, not `already claimed`."""
+    brain = stamped_brain(env)
+    fp = plan_of(brain, 'W2')[0]
+    remote, other = gitify(env, brain)
+    edit_text(brain, 'task.md', '| ☐ | **W2**', '| 🔄 | **W2**')
+    cwd = os.path.join(env.root, 'projects', 'Acme-Quoter')
+    os.makedirs(cwd)
+    code, out, err = claim(env, brain, '--claim', 'W2', '--plan', fp, cwd=cwd)
+    need(code == 0 and 'claim ok: wave W2' in out and 'already claimed' not in out, 'hand flip: %d %s %s' % (code, out, err))
+    git(other, 'pull', '-q')
+    need(glyph_of_wave(other, 'W2') == '🔄', 'our commit is on the remote')
+    code, out, err = claim(env, brain, '--claim', 'W2', '--plan', fp, cwd=cwd)
+    need(code == 0 and 'already claimed' in out, 'a second run commits nothing: %d %s %s' % (code, out, err))
+
+
+@case
+def t_claim_with_a_remote_but_no_tracking_branch_says_how_to_push(env):
+    brain = stamped_brain(env)
+    fp = plan_of(brain, 'W2')[0]
+    gitify(env, brain)
+    git(brain, 'branch', '--unset-upstream')
+    cwd = os.path.join(env.root, 'projects', 'Acme-Quoter')
+    os.makedirs(cwd)
+    code, out, err = claim(env, brain, '--claim', 'W2', '--plan', fp, cwd=cwd)
+    need(code == 0 and glyph_of_wave(brain, 'W2') == '🔄' and 'no upstream' in out + err, 'local claim: %d %s %s' % (code, out, err))
+    need('other clones cannot see this claim: git -C %s push -u origin main' % brain in err, 'the push line: %r' % err)
+
+
+def no_upstream_claim(env, remotes, detach=False):
+    """A stamped brain with `remotes` ({name: url}, replacing origin) and no tracking branch, W2 claimed: (code, out, err)."""
+    brain = stamped_brain(env)
+    fp = plan_of(brain, 'W2')[0]
+    remote, other = gitify(env, brain)
+    git(brain, 'branch', '--unset-upstream')
+    git(brain, 'remote', 'remove', 'origin')
+    for name in remotes:
+        git(brain, 'remote', 'add', name, remote)
+    if detach:
+        git(brain, 'checkout', '-q', '--detach')
+    cwd = os.path.join(env.root, 'projects', 'Acme-Quoter')
+    os.makedirs(cwd)
+    return brain, claim(env, brain, '--claim', 'W2', '--plan', fp, cwd=cwd)
+
+
+@case
+def t_no_tracking_hint_names_origin_among_several_remotes(env):
+    brain, (code, out, err) = no_upstream_claim(env, ['aaa', 'origin'])
+    need(code == 0 and 'push -u origin main' in err, 'origin wins over the alphabetical first: %d %s' % (code, err))
+
+
+@case
+def t_no_tracking_hint_names_the_only_remote(env):
+    brain, (code, out, err) = no_upstream_claim(env, ['upstream'])
+    need(code == 0 and 'push -u upstream main' in err, 'the only remote: %d %s' % (code, err))
+
+
+@case
+def t_no_tracking_hint_leaves_a_placeholder_for_several_remotes_without_origin(env):
+    brain, (code, out, err) = no_upstream_claim(env, ['aaa', 'bbb'])
+    need(code == 0 and 'push -u <remote> main' in err, 'placeholder: %d %s' % (code, err))
+
+
+@case
+def t_no_tracking_hint_on_a_detached_head_says_to_check_out_the_branch(env):
+    brain, (code, out, err) = no_upstream_claim(env, ['origin'], detach=True)
+    lines = [l for l in err.split('\n') if 'other clones cannot see this claim' in l]
+    need(code == 0 and len(lines) == 1 and 'HEAD is detached' in lines[0] and 'check out' in lines[0] and 'same --claim' in lines[0]
+         and 'push -u' not in err, 'detached HEAD: %d %s' % (code, err))
+
+
+@case
+def t_git_calls_never_see_the_pathspec_variables(env):
+    """Every git call of --claim and --publish runs without GIT_*_PATHSPECS, the brain's hooks see stock pathspec rules."""
+    log = os.path.join(env.root, 'git-env.log')
+    shim = os.path.join(env.root, 'bin')
+    os.makedirs(shim)
+    real = shutil.which('git')
+    with open(os.path.join(shim, 'git'), 'w', encoding='utf-8') as fh:
+        fh.write('#!/bin/sh\n[ -n "$GIT_ICASE_PATHSPECS$GIT_GLOB_PATHSPECS$GIT_LITERAL_PATHSPECS$GIT_NOGLOB_PATHSPECS" ] && echo "$*" >> "%s"\nexec "%s" "$@"\n' % (log, real))
+    os.chmod(os.path.join(shim, 'git'), 0o755)
+    path = shim + os.pathsep + os.environ.get('PATH', '')
+    extra = {'GIT_ICASE_PATHSPECS': '1', 'GIT_GLOB_PATHSPECS': '1'}
+    brain, other, pb, root = planner_setup(env)
+    fp = plan_of(brain, 'W2')[0]
+    cwd = os.path.join(root, 'Acme-Quoter')
+    os.makedirs(cwd)
+    code, out, err = claim(env, brain, '--claim', 'W2', '--plan', fp, cwd=cwd, path=path, extra=extra)
+    need(code == 0, 'claim: %d %s %s' % (code, out, err))
+    git(pb, 'pull', '-q')
+    edit_text(pb, 'execute.md', 'brain only %s/Acme-Docs/acme-api untouched' % root, 'brain only %s/Acme-Docs/acme-api untouched, more' % root)  # W5
+    restamp_planner(env, pb, root)
+    code, out, err = claim(env, pb, '--root', root, '--publish', '-m', 'replan W5', '--', AUDIT, 'execute.md', path=path, extra=extra)
+    need(code == 0 and 'published ~W5' in out, 'publish: %d %s %s' % (code, out, err))
+    edit_text(pb, 'execute.md', 'untouched, more', 'untouched, more still')
+    restamp_planner(env, pb, root)
+    code, out, err = claim(env, pb, '--root', root, '--publish', '-m', 'replan W5 again', '--', AUDIT, 'execute.md', path=path,
+                           extra={'GIT_NOGLOB_PATHSPECS': '1'})  # one variable alone
+    need(code == 0 and 'published ~W5' in out, 'publish under NOGLOB alone: %d %s %s' % (code, out, err))
+    git(brain, 'branch', '--unset-upstream')  # a claim with no tracking branch asks git for the remotes and the branch too
+    code, out, err = claim(env, brain, '--claim', 'W4', '--plan', plan_of(brain, 'W4')[0], '--session', 'Acme-Base', path=path, extra=extra)
+    need(code == 0 and 'no upstream' in out and 'push -u' in err, 'no-upstream claim: %d %s %s' % (code, out, err))
+    seen = open(log, encoding='utf-8').read() if os.path.exists(log) else ''
+    need(not seen, 'git calls that saw a pathspec variable: %s' % seen[:400])
 
 
 @case
@@ -1610,11 +1976,11 @@ def git_config_root(pb, root, project):
     git(pb, 'config', 'adcm.projectRoot', project)
 
 
-def planner_setup(env, sessions=None, claim=True, sealed=True, root_line=None, configured=True):
+def planner_setup(env, sessions=None, claim=True, sealed=True, root_line=None, configured=True, **kw):
     """Stamped brain with a planner row, a CLAIM step in every pending prompt and a sealed audit report, its remote, `other` (a
     second clone standing for the shared brain) and the planner's own clone under `<root>/Acme-Planner/ai-brain`; returns
     (main brain, other, planner clone, projects root)."""
-    brain = stamped_brain(env, sessions=PLANNER_SESSIONS if sessions is None else sessions, s7=s7_text(env.root, claim))
+    brain = stamped_brain(env, sessions=PLANNER_SESSIONS if sessions is None else sessions, s7=s7_text(env.root, claim), **kw)
     if root_line:
         edit_text(brain, 'execute.md', '\n> **Max sessions:**', '\n' + root_line + '\n> **Max sessions:**')
     if sealed:
@@ -1699,6 +2065,26 @@ def t_publish_replans_a_pending_wave(env):
     open(os.path.join(pb, 'execute.md'), 'w', encoding='utf-8').write(''.join(l + '\n' for l in e.split('\n') if '**W5**' not in l).rstrip('\n') + '\n')
     code, out, err = pub(env, pb, root, '--publish', '-m', 'drop W5', '--', AUDIT, 'task.md', 'execute.md')
     need(code == 0 and 'published -W5' in out, 'remove: %d %s %s' % (code, out, err))
+
+
+@case
+def t_publish_row_leaves_out_waves_that_end_as_upstream_has_them(env):
+    """An earlier unpushed commit changed W2, a new edit puts it back: the row names only what differs from the upstream."""
+    brain, other, pb, root = planner_setup(env)
+    text, tasks = read_text(pb, 'execute.md'), read_text(pb, 'task.md')
+    edit_text(pb, 'execute.md', 'work in %s/acme-web/src' % root, 'work elsewhere')
+    add_wave_text(pb, root, 'W8')  # added and removed again: no `+W8`, no `-W8`
+    restamp_planner(env, pb, root)
+    git(pb, 'add', '-A')
+    git(pb, 'commit', '-q', '-m', 'wip: W2 changed, not pushed')
+    open(os.path.join(pb, 'execute.md'), 'w', encoding='utf-8').write(text)  # back to the upstream text
+    open(os.path.join(pb, 'task.md'), 'w', encoding='utf-8').write(tasks)
+    add_wave_text(pb, root, 'W7')
+    restamp_planner(env, pb, root)
+    need(fence_lines(read_text(pb, 'execute.md'), 'W2') == fence_lines(text, 'W2'), 'fixture: W2 is back to the upstream text')
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'add W7', '--', AUDIT, 'task.md', 'execute.md')
+    need(code == 0 and 'published +W7 ·' in out, 'publish: %d %s %s' % (code, out, err))
+    need(last_change(pb)[0].split(' | ')[2] == '+W7', 'row %r' % last_change(pb))
 
 
 @case
@@ -2055,6 +2441,7 @@ def t_claim_without_an_upstream_commits_locally_and_exits_0(env):
     git(brain, 'commit', '-q', '-m', 'init')
     code, out, err = claim(env, brain, '--claim', 'W2', '--plan', fp, '--session', 'Acme-Quoter')
     need(code == 0 and 'no upstream' in out + err, 'no upstream: exit 0 with a note: %d %s %s' % (code, out, err))
+    need('cannot see' not in out + err, 'a brain with no remote has nothing to push to: %s' % err)
     need(glyph_of_wave(brain, 'W2') == '🔄' and 'claim wave W2' in git(brain, 'log', '--format=%s', '-1'), 'the claim is committed locally')
 
 

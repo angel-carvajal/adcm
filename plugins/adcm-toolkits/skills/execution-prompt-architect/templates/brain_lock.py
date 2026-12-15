@@ -51,8 +51,9 @@ MAX_ATTEMPTS = 3
 EXIT_CONFLICT = 3
 EXIT_VERIFY = 4
 SYNC_PREFIX = 'brain-lock-sync-'  # + <pid>-: the temporary worktree of one run
-GIT_ENV = {k: v for k, v in os.environ.items()  # no GIT_LITERAL_PATHSPECS: the brain's hooks run with stock pathspecs
-           if k not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_LITERAL_PATHSPECS')}
+GIT_ENV = {k: v for k, v in os.environ.items()  # no GIT_*_PATHSPECS: the brain's hooks run with stock pathspecs
+           if k not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_LITERAL_PATHSPECS',
+                        'GIT_ICASE_PATHSPECS', 'GIT_GLOB_PATHSPECS', 'GIT_NOGLOB_PATHSPECS')}
 GIT_ENV.update(GIT_TERMINAL_PROMPT='0', LC_ALL='C')
 _warned = [False]
 

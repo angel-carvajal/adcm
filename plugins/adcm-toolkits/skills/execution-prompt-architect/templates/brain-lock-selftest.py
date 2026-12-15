@@ -643,13 +643,16 @@ def t_hooks_never_see_literal_pathspecs(env):
     for name in HOOKS:
         path = os.path.join(env.git_dir(), 'hooks', name)
         with open(path, 'w', encoding='utf-8') as fh:
-            fh.write('#!/bin/sh\necho "%s ${GIT_LITERAL_PATHSPECS:-unset}" >> "%s"\ncat > /dev/null 2>&1 || true\nexit 0\n' % (name, seen))
+            fh.write('#!/bin/sh\necho "%s ${GIT_LITERAL_PATHSPECS:-unset} ${GIT_ICASE_PATHSPECS:-unset} ${GIT_GLOB_PATHSPECS:-unset} ${GIT_NOGLOB_PATHSPECS:-unset}" >> "%s"\ncat > /dev/null 2>&1 || true\nexit 0\n' % (name, seen))
         os.chmod(path, 0o755)
-    literal = dict(ENV, GIT_LITERAL_PATHSPECS='1')
+    literal = dict(ENV, GIT_LITERAL_PATHSPECS='1', GIT_ICASE_PATHSPECS='1', GIT_GLOB_PATHSPECS='1')
     env.remote_commit('r.md', 'remote\n')
     env.write('a.md', 'a\n')
     p = subprocess.run(env.cmd('commit', '-m', 'add a', '--push', '--', 'a.md'), capture_output=True, text=True, env=literal)
     need(p.returncode == 0 and 'pushed' in p.stdout and env.head() == env.remote_head(), 'commit: %s %s %s' % (p.returncode, p.stdout, p.stderr))
+    env.write('b.md', 'b\n')  # --noglob-pathspecs cannot be set together with --glob-pathspecs
+    p = subprocess.run(env.cmd('commit', '-m', 'add b', '--push', '--', 'b.md'), capture_output=True, text=True, env=dict(ENV, GIT_NOGLOB_PATHSPECS='1'))
+    need(p.returncode == 0 and env.head() == env.remote_head(), 'noglob commit: %s %s %s' % (p.returncode, p.stdout, p.stderr))
     env.write('l.md', 'local\n')
     env.git('add', 'l.md')
     env.git('commit', '-q', '-m', 'unpushed')
@@ -662,8 +665,8 @@ def t_hooks_never_see_literal_pathspecs(env):
     lines = [l.split() for l in open(seen, encoding='utf-8').read().splitlines()]
     ran = set(l[0] for l in lines)
     need(ran == set(HOOKS), 'hooks that never ran: %r' % sorted(set(HOOKS) - ran))
-    leaked = sorted(set(' '.join(l) for l in lines if l[1:] != ['unset']))
-    need(not leaked, 'a hook saw GIT_LITERAL_PATHSPECS: %r' % leaked)
+    leaked = sorted(set(' '.join(l) for l in lines if l[1:] != ['unset'] * 4))
+    need(not leaked, 'a hook saw a pathspec variable: %r' % leaked)
     env.clean()
 
 

@@ -1,5 +1,16 @@
 # Changelog — adcm-toolkits
 
+## 0.28.3 — 2026-12-15
+
+- **Fixed: a wave in progress blocked every publish.** The planner's `--stamp` still moved the prompt of a 🔄 wave nobody had re-planned, so `--publish` ended with exit 7: a claim drops the previous wave from `waits`, a second session adds a REBASE line, a repo added to the session rewrites the paths. Now `--stamp` leaves the prompt text (every line it does not manage itself) of a 🔄 wave whose PLAN line is current as it is, in any brain. In the planner's clone that wave also keeps its REBASE line, and its SESSION line when the id and the cwd are the current ones and the waits are its deps, in any order, plus at most one other wave of its own session. A new cwd, new deps or a new environment is stamped and refused as before; the gate code is untouched.
+- **Changed: a repo added to the session of a wave in progress publishes.** 0.28.2 refused it. The prompt of that wave keeps its old paths until it closes, and `--stamp` prints one warning naming the wave.
+- **Fixed: `--claim` messages.** `claim ok` when its own commit is in the branch, also when the row was flipped to 🔄 by hand; `already claimed` only when it committed nothing. In a brain with a remote whose branch tracks nothing, or on a detached HEAD, one stderr line says that other clones cannot see the claim and what to run (exit 0, as before).
+- **Fixed: phantom rows in `plan-changes.md`.** The row leaves out waves that end exactly as the upstream has them, added and removed ones included.
+- **Security: three more pathspec variables.** The git calls of `brain-lock` and `session-plan`, and the brain's hooks they run, no longer inherit `GIT_ICASE_PATHSPECS`, `GIT_GLOB_PATHSPECS` or `GIT_NOGLOB_PATHSPECS`.
+- **Added: `session-workspace --repair` finishes a planner's workspace.** It removes an `env` key left in the settings of the code clones (that key only, its value never printed) and re-clones a missing brain clone with the checks of `--create`; a refusal is decided before anything changes and ends in one `error:` line, exit 1. It never writes a settings file that resolves outside the clone or is hard-linked.
+- **Fixed: `session-workspace --refresh` without `origin/HEAD`.** It asks the remote for the default branch (read-only, 15 s at most) before it falls back to local main or master, and leaves no process behind when the remote does not answer.
+- **Version constants.** The version markers read 0.28.3; `script-releases.json` regenerated.
+
 ## 0.28.2 — 2026-12-15
 
 - **Fixed: `--publish` refused waves the planner never touched.** A wave closed without a later `--stamp` keeps its SESSION, ENV, REBASE and PLAN lines in its closed fence, and the planner's `--stamp` removes them, which changed the wave fingerprint and ended the publish with exit 7. The one change now forgiven is exactly that: removing the whole stamp run (the contiguous stamp-managed lines right after the first body line) of a CLOSED prompt fence. Every other edit, including one inside a run, a stamp-looking line added to it, or any change to the run of a pending fence, is refused (exit 7, or 4 when the dev claims after the planner's early check). The audit seal, `plan_audit.fingerprints` and the PLAN fp are unchanged.
