@@ -80,7 +80,7 @@ session proposes N devs and splits the pending waves by dependencies and load (�
 where the load allows, and a dependency that crosses sessions closes an earlier milestone. Sessions are named `<Project>-Dev1` (main) to
 `<Project>-Dev<N>`. "Planifica sesiones" re-plans only the PENDING waves, never ✅ or started ones.
 
-## 4. The SESSION, ENV and REBASE lines (`--stamp`)
+## 4. The SESSION, ENV, REBASE and PLAN lines (`--stamp`)
 
 `session-plan --brain <docs_dir> --stamp` writes, INSIDE the fence of every pending §7 prompt (the 1st line stays: `spend-report` detects
 `PHASE x` there):
@@ -93,6 +93,11 @@ where the load allows, and a dependency that crosses sessions closes an earlier 
 - 3rd line, own sessions with an environment row: `ENV: ~/acme/projects/Acme-Dev2/.session-env · dev 2 · dev shift 100 · stack shift 1000`.
 - With two or more sessions, the `REBASE:` line right after them: fetch and rebase onto origin/<base> (origin plus the wave's `Base branch`, default main) when another session's MR merges,
   at phase start and before opening or updating the MR, then repeat the DoD (the §6 rule, echoed in `execute.md` §5).
+- Last of the block, every explicit brain: `PLAN: W2 · 3fa9c1d07b2e` = `PLAN: <Wave> · <fp>`. fp = the first 12 hex digits of the sha256 of the wave's
+  prompt text (the bodies of all its pending §7 fences, joined) with every stamp-managed line (SESSION, ENV, REBASE, PLAN) removed, so stamping
+  never changes it and re-stamping is idempotent; every fence of one wave carries the same fp. It changes when the fence text changes (a re-plan),
+  which is what makes a prompt copied before the re-plan refuse to start (§5). `plan-audit` ignores the PLAN line, so a seal written before
+  0.28.0 stays valid after a re-stamp. A closed wave loses the line with the others.
 
 It also rewrites, inside those fences, the repo paths `<root>/<repo>` ↔ `<root>/<Session>/<repo>` to the wave's session (an unrecognised path
 is a warning). It is idempotent, never stamps ✅ waves and removes its own SESSION, ENV and REBASE lines from the fences of waves that are now closed (the summary line counts them), runs under the brain lock, and refuses (exit 1) with errors, in implicit mode, or with
@@ -112,6 +117,29 @@ for its dependencies, never for the previous wave of its session. Other sessions
 block; there is at most one open MR per session. Claude never merges: the merge is DoD-human. Phase a step 0b stops (⛔) when `pwd` is outside
 the `cwd` of its SESSION line (own: `<root>/<Session>/`; `main`: the project root). `status-digest --brain <docs_dir> --session <S>` lists the waves
 ready. Without a Session column (one implicit session) the old rule holds: wave N+1 starts after MR N is merged.
+
+A session CLAIMS its wave when it starts it. Phase a, after the BRAIN SYNC line and steps 0 (the seal gate) and 0b (the SESSION pwd check) and before any work, runs
+`session-plan --brain <docs_dir> --claim <Wave> --plan <fp>` (`<fp>` from the prompt's own PLAN line; `--session <S>` only when the cwd does not
+name the session, inferred as `status-digest` infers it). Under the brain lock it syncs, checks, flips ☐ → 🔄 in the Status cell of the wave map
+(`task.md` and `execute.md` §5, wherever the doc-sync flips it) and commits and pushes just those two files, so the planner of a later session sees
+the wave as taken, and a prompt copied before a re-plan refuses to start. The checks run a second time against the synced tree just before the push
+(brain-lock `--verify`): a re-plan that landed in between fails the claim and the flip is undone by the inverse edit, never by a checkout, so another
+session's uncommitted hunk in the same file survives byte for byte. Checks: the wave exists and is ☐ (already 🔄 and yours = `already claimed`,
+exit 0, a resumed phase a, which also pushes a claim left unpushed offline; a brain with no upstream commits locally and exits 0 with a note) · its Session is the caller · its `waits` are closed (the rule above) ·
+`--plan` equals the current fp (required with explicit sessions; an implicit brain has no PLAN line and claims without it). Phase d's doc-sync closes a
+wave that is already 🔄; `status-digest` shows a 🔄 wave with no handoff as in progress, never as ready.
+
+| Exit | Meaning (ONE stderr line: the reason and the fix) |
+|---|---|
+| 0 | claimed, or `already claimed` |
+| 3 | conflict with the upstream (brain-lock) after the whole cycle was repeated once: pre-call state restored, nothing pushed; the line says to re-run the same `--claim` |
+| 4 | the re-run checks failed on the synced tree (the plan changed meanwhile): flip undone, nothing pushed |
+| 5 | stale prompt: its fp is not the brain's; `status-digest --brain <docs_dir> --prompt <Wave>:a` gives the fresh prompt |
+| 6 | not yours (another session's wave) · not ready (`waits` open) · not pending (✅ ⛔ ⏸ …) · unknown wave or session |
+| 1 | offline or a git step failed: nothing flipped if no commit was made; a commit left local is pushed by re-running the same `--claim` |
+| 64 | usage (`--plan` missing in an explicit brain) · 75 brain lock timeout |
+
+Phase a stops (⛔) on any non-zero exit and reports the printed line.
 
 ## 6. Rebase between sessions
 
@@ -133,7 +161,7 @@ rebase only replays the wave's own commits on top of what the Reviewer merged.
 
 ## 7. `session-workspace` (owner-run, `!` in a session)
 
-`session-workspace --brain <docs_dir> --session NAME (--create | --status | --remove | --repair) [--apply] [--module M] [--root DIR] [--memory-from DIR]`. Without `--apply` it
+`session-workspace --brain <docs_dir> --session NAME (--create | --status | --remove | --repair | --refresh) [--apply] [--module M] [--root DIR] [--memory-from DIR]`. Without `--apply` it
 only prints the plan. Exit codes: 0 ok · 1 error or refusal · 64 usage · 75 brain lock timeout. An unknown session, an implicit plan or a plan
 with errors exit 1. The dry run prints the plan and marks `would refuse` on any problem `--apply` would stop on (the exit is 1 after the plan).
 
@@ -191,12 +219,40 @@ session shift. The census measures that; the table assigns the shifts.
 
 ## 9. The shared brain and `brain-lock`
 
-All sessions share one brain repo, so every writer takes one flock on `<git-common-dir>/adcm-brain.lock`: `plan-audit --seal`,
-`docsync-apply`, `session-plan --stamp`, the doc-sync commit and the courier commit. Shell steps use
-`brain-lock --brain <docs_dir> commit (-m MSG | -F FILE) [--push] -- PATH…` (explicit pathspec, never `add -A`; nothing to commit exits 0; with
-`--push` a branch ahead of its upstream is still pushed) and `brain-lock --brain <docs_dir> [--timeout 120] run -- CMD…` (exports
-`ADCM_BRAIN_LOCK`, so a child that takes the same lock does not wait for its parent). Exit codes: 0 ok · 1 error · 64 usage · 75 lock timeout
-(`docsync-apply`, `session-plan --stamp` and `session-workspace` also exit 75). Without `fcntl` the lock warns once and work goes on.
+brain-lock works when the brain is a subfolder of its git repo. All sessions share one brain working copy, so every writer takes one flock on `<git-common-dir>/adcm-brain.lock`: `plan-audit --seal`,
+`docsync-apply`, `session-plan --stamp`, the doc-sync commit and the courier commit. The tree can hold other sessions' uncommitted
+edits at any moment, and a planner session pushes from its own clone, so the remote gets ahead. Shell steps use:
+- `brain-lock --brain <docs_dir> commit (-m MSG | -F FILE) [--push [--verify CMD]] -- PATH…` — explicit pathspec, never `add -A`;
+  nothing to commit exits 0 (with `--push` unpushed commits still go up). With `--push` and an upstream: fetch → the unpushed
+  commits are rebased onto the upstream in a temporary detached worktree (never in the shared tree) → `--verify CMD` (a shell
+  command run in that tree with `ADCM_BRAIN_SYNCED_TREE` = its path and `ADCM_BRAIN_UPSTREAM` = e.g. `origin/main`, before each
+  push attempt) → push `<tip>:<branch>` (a rejected push re-syncs, at most 3 attempts) → `git reset --keep <tip>` of the shared
+  tree. No upstream → a plain `git push`, as before.
+- `brain-lock --brain <docs_dir> sync [--discard -- PATH…]` — the same fetch + replay + `reset --keep`, no commit, no push. Every
+  phase prompt (a-e), the doc-sync B and the courier start with it. `--discard` first drops the uncommitted changes of the named
+  paths ONLY (back to HEAD, untracked ones deleted) and prints each: the recovery of deterministic writers (regenerated pages,
+  `docsync-apply --write`), never for hand-written files.
+- `brain-lock --brain <docs_dir> [--timeout 120] run -- CMD…` (exports `ADCM_BRAIN_LOCK`, so a child that takes the same lock does
+  not wait for its parent).
+Invariants (each one a `brain-lock-selftest` case): never a stash, a force-push or a merge commit; another session's uncommitted
+edits (tracked, staged, untracked or ignored) are never modified or discarded; in OTHER files they are never carried either, but a
+whole-file `commit` carries the edits that sit in the SAME file it commits (§12); never a half-rebased or conflicted tree. When
+such an edit sits on a file the incoming change touches, the shared tree stays where it was with a `behind:` warning (exit 0, the
+push counted) and the next call converges once that edit is committed or dropped. Phases a, b and c commit and push their own
+handoff (b also its gate report) at the close; the seal commit after a re-audit is `commit --push -- <explicit paths>`.
+
+| Exit | `commit` / `sync` | What to do |
+|---|---|---|
+| 0 | ok (also nothing to commit, no upstream on `sync`, a `behind:` warning) | go on |
+| 1 | a git step failed, offline (fetch failed) or a push that kept failing: an own commit stays local | phase start: note it, go on; a close: report it, the next call pushes |
+| 3 | conflict with the upstream: nothing pushed, pre-call state restored (own commit undone, its edits back in the tree); stderr lists the files and names an older unpushed commit when that one conflicts (left in place) | deterministic writer whose files are all its own: `sync --discard -- <them>`, regenerate, commit, once; otherwise stop and report |
+| 4 | `--verify` failed: nothing pushed, pre-call state restored | the claim no longer holds: re-read and decide |
+| 64 | usage | fix the call |
+| 75 | lock timeout | wait, retry once |
+
+`docsync-apply`, `session-plan --stamp` and `session-workspace` also exit 75. Without `fcntl` the lock warns once and work goes on.
+Library (`import brain_lock`): `held(brain, timeout)`, `do_commit(brain, ['-m', msg], push, paths, verify=None)`, `discard(brain,
+paths)` + `do_sync(brain)` (both under `held`), `EXIT_CONFLICT`, `EXIT_VERIFY`, `ENV_SYNCED_TREE`, `ENV_UPSTREAM`.
 
 ## 10. `status-digest` per session
 
@@ -210,10 +266,67 @@ session-plan marks ready; in session mode there is no STALE by commits. `--promp
 ## 11. Out of scope and accepted limits
 
 Out of scope: automatic or assisted merging (Claude never merges) · worktrees · creating tailnet-preview profiles (only documented) ·
-re-planning ✅ or started waves · more than one brain per initiative · migrating a hand-edited hero of an old prompts.html · changes to
+re-planning started (🔄) or closed (✅) waves (adding waves to a running plan is in scope, through the planner, §12) · more than one brain per initiative · migrating a hand-edited hero of an old prompts.html · changes to
 merge-guard or main-thread-guard · starting or stopping a session's containers.
 
 Accepted with the audit: `--remove` trusts remote refs without a fetch (a branch deleted remotely without `fetch --prune` passes) · with no
 identity in either clone `--create` says ok · `plan_audit` computes fingerprints before taking the lock (it fails safe: a stale seal) · a
-`brain-lock commit` pathspec can carry a hunk another session already wrote (mixed attribution, no loss) · `prompts.html` is rebuilt whole on every
-run, so hand edits to its hero are lost · full clones cost disk and network · N sessions mean up to N MRs waiting on the reviewer (`Max sessions` is the brake).
+`brain-lock commit` pathspec can carry a hunk another session already wrote (mixed attribution, no loss) · a writer that skips
+`brain-lock` can still race the final `reset --keep` (git refuses the overwrite, the tree stays `behind:`) · `prompts.html` is rebuilt whole on every
+run, so hand edits to its hero are lost · full clones cost disk and network · N sessions mean up to N MRs waiting on the reviewer (`Max sessions` is the brake) · adjacent wave-map rows conflict textually (a claim on the last row against rows the planner appended under it): the second writer retries · a whole-file commit (`--publish`, `--claim`) can carry another session's hunk of the same file.
+
+## 12. Planner
+
+One extra session that keeps planning while the devs execute. Owner decisions: ONE planner per project · its own clone of the brain · it adds waves and
+re-plans ☐ waves nobody has claimed · a 🔄 or ✅ wave is untouchable, a change that affects one becomes a NEW follow-up wave · ONE atomic publish · Claude
+never merges. Triggers: 'abre un planner', 'sesión planner', 'seguir planeando', 'open a planner', 'planner session'.
+
+**Declaration.** A row of `### Sessions` with Workspace `planner`, default name `<Project>-Planner`: `| Acme-Planner | Planning | — | planner | — |`. At most one;
+it owns no wave, has no environment row and no Preview, its name does not end in `Dev<N>`, it is not counted in `Max sessions`, and it needs explicit
+sessions with at least one dev. `session-plan --json` carries `planner: {name, cwd, brain, brain_repo}` (null without one); `sessions`, `waves` and every
+per-session list stay dev-only, so the planner is never a lane of `plans.html` or of the digest. `session-plan --check` errors name the broken rule.
+
+**Workspace.** From the main session an executor adds the row, runs `--check` and then commits and pushes it with `brain-lock --brain <docs_dir> commit -m "docs: planner row" --push -- execute.md` (the planner's clone of the brain must contain its own row, or `--planner-prompt` there exits 1; `session-workspace --create` refuses, and its dry run prints `would refuse`, while the row is not in the brain's upstream branch); the owner runs, with `!`, `session-workspace --brain <docs_dir>
+--session Acme-Planner --create` (dry run) and then the same with `--apply`. It builds `<root>/Acme-Planner/` with a clean full clone of EVERY repo (no `.env*` files, no
+`.session-env`, no environment) and `<root>/Acme-Planner/<brain folder>` = a REAL clone of the brain's origin (the main brain needs a remote and an
+executable pre-push); each repo's `ai-brain` symlink points at that clone. The owner opens the folder once and accepts the trust dialog. At the start of
+EVERY planning run: `session-workspace --brain <main brain> --session Acme-Planner --refresh` (fast-forwards the clean clones on their default branch,
+syncs the brain clone, one line per clone). `--create` and `--repair` store the absolute root and project root in the planner brain clone's git config (`adcm.root`, `adcm.projectRoot`), so no command there needs `--root`. When the brain is a subfolder of its git repo, the planner clones the whole repo (`planner.brain_repo`) and `planner.brain` is the subfolder inside it. The settings file copied to a planner loses its `env` key.
+The standing prompt: `session-plan --brain <docs_dir> --planner-prompt` (a `LAUNCH:` line, then one text fence); `prompts-regen` renders it as a Planner block
+of `prompts.html` (LAUNCH outside the copyable block) and `status-digest --prompt` from the planner prints the same.
+
+**Planning run.** `status-digest` → ask the owner what to plan → plan with the usual roles (new ids continue the sequence; a new wave is assigned by
+continuity and load) → `session-plan --check` clean (with a planner it also warns about pending phase-a prompts with no CLAIM step) → `--stamp` → the plan auditor → `plan-audit --seal` → publish.
+
+**Publish.** `session-plan --brain <planner brain> --publish -m "<what changed>" -- <edited files, relative to the brain>`: `--check` clean and no
+stale PLAN line, then the wave-level diff of the working tree against HEAD (`+` added · `~` changed: wave-map row, prompt fp or detailed-plan section · `-`
+removed); a changed or removed wave that is not ☐ at HEAD is refused before any edit; one row is appended to `plan-changes.md` (none when no wave was added, changed or removed; with no change in PATHS at all it prints `nothing to publish` and exits 0); the paths plus that file are
+committed and pushed under the brain lock (`brain-lock commit --push --verify`), the synced tree re-checked before the push. `--publish` also refuses when plan-audit is not sealed and current, when a changed file under the docs dir is left out of PATHS, when a touched wave already has handoffs (started under an old prompt), and when pending phase-a prompts carry no CLAIM step (prompts older than 0.28.0), or name the planner clone's path (new prompts carry the devs' brain path).
+
+| Exit | Meaning |
+|---|---|
+| 0 | published (`published +W21 ~W14 · Acme-Planner`) |
+| 1 | errors, a stale PLAN line, a prompt with no CLAIM step, a missing or stale seal, a changed file left out of PATHS, or offline (a commit made but not pushed: `brain-lock --brain <brain> sync` pushes it) |
+| 3 | conflict with the upstream (files named) |
+| 4 | a touched wave was claimed or closed upstream while planning, or ☐ with a handoff on file |
+| 6 | not the planner (the row is missing, or this is not its brain clone) |
+| 7 | a wave you changed or removed is not ☐ at HEAD, or ☐ with a handoff on file: stop touching it, make a follow-up wave |
+| 64 · 75 | usage · brain lock timeout |
+
+Recovery for 3 and 4 (the one line `--publish` prints): the `plan-changes.md` row was removed by the inverse edit and your edits are intact → save the
+diff → `brain-lock --brain <brain> sync --discard -- <the files>` → re-apply every hunk except the named waves → `--check` → `--stamp` → audit → `--seal`
+→ `--publish` again.
+
+**`plan-changes.md`** (beside `task.md`, written only by `--publish`): `| <ISO time> | <planner> | +W21 ~W14 -W16 | <message> |`, one row per publish, header
+created with the first row. `status-digest` shows the latest row to EVERY session as `PLAN: changed <time> by <planner> · <waves>` (it sheds first when
+the digest is long); run from the planner's cwd or with `--session <planner>` it prints `PLANNER [<name>]: <N> plan changes · last <time>` instead of the
+PHASE, SPEND and ready lines (the project lines stay), and `--prompt` prints `--planner-prompt`.
+
+**The PLAN line and the claim.** `--check` warns `PLAN line out of date: <waves> — run --stamp` when a pending prompt was edited after the last stamp;
+`status-digest` prints it as `STALE: PLAN line out of date: <waves> — run --stamp`. Two refusals follow from it: `--publish` refuses while it stands, and
+`--claim` refuses (6, "PLAN line out of date") for a wave whose prompt moved since the stamp, besides exit 5 for a prompt whose fp is not the brain's:
+a dev never starts from a prompt the planner has not re-stamped.
+
+**Seal and doc-sync.** `plan-audit --seal` writes the time each row was sealed (`Sealed` per row, not one time for the block), so the seal time follows each
+wave. Doc-sync B runs `session-plan --stamp` after `docsync-apply --write`, so the stamped lines of the closed waves are
+removed and the PLAN lines stay in step.

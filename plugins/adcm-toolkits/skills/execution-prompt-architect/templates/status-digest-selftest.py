@@ -1787,7 +1787,7 @@ MS_HDR = ("| Status | Wave | Tasks | Gate | Skills to load | Base branch | Sessi
           "|---|---|---|---|---|---|---|---|---|")
 
 
-def ms_brain(ctx, name, handoffs=(), log=None, waves=MS_WAVES, proto="0.21.0"):
+def ms_brain(ctx, name, handoffs=(), log=None, waves=MS_WAVES, proto="0.21.0", sessions=MS_SESSIONS):
     """Container <root>/<name>/{projects/{acme-api,acme-web}, ai/ai-brain}: three sessions, five waves, phased prompts.
     handoffs = [(wave, nn, phase, next, day-of-Jan-2026, spend|None)]."""
     top = ctx.path(name)
@@ -1800,7 +1800,7 @@ def ms_brain(ctx, name, handoffs=(), log=None, waves=MS_WAVES, proto="0.21.0"):
     sec5 = "\n".join(["## 5. Wave map (identity)", "", "| Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |",
                       "|---|---|---|---|---|---|---|---|", *erows, "", "> **Max sessions:** 3", "", "### Sessions", "",
                       "| Session | Goal | Repos | Workspace | Preview |", "|---|---|---|---|---|",
-                      *["| %s | %s | %s | %s | %s |" % s for s in MS_SESSIONS], "", "### Milestones", "",
+                      *["| %s | %s | %s | %s | %s |" % s for s in sessions], "", "### Milestones", "",
                       "| Milestone | Title | Exit |", "|---|---|---|", *["| %s | %s | %s |" % m for m in MS_MILESTONES]])
     prompts = ["## 7 · Wave prompts"] + [
         f"### {w} · {ph} — title ☐\n\n```text\n{prompt_text(w, ph)}\n```" for w, *_ in waves for ph in "abcde"]
@@ -2015,6 +2015,127 @@ def case_lanes_fallback(ctx, t):
     t.ok("--session" in r.err, "stderr says the flag was ignored")
 
 
+# ------------------------------------------------------------------ 0.28.0: the planner session
+PL_SESSIONS = MS_SESSIONS + [("Acme-Planner", "Planning", "—", "planner", "—")]
+PL_ROWS = ["| 2026-01-08T09:00:00Z | Acme-Planner | +W5 | add docs |",
+           "| 2026-01-09T10:30:00Z | Acme-Planner | +W6 ~W4 | more work |"]
+PL_CHANGES = "# Plan changes\n\n| Time | Planner | Waves | Message |\n|---|---|---|---|\n" + "\n".join(PL_ROWS) + "\n"
+
+
+def case_planner_plan_line_from_latest_row(ctx, t):
+    """Every session sees `PLAN: changed <time> by <planner> · <waves>` from the LATEST plan-changes.md row."""
+    dg = lanes_digest(ctx)
+    b = ms_brain(ctx, "pl1", MS_HANDOFFS, sessions=PL_SESSIONS)
+    ctx.write("pl1/ai/ai-brain/plan-changes.md", PL_CHANGES)
+    want = "PLAN: changed 2026-01-09T10:30:00Z by Acme-Planner · +W6 ~W4"
+    for flags in ((), ("--session", "Acme-Quoter")):
+        r = ctx.run(b, "--no-git", *flags, digest=dg)
+        t.eq(r.rc, 0, "exit")
+        t.eq([x for x in r.lines if x.startswith("PLAN:")], [want], "PLAN line %s" % (flags,))
+        t.ok(not any(x.startswith("PLANNER") for x in r.lines), "a dev digest has no PLANNER line")
+        t.ok(len(r.lines) <= 40, "line cap")
+    j = ctx.run(b, "--no-git", "--json", digest=dg).data or {}
+    t.eq(len(j.get("phases") or []), 3, "dev lanes untouched by the planner row")
+    plain = ms_brain(ctx, "pl1b", MS_HANDOFFS)  # no planner, no plan-changes.md: no PLAN line
+    t.ok(not any(x.startswith("PLAN") and not x.startswith("PLAN-AUDIT") for x in ctx.run(plain, "--no-git", digest=dg).lines),
+         "no plan-changes.md, no PLAN line")
+    ctx.write("pl1b/ai/ai-brain/plan-changes.md", PL_CHANGES)  # a plan-changes.md alone (no planner row) still shows
+    t.eq([x for x in ctx.run(plain, "--no-git", digest=dg).lines if x.startswith("PLAN:")], [want], "PLAN line without a planner row")
+    ctx.write("pl1b/ai/ai-brain/plan-changes.md", "# Plan changes\n\n| Time | Planner | Waves | Message |\n|---|---|---|---|\n")
+    t.ok(not any(x.startswith("PLAN:") for x in ctx.run(plain, "--no-git", digest=dg).lines), "a header-only file prints nothing")
+
+
+def case_planner_digest(ctx, t):
+    """From the planner's cwd, or --session <planner>: no PHASE / SPEND / NEXT lines, one PLANNER line."""
+    dg = lanes_digest(ctx)
+    b = ms_brain(ctx, "pl2", MS_HANDOFFS, sessions=PL_SESSIONS)
+    ctx.write("pl2/ai/ai-brain/plan-changes.md", PL_CHANGES)
+    cwd = os.path.join(ctx.path("pl2"), "projects", "Acme-Planner")
+    os.makedirs(cwd)
+    for how, r in (("--session", ctx.run(b, "--no-git", "--session", "Acme-Planner", digest=dg)),
+                   ("cwd", ctx.run(b, "--no-git", digest=dg, cwd=cwd))):
+        t.eq(r.rc, 0, how + " exit")
+        t.eq([x for x in r.lines if x.startswith("PLANNER")], ["PLANNER [Acme-Planner]: 2 plan changes · last 2026-01-09T10:30:00Z"],
+             how + " PLANNER line")
+        t.eq([x for x in r.lines if x.startswith(("PHASE", "SPEND", "NEXT"))], [], how + " no PHASE, SPEND or ready lines")
+        t.ok(any(x.startswith("STATUS") for x in r.lines) and any(x.startswith("WAVES") for x in r.lines)
+             and r.lines[-1].startswith("DIGEST:"), how + " the project lines stay")
+        t.ok(len(r.lines) <= 40, how + " line cap")
+    j = ctx.run(b, "--no-git", "--json", "--session", "Acme-Planner", digest=dg).data or {}
+    t.eq(j.get("planner"), {"name": "Acme-Planner", "changes": 2, "last": "2026-01-09T10:30:00Z"}, "json planner")
+    one = ms_brain(ctx, "pl2b", MS_HANDOFFS, sessions=PL_SESSIONS)
+    r = ctx.run(one, "--no-git", "--session", "Acme-Planner", digest=dg)
+    t.eq([x for x in r.lines if x.startswith("PLANNER")], ["PLANNER [Acme-Planner]: 0 plan changes · last —"], "no plan-changes.md yet")
+
+
+def case_planner_prompt(ctx, t):
+    """`--prompt` from the planner prints session-plan --planner-prompt, byte for byte; devs keep their own prompts."""
+    dg = lanes_digest(ctx)
+    b = ms_brain(ctx, "pl3", MS_HANDOFFS, sessions=PL_SESSIONS)
+    want = subprocess.run([sys.executable, os.path.join(os.path.dirname(dg), "session_plan.py"), "--brain", b, "--planner-prompt"],
+                          capture_output=True, text=True, encoding="utf-8", env=ctx.env)
+    t.eq(want.returncode, 0, "session-plan --planner-prompt works on the fixture: " + want.stderr[:100])
+    r = ctx.run(b, "--no-git", "--prompt", "--session", "Acme-Planner", digest=dg)
+    t.eq((r.rc, r.out), (0, want.stdout), "planner --prompt == --planner-prompt")
+    t.ok(r.out.startswith("LAUNCH: /model fable"), "LAUNCH line first")
+    r = ctx.run(b, "--no-git", "--prompt", "W3", "--session", "Acme-Planner", digest=dg)
+    t.eq((r.rc, r.out.rstrip("\n")), (0, prompt_text("W3", "c")), "an explicit wave still prints that wave's prompt")
+    r = ctx.run(b, "--no-git", "--prompt", "--session", "Acme-Quoter", digest=dg)
+    t.eq((r.rc, r.out.rstrip("\n")), (0, prompt_text("W2", "b")), "a dev session keeps its prompt")
+
+
+def case_planner_old_brain_unchanged(ctx, t):
+    """No planner row and no plan-changes.md: no PLAN / PLANNER line, no extra STALE line (the golden case pins the bytes)."""
+    dg = lanes_digest(ctx)
+    r = ctx.run(ms_brain(ctx, "pl4", MS_HANDOFFS), "--no-git", digest=dg)
+    t.eq([x for x in r.lines if x.startswith(("PLAN:", "PLANNER"))], [], "no PLAN or PLANNER line")
+    t.eq([x[:8] for x in r.lines if x.startswith("STALE")], ["STALE [A"], "only the lane STALE line")
+    g = golden_brain(ctx)
+    t.eq(ctx.run(g, "--no-git").out.replace(g, "<BRAIN>"), GOLDEN_PLAIN, "golden digest still byte for byte")
+
+
+def case_planner_plan_line_out_of_date(ctx, t):
+    """session-plan's `PLAN line out of date` warning shows as a STALE-style line."""
+    dg = lanes_digest(ctx)
+    b = ms_brain(ctx, "pl5", MS_HANDOFFS, sessions=PL_SESSIONS)
+    sp = os.path.join(os.path.dirname(dg), "session_plan.py")
+    ex = ctx.path("pl5/ai/ai-brain/execute.md")
+    with open(ex, encoding="utf-8") as fh:
+        txt = fh.read()
+    with open(ex, "w", encoding="utf-8") as fh:
+        fh.write(txt.replace("## 7 · Wave prompts", "## 7. Wave prompts"))  # --stamp wants `## 7.`
+    st = subprocess.run([sys.executable, sp, "--brain", b, "--stamp"], capture_output=True, text=True, encoding="utf-8")
+    t.eq(st.returncode, 0, "stamp: " + (st.stdout + st.stderr)[:120])
+    fresh = ctx.run(b, "--no-git", digest=dg)
+    t.ok(not any("PLAN line" in x for x in fresh.lines), "a stamped plan has no out-of-date line")
+    with open(ex, encoding="utf-8") as fh:
+        txt = fh.read()
+    with open(ex, "w", encoding="utf-8") as fh:
+        fh.write(txt.replace("TASKS for W4/a: do it.", "TASKS for W4/a: do it differently."))
+    r = ctx.run(b, "--no-git", digest=dg)
+    t.eq([x for x in r.lines if "PLAN line" in x], ["STALE: PLAN line out of date: W4 — run --stamp"], "warning line")
+    t.ok(any(x.startswith("STALE [Acme-Quoter]") for x in r.lines), "the lane STALE line stays beside it")
+    t.ok(len(r.lines) <= 40, "line cap")
+
+
+def case_planner_hostile_row(ctx, t):
+    """A plan-changes.md row with control bytes in time, planner or waves is neutralised: no control byte reaches the output, no fake DIGEST line."""
+    dg = lanes_digest(ctx)
+    b = ms_brain(ctx, "pl6", MS_HANDOFFS, sessions=PL_SESSIONS)
+    row = "| 2026-01-10T00:00:00Z | Acme\x1b[2K DIGEST: ok\x07 | +W1\x1b[31m\x00 |\n"
+    ctx.write("pl6/ai/ai-brain/plan-changes.md", PL_CHANGES + row)
+    for flags in ((), ("--session", "Acme-Planner")):
+        r = ctx.run(b, "--no-git", *flags, digest=dg)
+        t.eq(r.rc, 0, "exit %s" % (flags,))
+        bad = [c for c in r.out if (ord(c) < 32 and c != "\n") or 127 <= ord(c) < 160]
+        t.eq(bad, [], "no control byte in the output %s" % (flags,))
+        t.eq(len([x for x in r.lines if x.startswith("DIGEST:")]), 1, "one DIGEST line %s" % (flags,))
+    r = ctx.run(b, "--no-git", digest=dg)
+    t.eq([x for x in r.lines if x.startswith("PLAN:")], ["PLAN: changed 2026-01-10T00:00:00Z by Acme[2K DIGEST: ok · +W1[31m"], "PLAN line text")
+    j = ctx.run(b, "--no-git", "--json", digest=dg).data or {}
+    t.eq(j.get("plan_changes", {}).get("last", {}).get("planner"), "Acme[2K DIGEST: ok", "the JSON field is neutralised too")
+
+
 CASES = [
     ("en_template_exact", case_en_template_exact),
     ("es_aliases", case_es_aliases),
@@ -2089,6 +2210,12 @@ CASES = [
     ("lanes_prompt", case_lanes_prompt),
     ("lanes_real_templates", case_lanes_real_templates),
     ("lanes_fallback", case_lanes_fallback),
+    ("planner_plan_line_from_latest_row", case_planner_plan_line_from_latest_row),
+    ("planner_digest", case_planner_digest),
+    ("planner_prompt", case_planner_prompt),
+    ("planner_old_brain_unchanged", case_planner_old_brain_unchanged),
+    ("planner_plan_line_out_of_date", case_planner_plan_line_out_of_date),
+    ("planner_hostile_row", case_planner_hostile_row),
 ]
 
 
@@ -2110,7 +2237,9 @@ def run_case(fn, digest, keep):
     return verdict, why
 
 
-MUTANTS = {"warn-threshold": (">= 2", ">= 99", "> 25", "> 9999")}
+MUTANTS = {"warn-threshold": (">= 2", ">= 99", "> 25", "> 9999"),
+           "planner-scope": ("== []", "== [0]", "\0", "\0"),
+           "plan-line": ("trim < 4", "trim < 0", "\0", "\0")}
 
 
 def mutation(digest, keep):

@@ -19,7 +19,7 @@ done|partial) are exempt from the fingerprint comparison: never stale, also unde
 Waves = the bold ids of the `## Wave map` table of task.md (fallback: execute.md). A wave's blocks =
 every heading (outside code fences) that names the wave id as a whole token, with its content up to the
 next heading of the same or higher level; blocks nested in an already taken block are not repeated.
-Normalised away before hashing: checkbox ticks, status glyphs and the status text a heading carries after
+Normalised away before hashing: the `PLAN: <Wave> · <fp>` line `session-plan --stamp` writes (seals of 0.27.x stay valid), checkbox ticks, status glyphs and the status text a heading carries after
 them, dates, runs of spaces, blank lines. A wave with no block in a file hashes as `-`.
 """
 import argparse
@@ -36,7 +36,8 @@ FIRST = re.compile(r'^PLAN-AUDIT:\s*(PASS|FAIL)\s*·\s*contradictions\s+(\d+)\s*
 SUPERSEDED = re.compile(r'supersed|superad|sustitu|reemplaz')
 GL = '✅⛔⏸🔄☐'
 PLANS = ('detailed-plan.md', 'plan-detallado.md')
-ROW = re.compile(r'^\|\s*([A-Z][A-Za-z0-9-]*)\s*\|\s*([0-9a-f]{64}|-)\s*\|\s*([0-9a-f]{64}|-)\s*\|\s*$')
+PLAN_LINE = re.compile(r'^PLAN: \S+ · [0-9a-f]{12}$')  # session-plan --stamp output: never part of a fingerprint
+ROW = re.compile(r'^\|\s*([A-Z][A-Za-z0-9-]*)\s*\|\s*([0-9a-f]{64}|-)\s*\|\s*([0-9a-f]{64}|-)\s*\|(?:\s*(\d{4}-\d\d-\d\dT[\d:]{8}Z)\s*\|)?\s*$')
 
 
 class Parser(argparse.ArgumentParser):
@@ -111,6 +112,8 @@ def headings(lines):
 
 
 def norm_line(line, heading):
+    if PLAN_LINE.match(line.strip()):
+        return ''
     if heading:
         m = re.match(r'^(#{1,6}\s+)(?:[%s]\s*)?(.*)$' % GL, line)  # a leading glyph is removed below
         if m:
@@ -168,7 +171,8 @@ def report_state(report):
 
 
 def read_seal(text):
-    """({wave: (d, e)}, sealed_at) of the seal block, or (None, None) when there is none."""
+    """({wave: (d, e)}, sealed_at) of the seal block, or (None, None) when there is none. sealed_at = the latest row time
+    (a row carries the time its own wave was sealed), else the `sealed:` line of a block written before 0.28.0."""
     a, b = text.find(START), text.find(END)
     if a < 0 or b < a:
         return None, None
@@ -179,7 +183,19 @@ def read_seal(text):
             rows[m.group(1)] = (m.group(2), m.group(3))
         elif line.startswith('sealed:'):
             at = line.split(':', 1)[1].strip()
-    return rows, at
+    times = row_times(text)
+    return rows, max(times.values(), default=at)
+
+
+def row_times(text):
+    """{wave: time} of the rows that carry one."""
+    a, b = text.find(START), text.find(END)
+    out = {}
+    for line in text[a + len(START):b].split('\n') if 0 <= a < b else []:
+        m = ROW.match(line.strip())
+        if m and m.group(4):
+            out[m.group(1)] = m.group(4)
+    return out
 
 
 def do_check(base, wave, fps, ids):
@@ -237,8 +253,12 @@ def seal_report(base, fps, ids):
     if old == {w: fps[w] for w in ids}:
         return 'sealed: unchanged (%d waves)' % len(ids)
     now = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-    block = [START, 'sealed: ' + now, '| Wave | Detailed plan | execute.md |', '|---|---|---|']
-    block += ['| %s | %s | %s |' % (w, fps[w][0], fps[w][1]) for w in ids] + [END]
+    # a row keeps the time its wave was sealed and no line is shared by every seal: two sessions sealing different waves
+    # rewrite different lines and rebase without a textual conflict (a block of 0.27.x with one `sealed:` line stays readable)
+    kept = row_times(text)
+    block = [START, '| Wave | Detailed plan | execute.md | Sealed |', '|---|---|---|---|']
+    block += ['| %s | %s | %s | %s |' % (w, fps[w][0], fps[w][1], kept[w] if old and old.get(w) == fps[w] and w in kept else now)
+              for w in ids] + [END]
     a, b = text.find(START), text.find(END)
     if a >= 0 and b > a:
         text = text[:a] + '\n'.join(block) + text[b + len(END):]

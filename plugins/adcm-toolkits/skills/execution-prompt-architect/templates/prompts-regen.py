@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Regenerate prompts.html (shell v6, data-driven) from execute.md §7 and the session plan.
+"""Regenerate prompts.html (shell v7, data-driven) from execute.md §7 and the session plan.
 
 Why this exists: a hand-built prompts.html carries each wave's status in several places that get
 edited separately and drift apart. Here the page is materialised WHOLE from `prompts-html.tmpl`
 (next to this script) on every run, and everything wave-specific lives in ONE JSON blob that the
 template's inline renderer draws. If this page and execute.md ever disagree, execute.md wins: rerun.
 
-Template contract (`prompts-html.tmpl`): the marker `<!-- prompts-html shell v6 -->` right before
+Template contract (`prompts-html.tmpl`): the marker `<!-- prompts-html shell v7 -->` right before
 `<style>`; `<html lang="{{LANG}}">`; `{{PROJECT_NAME}}` (HTML-escaped); sections `intro`, `timeline`,
 `picker`; and `<script type="application/json" id="prompts-data">{{DATA_JSON}}</script>`. The three
 placeholders are substituted in ONE pass (a prompt that mentions one is never rescanned). A leading
 doc comment of the template (one that is not the shell marker) is dropped from the page.
 
 Data (one object, key order fixed, `& < >` written as \\u0026 \\u003c \\u003e like design-board.py):
-  {"v":6,"lang":..,"project":..,"plan":<session-plan --json>,"lines":[str,...],
+  {"v":7,"lang":..,"project":..,"plan":<session-plan --json>,"planner":{"name","launch","prompt"}(only with a planner),"lines":[str,...],
    "waves":[{"id","title","status"(glyph),"gate":bool,"session","open":"a".."e"|null,
              "phases":[{"p":"a".."e"|null,"title","status"(text),"launch":str|null,"cd":str,
                         "collapsed":bool,"deliveries":[{"heading":str|null,"t":[int,...]}]}]}]}
@@ -31,7 +31,12 @@ Session plan: the sibling `session_plan.py --brain <dir> --json` runs by subproc
 `--session-json FILE` reads that JSON from a file instead (test flag). A missing sibling exits 1
 ("renovate the brain"); a plan with `errors` exits 1 `session-plan gate:` and nothing is written.
 
-Old pages: v1-v5 pages (cards or the v5 blob) are rebuilt whole and report `shell: rebuilt vA→v6`. A v5/v6 page
+Planner: when the plan's `planner` key is set, `session_plan.py --planner-prompt` (sibling) feeds `data.planner` = {name, launch, prompt}: the
+shell draws the Planner section from it (LAUNCH in its own element, the fence body alone in the copyable block, the page's own copy button, a nav
+pill). No key when the plan has none, or when the prompt cannot be had (a warning on stderr). `--check` names a missing, different or removed
+Planner block.
+
+Old pages: v1-v6 pages (cards, the v5 blob or the v6 static Planner section) are rebuilt whole and report `shell: rebuilt vA→v7`. A v5-v7 page
 has no cards and is accepted. Project name precedence: --project > `project` in the old JSON > the old
 <title> > the brain's container directory name. Titles for headers with no title of their own:
 prompts-titles.json, then the old JSON blob's titles / old cards' <h2>, then the wave id.
@@ -313,7 +318,7 @@ def brain_project(brain):
 
 
 def build(brain, allow, lang, titles_path, old_html, closed, plan, project):
-    """The v6 data object for `allow` (in that order). `closed` is 'summary' (done phases carry no deliveries)
+    """The v7 data object for `allow` (in that order). `closed` is 'summary' (done phases carry no deliveries)
     or 'full'."""
     entries = parse_s7((brain / 'execute.md').read_text())
     waves = {w['id']: w for w in entries if not w['phase']}
@@ -374,12 +379,15 @@ def build(brain, allow, lang, titles_path, old_html, closed, plan, project):
         shown = [s for s, _ in pe]
         # wave title: prompts-titles.json > non-empty plan title > the first heading's own title
         title = titled.get(a) or pw.get('title') or heads[0]['title']
-        out.append({'id': a, 'title': title, 'status': aggregate([glyph(s) for s in shown]),
+        status = aggregate([glyph(s) for s in shown])
+        if status == '☐' and glyph(pw.get('status') or '☐') == '🔄':
+            status = '🔄'  # a claim flips only the wave map: the §7 heading still says pending
+        out.append({'id': a, 'title': title, 'status': status,
                     'gate': a in gated or any('⚠' in x for x in [title] + [h['title'] for h in heads] + shown),
                     'session': pw.get('session') or '',
                     'open': next((e['p'] for s, e in pe if glyph(s) != '✅'), None),
                     'phases': [e for _, e in pe]})
-    return {'v': 6, 'lang': lang, 'project': project, 'plan': plan, 'lines': table, 'waves': out}
+    return {'v': 7, 'lang': lang, 'project': project, 'plan': plan, 'lines': table, 'waves': out}
 
 
 def dump_data(data):
@@ -405,7 +413,36 @@ def render(tmpl, data):
     return re.sub(r'\{\{(DATA_JSON|PROJECT_NAME|LANG)\}\}', lambda m: vals[m.group(1)], tmpl)
 
 
-def load_plan(brain, session_json):
+def planner_data(brain, plan, module=None):
+    """{name, launch, prompt} for a plan with a planner (`session_plan.py --planner-prompt`: the LAUNCH line, a blank line, one
+    text fence), else None. The shell draws it. A prompt that cannot be had warns on stderr and gives None."""
+    if not isinstance(plan.get('planner'), dict):
+        return None
+    script = HERE / 'session_plan.py'
+    out = ''
+    if script.is_file():
+        try:
+            p = subprocess.run([sys.executable, '-B', str(script), '--brain', str(brain)] + (['--module', module] if module else []) + ['--planner-prompt'],
+                               capture_output=True, text=True, timeout=60)
+            out = p.stdout if p.returncode == 0 else ''
+        except (OSError, subprocess.TimeoutExpired):
+            out = ''
+    m = re.match(r'(LAUNCH:[^\n]*)\n+```\w*\n(.*?)\n```\s*\Z', out, re.S)
+    if not m:
+        print('prompts-regen: planner prompt unavailable (session_plan.py --planner-prompt): Planner block skipped', file=sys.stderr)
+        return None
+    return {'name': str(plan['planner'].get('name', '')), 'launch': m.group(1)[len('LAUNCH:'):].strip(), 'prompt': m.group(2)}
+
+
+def planner_diff(old, now):
+    """Why the Planner block differs between the old blob and the new data, else ''."""
+    before, after = (old or {}).get('planner'), now.get('planner')
+    if before == after:
+        return ''
+    return 'Planner block ' + ('missing' if not before else 'removed' if not after else 'differs')
+
+
+def load_plan(brain, session_json, module=None):
     """The session plan (`session_plan.py --json`, or the --session-json file). Errors → exit 1, nothing written."""
     err = ''
     if session_json is not None:
@@ -418,7 +455,7 @@ def load_plan(brain, session_json):
         if not script.is_file():
             sys.exit('session-plan gate: session_plan.py is missing next to prompts-regen.py — renovate the brain')
         try:
-            p = subprocess.run([sys.executable, '-B', str(script), '--brain', str(brain), '--json'],
+            p = subprocess.run([sys.executable, '-B', str(script), '--brain', str(brain)] + (['--module', module] if module else []) + ['--json'],
                                capture_output=True, text=True, timeout=60)
         except (OSError, subprocess.TimeoutExpired) as exc:
             sys.exit(f'session-plan gate: session_plan.py did not run ({type(exc).__name__}). Nothing written.')
@@ -493,11 +530,14 @@ def plan_audit_gate(brain, execute_text):
 
 def main():
     ap = argparse.ArgumentParser(
-        description='Regenerate prompts.html (v6, data-driven) from execute.md §7 and the session plan.')
+        description='Regenerate prompts.html (v7, data-driven) from execute.md §7 and the session plan.')
     ap.add_argument('wave_ids', help='comma-separated wave ids, in the order the page should list them (e.g. W1,W2,WSEC-3)')
     ap.add_argument('out', help='path to the prompts.html to rebuild (or to create first, with --init)')
     ap.add_argument('--brain', required=True, type=pathlib.Path,
                      help='directory holding execute.md (and optionally task.md, prompts-titles.json)')
+    ap.add_argument('--module', metavar='REL', default=None,
+                     help='a brain that holds its docs in a module folder: --brain is the docs root, execute.md is read from <brain>/REL '
+                          'and REL is passed to session_plan.py (--json and --planner-prompt), as status-digest does')
     ap.add_argument('--lang', choices=['es', 'en'], default='es',
                      help='page language: <html lang> and the renderer\'s UI strings (default: es)')
     ap.add_argument('--project',
@@ -521,7 +561,10 @@ def main():
 
     allow = args.wave_ids.split(',')
     out = pathlib.Path(args.out)
-    brain = args.brain
+    root = args.brain
+    if args.module and '..' in pathlib.PurePath(args.module).parts:
+        ap.error('--module must not contain ".."')
+    brain = root / args.module.strip('/') if args.module else root
     titles_path = args.titles if args.titles is not None else brain / 'prompts-titles.json'
 
     if not (brain / 'execute.md').exists():
@@ -539,10 +582,13 @@ def main():
     if old_text is not None and '<section class="card"' not in old_text and not DATA_RE.search(old_text):
         sys.exit(f'{out}: not a regen page (no cards and no prompts-data blob); nothing written')
 
-    plan = load_plan(brain, args.session_json)
+    plan = load_plan(root, args.session_json, args.module)
     tmpl = read_template(tmpl_path)
     project = args.project or (old_project(old_text) if old_text else None) or brain_project(brain)
     data = build(brain, allow, args.lang, titles_path, old_text, args.closed, plan, project)
+    pdata = planner_data(root, plan, args.module)
+    if pdata:
+        data = {**{k: v for k, v in data.items() if k != 'lines'}, 'planner': pdata, 'lines': data['lines']}
     new_text = render(tmpl, data)
 
     now_v = shell_version(tmpl, MARKER)
@@ -558,7 +604,8 @@ def main():
             print(f'  --check: {out} is up to date ({len(allow)} waves)')
             return
         diffing = changed_waves(old_data(old_text), data, allow)
-        print(f'  --check: {out} is STALE, {len(diffing)}/{len(allow)} waves differ: {diffing} · {shell_line}')
+        why = planner_diff(old_data(old_text), data)
+        print(f'  --check: {out} is STALE, {len(diffing)}/{len(allow)} waves differ: {diffing} · {shell_line}' + (f' · {why}' if why else ''))
         sys.exit(1)
 
     out.parent.mkdir(parents=True, exist_ok=True)

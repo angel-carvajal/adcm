@@ -1,5 +1,18 @@
 # Changelog — adcm-toolkits
 
+## 0.28.0 — 2026-12-15
+
+Minor bump: every brain commit syncs with its upstream, a dev claims its wave, and a planner session keeps planning while the devs execute.
+
+- **Added: every brain commit syncs.** `brain-lock commit` fetches, replays the change in a temporary worktree and pushes with a retry; exit 3 is a conflict and exit 4 a failed `--verify`, and either way the pre-call state is restored. New `brain-lock sync [--discard]` brings a brain level with its upstream. A brain that is a subfolder of its repo works, and paths are taken literally (no pathspec magic).
+- **Added: a dev claims its wave.** Phase a starts with `session-plan --claim <Wave> --plan <fp>`: it flips ☐ to 🔄 and pushes just those files. A prompt whose PLAN line is stale is refused (exit 5, 6), a text conflict is retried once (exit 3), and a brain with no upstream commits locally and exits 0. `--stamp` writes the PLAN line; `--check` warns about a PLAN line out of date.
+- **Changed: handoffs and doc-sync.** Phases a, b and c commit and push their handoff at the close; doc-sync B runs `session-plan --stamp` after `docsync-apply --write`; the seal commit pushes.
+- **Added: the planner session.** A Sessions row with Workspace `planner` (one per project, no wave, outside `Max sessions`); `session-workspace` builds its folder with clean clones and its own clone of the brain, and `--refresh` fast-forwards them at the start of every planning run. `session-plan --publish -m <msg> -- <paths>` appends a row to `plan-changes.md`, commits and pushes atomically, and refuses a wave that is not ☐, a prompt with no CLAIM step, a missing or stale seal, and a changed file left out of PATHS (exits 1, 3, 4, 6, 7). `--json` carries a `planner` block, `--planner-prompt` prints its standing prompt (a Planner block in `prompts.html`, page shell v7), and `status-digest` shows `PLAN:` and `PLANNER` lines.
+- **Changed: seal rows carry their own time.** `plan-audit --seal` writes the time each row was sealed, not one time for the block.
+- **Changed: renovate.** `renovate-check` flags an `execute.md` without the BRAIN SYNC, CLAIM, handoff-commit or `--stamp` blocks; the README lists the upgrade steps from 0.27.0.
+- **Accepted limits.** Adjacent wave-map rows conflict textually and the second writer retries; a whole-file commit (`--claim`, `--publish`) can carry another session's hunk of the same file; the first seal after the upgrade rewrites the time of every row.
+- **Version constants.** The version markers read 0.28.0; `script-releases.json` regenerated.
+
 ## 0.27.0 — 2026-12-09
 
 Minor bump: the `session-workspace` CLI gains `--repair` and `--memory-from`.

@@ -3,6 +3,7 @@
 
 Usage:
   session_workspace.py --brain DIR --session NAME (--create | --status | --remove | --repair) [--apply] [--module M] [--root DIR] [--memory-from DIR]
+  session_workspace.py --brain DIR --session PLANNER --refresh
 
 Reads the lanes of the brain with session_plan (a sibling module) and manages `<root>/<Session>/<repo>/`, where
 <root> is the container's `projects/` folder. The owner runs it himself (`!` in a session); it is NOT copied into the brain.
@@ -16,7 +17,7 @@ clone with no pre-push hook) is marked `would refuse` in the plan, printed once,
             top-level `.env*` files (content never printed; they are added to .git/info/exclude unless already ignored);
             links the auto memory ONCE, at the session root: "autoMemoryDirectory" in <root>/<Session>/.claude/settings.local.json
             (sessions start in that folder, never inside a repo) points at the memory of the project where the main session
-            starts: --memory-from DIR, else the project root (session_plan.project_root: the nearest folder that holds both the brain and the workspace root; when the common folder is the home directory or above it, or is the brain or the workspace root itself, the brain's parent). Target = that folder's own
+            starts: --memory-from DIR, else the project root (session_plan.project_root, computed from the MAIN brain: the nearest folder that holds both the brain and the workspace root; when the common folder is the home directory or above it, or is the brain or the workspace root itself, the brain's parent; a planner's clone, which sits inside the root, reads it from its `adcm.projectRoot` git config). Target = that folder's own
             autoMemoryDirectory (its .claude/settings.local.json) else <config>/projects/<slug>/memory (config = $CLAUDE_CONFIG_DIR
             or ~/.claude; slug = the path with every non-alphanumeric character replaced by `-`). The target must be a folder with
             at least one file, else a warning and no key. An existing different root key is kept unless --memory-from is given.
@@ -37,6 +38,20 @@ After the clones, --create writes `<root>/<Session>/.session-env` (SESSION_NAME,
 SESSION_STACK_SHIFT, SESSION_PROJECT_ID, SESSION_PREVIEW, from the session's `env` in session_plan) and a short
 SESSION-ENV.md beside it on how that dev starts an own stack; both sit outside every repo, are rewritten only when
 they differ and are shown by --status. No environment row: a warning, no file. It never starts containers.
+PLANNER (a `### Sessions` row with Workspace `planner`, read from the `planner` key of session_plan; owns no wave, no environment): --create
+builds `<root>/<Planner>/` with a clean full clone of EVERY repo under the root (same per-clone rules as a dev, but no `.env*`
+files, no `.session-env`, no `SESSION-ENV.md`) and `<root>/<Planner>/<brain folder>` = a real `git clone` of the main brain's
+origin on its current branch, with the main brain's identity, core.hooksPath and pre-push (same rule as a code clone: the main brain
+needs an executable pre-push, and a remote, else --apply refuses). A brain that is a FOLDER of its git repo: the planner clones the whole
+repo to `<root>/<Planner>/<repo folder>` (session_plan `planner.brain_repo`) and the brain is the same subfolder inside it (`planner.brain`).
+Each repo's `ai-brain` symlink points at the brain folder of that clone. --create and --repair store the absolute workspace root and
+project root, computed from the MAIN brain, in the brain clone's git config (`adcm.root`, `adcm.projectRoot`), so session-plan,
+status-digest and prompts-regen resolve the root there with `--brain` alone. The settings file copied to a planner loses its `env` key.
+  --refresh  planner only (a dev is refused: devs rebase per their REBASE line); acts at once, no --apply: per repo, clean and on its
+            default branch -> `git pull --ff-only`, anything else skipped with its reason (dirty, other branch, diverged); the brain
+            clone gets brain-lock do_sync under the lock. One line per clone, exit 1 only when a git step failed.
+  --status / --remove / --repair cover the brain clone too (--repair restores the memory link, the brain clone's identity and hooks,
+            and the `ai-brain` symlinks).
 A session whose Workspace is `main` or that has no repos creates nothing. Claude Code only honours the memory setting
 after the session folder is trusted once.
 Exit codes: 0 ok · 1 error or refusal · 64 usage · 75 brain lock timeout.
@@ -61,6 +76,7 @@ except ImportError as exc:
 SETTINGS = os.path.join('.claude', 'settings.local.json')
 ENV_FILE, ENV_DOC = '.session-env', 'SESSION-ENV.md'
 MEMORY_KEY = 'autoMemoryDirectory'
+BRAIN_CLONE = 'ai-brain clone'  # the label of a planner's clone of the brain in plans and refusals
 
 
 def trust_line(ctx):
@@ -186,6 +202,15 @@ class Ctx:
         self.env, self.preview = env, preview
         self.base = os.path.join(root, session)
         self.changes, self.memory_from, self.project_root, self.failed = 0, None, None, False
+        self.planner, self.pbrain = False, None  # planner: pbrain = the brain folder of its own clone of the brain's repo
+        self.pbrain_repo, self.brain_top = None, brain  # the clone's git root, and the main brain's git root
+        self.exec_path = None  # planner: the main brain's execute.md, whose Sessions row must be upstream
+
+    @property
+    def clones(self):
+        """[(name, source main clone, destination)]: the repos, plus the brain clone of a planner."""
+        out = [(r, os.path.join(self.root, r), os.path.join(self.base, r)) for r in self.repos]
+        return out + ([(BRAIN_CLONE, self.brain_top, self.pbrain_repo)] if self.planner else [])
 
     def act(self, text, fn=None):
         self.changes += 1
@@ -209,19 +234,53 @@ def preflight(ctx):
             hard.add(r)
         elif not main_hook(main):
             errs[r] = '%s: the main clone has no pre-push hook (.git/hooks/pre-push or core.hooksPath): install it first' % r
+    if ctx.planner:
+        mb, k = ctx.brain_top, BRAIN_CLONE
+        if os.path.basename(ctx.pbrain_repo) in ctx.repos:
+            errs[k] = '%s: the brain folder name %s is also a repo of the root' % (k, os.path.basename(ctx.pbrain_repo))
+            hard.add(k)
+        elif not gout(mb, 'config', '--get', 'remote.origin.url'):
+            errs[k] = '%s: the main brain %s has no remote origin: the planner needs its own clone of it' % (k, mb)
+            hard.add(k)
+        elif not gout(mb, 'symbolic-ref', '-q', '--short', 'HEAD'):
+            errs[k] = '%s: the main brain is on a detached HEAD: check out its branch first' % k
+            hard.add(k)
+        elif not main_hook(mb):
+            errs[k] = '%s: the main brain has no pre-push hook (.git/hooks/pre-push or core.hooksPath): install it first' % k
+        elif ctx.exec_path and not row_upstream(ctx):
+            errs[k] = ('%s: the planner row of %s is not in the brain\'s upstream branch (the clone would have no planner): run '
+                       '`brain-lock --brain %s commit -m "docs: planner row" --push -- %s`' % (k, ctx.session, ctx.brain, os.path.relpath(ctx.exec_path, ctx.brain)))
     return errs, hard
 
 
-def clone(ctx, main, dest):
+def row_upstream(ctx):
+    """True when execute.md of the upstream branch of the main brain holds the planner's `### Sessions` row (no fetch: the last push or fetch)."""
+    top = ctx.brain_top
+    up = gout(top, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}') or 'origin/' + (gout(top, 'symbolic-ref', '-q', '--short', 'HEAD') or '')
+    rel = os.path.relpath(os.path.realpath(ctx.exec_path), os.path.realpath(top))
+    shown = gout(top, 'show', '%s:%s' % (up, rel))
+    return any(re.match(r'^\|\s*%s\s*\|.*\|\s*planner\s*\|' % re.escape(ctx.session), ln) for ln in (shown or '').split('\n'))
+
+
+def store_roots(ctx):
+    """Planner: the absolute root and project root (from the MAIN brain) in the brain clone's git config, where session-plan reads them."""
+    for key, val in (('adcm.root', ctx.root), ('adcm.projectRoot', ctx.project_root)):
+        if gout(ctx.pbrain_repo, 'config', '--local', '--get', key) != val:
+            ctx.act('set git config %s = %s in the %s' % (key, val, BRAIN_CLONE),
+                    lambda k=key, v=val: git(ctx.pbrain_repo, 'config', '--local', k, v))
+
+
+def clone(ctx, main, dest, branch=None):
     url = gout(main, 'config', '--get', 'remote.origin.url')
+    b = ['--branch', branch] if branch else []
 
     def go():
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        if url and git(main, 'clone', url, dest).returncode == 0:
+        if url and git(main, 'clone', *b, url, dest).returncode == 0:
             return
         if os.path.isdir(dest):
             shutil.rmtree(dest)
-        p = git(main, 'clone', main, dest)
+        p = git(main, 'clone', *b, main, dest)
         if p.returncode:
             raise RuntimeError('git clone failed')
         if url:
@@ -230,8 +289,10 @@ def clone(ctx, main, dest):
     ctx.act('clone %s -> %s' % (url or main, dest), go)
 
 
-def create_repo(ctx, repo):
-    main, dest = os.path.join(ctx.root, repo), os.path.join(ctx.base, repo)
+def create_repo(ctx, repo, main=None, dest=None):
+    code = main is None  # False for the planner's brain clone: no ai-brain link, settings or .env files
+    if code:
+        main, dest = os.path.join(ctx.root, repo), os.path.join(ctx.base, repo)
     say('%s:' % repo)
     if repo in ctx.errs:  # dry run only: --apply refuses before any repo is touched
         say('  would refuse: ' + ctx.errs[repo])
@@ -242,14 +303,16 @@ def create_repo(ctx, repo):
         say('error: %s exists and is not a clone' % dest)
         return 1
     if not exists:
-        clone(ctx, main, dest)
+        clone(ctx, main, dest, None if code else gout(main, 'symbolic-ref', '-q', '--short', 'HEAD'))
         if not ctx.apply:
-            say('  would copy identity and pre-push hook, link ai-brain, copy settings and .env* files, drop any memory key')
+            say('  would copy identity and pre-push hook' + (
+                (', link ai-brain, copy settings' + ('' if ctx.planner else ' and .env* files') + ', drop any memory key') if code else ''))
             return 0
     copy_git_setup(ctx, main, dest)
-    link_brain(ctx, main, dest, repo)
-    copy_local_files(ctx, main, dest)
-    strip_key(ctx, dest)
+    if code:
+        link_brain(ctx, main, dest, repo)
+        copy_local_files(ctx, main, dest)
+        strip_key(ctx, dest)
     if ctx.apply and not main_hook(dest):
         say('error: %s: the clone is unprotected, no executable pre-push runs there and its hooks folder does not come '
             'with a fresh clone: set it up there and re-run' % dest)
@@ -280,6 +343,8 @@ def copy_git_setup(ctx, main, dest):
 def link_brain(ctx, main, dest, repo):
     """The main clone's ai-brain symlink, re-pointed for the clone's depth and git-ignored."""
     tgt, lnk = link_target(main), os.path.join(dest, 'ai-brain')
+    if tgt is not None and ctx.planner:
+        tgt = ctx.pbrain  # a planner's clones see ITS clone of the brain, never the shared one
     if tgt is None:
         say('  skip ai-brain symlink: the main clone has none (or a real directory)')
     elif os.path.lexists(lnk):
@@ -297,12 +362,21 @@ def copy_local_files(ctx, main, dest):
     """The settings file and the untracked top-level .env* files, kept out of git."""
     s_src, s_dst = os.path.join(main, SETTINGS), os.path.join(dest, SETTINGS)
     if os.path.isfile(s_src) and not os.path.lexists(s_dst):
-        ctx.act('copy %s' % SETTINGS, lambda: (copy_file(s_src, s_dst), exclude(dest, SETTINGS)))
-    for n in untracked_env(main):
+        ctx.act('copy %s' % SETTINGS, lambda: (copy_file(s_src, s_dst), exclude(dest, SETTINGS), ctx.planner and drop_env(ctx, s_dst)))
+    for n in [] if ctx.planner else untracked_env(main):  # a planner never runs the stack: no .env* files
         if not os.path.lexists(os.path.join(dest, n)):
             ctx.act('copy %s' % n, lambda n=n: (copy_file(os.path.join(main, n), os.path.join(dest, n)), exclude(dest, n)))
         elif ctx.apply:
             exclude(dest, n)
+
+
+def drop_env(ctx, path):
+    """A planner runs no stack: its copied settings lose the `env` key (that key only)."""
+    data, err = read_json(path)
+    if err:
+        warn('%s is not valid JSON: left untouched' % path)
+    elif data and 'env' in data:
+        write_settings(ctx, path, {k: v for k, v in data.items() if k != 'env'})
 
 
 def write_settings(ctx, path, data):
@@ -513,10 +587,15 @@ def do_create(ctx):
     ctx.unprotected = False
     if any(create_repo(ctx, r) for r in ctx.repos):
         return 1
+    if ctx.planner and create_repo(ctx, BRAIN_CLONE, ctx.brain_top, ctx.pbrain_repo):
+        return 1
+    if ctx.planner:
+        store_roots(ctx)
     if ctx.apply:
         os.makedirs(ctx.base, exist_ok=True)
     link_root(ctx)
-    write_env(ctx)
+    if not ctx.planner:
+        write_env(ctx)
     rc = commit_readme(ctx, lambda t: upsert_row(t, ctx.session, ctx.repos),
                        'docs: workspace row for session %s' % ctx.session) or int(ctx.unprotected)
     say(trust_line(ctx))
@@ -538,7 +617,8 @@ def do_status(ctx):
         ident = all(gout(dest, 'config', '--get', k) == gout(main, 'config', '--get', k) for k in ('user.name', 'user.email'))
         tgt = link_target(main)
         lnk = os.path.join(dest, 'ai-brain')
-        sym = 'n/a' if tgt is None else ('ok' if os.path.islink(lnk) and os.path.isdir(lnk) else 'missing or broken')
+        sym = 'n/a' if tgt is None else ('ok' if os.path.islink(lnk) and os.path.isdir(lnk) and
+                                         (not ctx.planner or os.path.realpath(lnk) == os.path.realpath(ctx.pbrain)) else 'missing or broken')
         data, _ = read_json(os.path.join(dest, SETTINGS))
         legacy = ' · legacy memory link (run --repair)' if data and data.get(MEMORY_KEY) else ''
         say('%s: branch %s · %s · %s · hook %s · identity %s · symlink %s%s' % (
@@ -547,14 +627,51 @@ def do_status(ctx):
             ('ahead %s behind %s' % (ab[1], ab[0])) if len(ab) == 2 else 'no upstream',
             'ok' if main_hook(dest) else 'missing',
             'ok' if ident else 'differs', sym, legacy))
+    if ctx.planner:
+        bad |= brain_status(ctx)
     data, _ = read_json(os.path.join(ctx.base, SETTINGS))
     tgt = (data or {}).get(MEMORY_KEY)
     say('memory: %s' % ('%s · %d file(s)' % (tgt, memory_files(tgt)) if tgt else 'not set'))
-    say(env_status(ctx))
+    if not ctx.planner:
+        say(env_status(ctx))
     return bad
 
 
+def brain_status(ctx):
+    """One line for the planner's clone of the brain (1 when it is missing)."""
+    d = ctx.pbrain_repo
+    if not os.path.isdir(gitdir(d)):
+        say('%s: missing (run --create --apply)' % BRAIN_CLONE)
+        return 1
+    ab = git(d, 'rev-list', '--left-right', '--count', '@{u}...HEAD').stdout.split()
+    ident = all(gout(d, 'config', '--get', k) == gout(ctx.brain, 'config', '--get', k) for k in ('user.name', 'user.email'))
+    unpushed = int(gout(d, 'rev-list', '--count', 'HEAD', '--branches', '--not', '--remotes') or 0)
+    say('%s: branch %s · %s · %s · unpushed %d · hook %s · identity %s' % (
+        BRAIN_CLONE, gout(d, 'rev-parse', '--abbrev-ref', 'HEAD') or '?', 'dirty' if gout(d, 'status', '--porcelain') else 'clean',
+        ('ahead %s behind %s' % (ab[1], ab[0])) if len(ab) == 2 else 'no upstream', unpushed,
+        'ok' if main_hook(d) else 'missing', 'ok' if ident else 'differs'))
+    return 0
+
+
 # ---------------------------------------------------------------- repair
+def repair_link(ctx, main, dest, repo):
+    """Planner only: a missing, broken or misdirected ai-brain symlink is re-pointed at the planner's brain clone."""
+    lnk = os.path.join(dest, 'ai-brain')
+    if link_target(main) is None or (os.path.lexists(lnk) and not os.path.islink(lnk)):
+        return
+    rel = os.path.relpath(ctx.pbrain, dest)
+    if os.path.islink(lnk) and os.path.realpath(lnk) == os.path.realpath(ctx.pbrain):
+        return
+
+    def go():
+        if os.path.islink(lnk):
+            os.unlink(lnk)
+        os.symlink(rel, lnk)
+        if git(dest, 'check-ignore', '-q', 'ai-brain').returncode:
+            exclude(dest, 'ai-brain')
+    ctx.act('link %s/ai-brain -> %s' % (repo, rel), go)
+
+
 def do_repair(ctx):
     if not os.path.isdir(ctx.base):
         say('error: %s does not exist: run --create' % ctx.base)
@@ -567,8 +684,17 @@ def do_repair(ctx):
             warn('%s: clone missing at %s, skipped' % (r, dest))
             continue
         strip_key(ctx, dest)
+        if ctx.planner:
+            repair_link(ctx, os.path.join(ctx.root, r), dest, r)
+    if ctx.planner:
+        if os.path.isdir(gitdir(ctx.pbrain_repo)):
+            copy_git_setup(ctx, ctx.brain_top, ctx.pbrain_repo)
+            store_roots(ctx)
+        else:
+            warn('%s: missing at %s, skipped' % (BRAIN_CLONE, ctx.pbrain_repo))
     link_root(ctx)
-    write_env(ctx)
+    if not ctx.planner:
+        write_env(ctx)
     say(trust_line(ctx))
     say('config dir used: ' + config_dir())
     say('repair: nothing to change' if not ctx.changes else
@@ -577,10 +703,10 @@ def do_repair(ctx):
 
 
 # ---------------------------------------------------------------- remove
-def ignored_entries(ctx, repo):
+def ignored_entries(ctx, repo, dest):
     """Git-ignored entries of a clone (git's collapsed paths, possibly nested) that --create did not make: they go with the folder."""
-    main, dest = os.path.join(ctx.root, repo), os.path.join(ctx.base, repo)
-    allowed = {'ai-brain', '.claude', SETTINGS} | set(untracked_env(main))
+    main = os.path.join(ctx.root, repo)
+    allowed = {'ai-brain', '.claude', SETTINGS} | (set() if ctx.planner else set(untracked_env(main)))
     return [p.rstrip('/') for p in (l[3:].strip('"') for l in gout(dest, 'status', '--porcelain', '--ignored').split('\n')
                                     if l.startswith('!!')) if p.rstrip('/') not in allowed]
 
@@ -595,12 +721,12 @@ def refusals(ctx):
             sp = os.path.join(cl, n)
             if not (n == os.path.basename(SETTINGS) and (os.path.islink(sp) or os.path.isfile(sp))):
                 out.append('.claude/%s: not created by session-workspace' % n)
+    names = [c[0] for c in ctx.clones if c[0] != BRAIN_CLONE] + ([os.path.basename(ctx.pbrain_repo)] if ctx.planner else [])
     for n in sorted(os.listdir(ctx.base)):
-        if n not in ctx.repos and not (n in (ENV_FILE, ENV_DOC) and os.path.isfile(os.path.join(ctx.base, n))) \
+        if n not in names and not (n in (ENV_FILE, ENV_DOC) and os.path.isfile(os.path.join(ctx.base, n))) \
                 and not (n == '.claude' and os.path.isdir(os.path.join(ctx.base, n)) and not os.path.islink(os.path.join(ctx.base, n))):
             out.append('%s: not created by session-workspace' % n)
-    for r in ctx.repos:
-        main, dest = os.path.join(ctx.root, r), os.path.join(ctx.base, r)
+    for r, _main, dest in ctx.clones:
         if not os.path.isdir(gitdir(dest)):
             if os.path.lexists(dest):
                 out.append('%s: not a clone' % r)
@@ -633,8 +759,8 @@ def do_remove(ctx):
             for b in bad:
                 say('refused: ' + b)
             return 1
-        for r in ctx.repos:
-            ign = ignored_entries(ctx, r) if os.path.isdir(gitdir(os.path.join(ctx.base, r))) else []
+        for r, _main, dest in ctx.clones:
+            ign = ignored_entries(ctx, r, dest) if os.path.isdir(gitdir(dest)) else []
             if ign:
                 say('  %s: ignored content that goes with the folder: %s' % (r, ', '.join(ign)))
         cl = os.path.join(ctx.base, '.claude')
@@ -649,6 +775,83 @@ def do_remove(ctx):
     return commit_readme(ctx, lambda t: drop_row(t, ctx.session), 'docs: drop workspace row for session %s' % ctx.session)
 
 
+# ---------------------------------------------------------------- refresh
+def default_branch(dest):
+    h = gout(dest, 'symbolic-ref', '-q', '--short', 'refs/remotes/origin/HEAD')
+    if h:
+        return h.split('/', 1)[-1]
+    return next((b for b in ('main', 'master') if git(dest, 'rev-parse', '--verify', '-q', 'refs/heads/' + b).returncode == 0), None)
+
+
+def refresh_repo(dest):
+    """(line, failed) for one code clone: pull --ff-only when clean, on its default branch and not diverged."""
+    if not os.path.isdir(gitdir(dest)):
+        return 'missing (run --create --apply)', True
+    if gout(dest, 'status', '--porcelain'):
+        return 'skipped: dirty', False
+    cur, want = gout(dest, 'rev-parse', '--abbrev-ref', 'HEAD'), default_branch(dest)
+    if cur != want:
+        return 'skipped: on branch %s, not the default branch %s' % (cur, want or '?'), False
+    fe = git(dest, 'fetch', '-q', 'origin')
+    if fe.returncode:
+        return 'fetch failed: %s' % (fe.stderr.strip().split('\n')[-1] or 'git error'), True
+    ab = git(dest, 'rev-list', '--left-right', '--count', '@{u}...HEAD').stdout.split()
+    if len(ab) != 2:
+        return 'skipped: no upstream', False
+    behind, ahead = int(ab[0]), int(ab[1])
+    if behind and ahead:
+        return 'skipped: diverged (ahead %d, behind %d)' % (ahead, behind), False
+    if not behind:
+        return 'up to date' + (' (ahead %d)' % ahead if ahead else ''), False
+    p = git(dest, 'pull', '--ff-only', '-q')
+    if p.returncode:
+        return 'pull failed: %s' % (p.stderr.strip().split('\n')[-1] or 'git error'), True
+    return 'pulled %d commit(s)' % behind, False
+
+
+def do_refresh(ctx):
+    if not os.path.isdir(ctx.base):
+        say('error: workspace %s does not exist: run --create --apply' % ctx.base)
+        return 1
+    bad = 0
+    for r, _main, dest in ctx.clones:
+        if r == BRAIN_CLONE:
+            if not os.path.isdir(gitdir(dest)):
+                line, fail = 'missing (run --create --apply)', True
+            else:
+                try:
+                    with brain_lock.held(dest):
+                        rc = brain_lock.do_sync(dest)
+                except brain_lock.LockTimeout as exc:
+                    print('session-workspace: ' + str(exc), file=sys.stderr)
+                    return 75
+                line, fail = ('synced' if rc == 0 else 'sync failed (exit %d)' % rc), rc != 0
+        else:
+            line, fail = refresh_repo(dest)
+        say('%s: %s' % (r, line))
+        bad |= int(fail)
+    return bad
+
+
+def run_planner(args, plan, pl, brain, root):
+    if not os.path.isdir(root):
+        print('error: projects folder not found: %s' % root)
+        return 1
+    devs = [s['id'] for s in plan['sessions']]
+    repos = session_plan.clones_under(root, devs + [pl['name']])
+    ctx = Ctx(args.apply, root, pl['name'], repos, brain)
+    ctx.planner, ctx.pbrain, ctx.pbrain_repo = True, os.path.expanduser(pl['brain']), os.path.expanduser(pl['brain_repo'])
+    top = gout(brain, 'rev-parse', '--show-toplevel')
+    ctx.brain_top = os.path.realpath(top) if top else brain
+    ctx.exec_path = os.path.join(session_plan.module_dir(brain, args.module), 'execute.md')
+    ctx.memory_from, ctx.project_root = args.memory_from, os.path.expanduser(plan['project_root'])
+    if not repos:
+        print('error: no git clones under %s: nothing for the planner to clone' % root)
+        return 1
+    rc = {'create': do_create, 'status': do_status, 'remove': do_remove, 'repair': do_repair, 'refresh': do_refresh}[args.mode](ctx)
+    return rc or int(ctx.failed)
+
+
 def main(argv=None):
     ap = Parser(description='Create, inspect and remove the clone folder of a session.')
     ap.add_argument('--brain', required=True)
@@ -658,7 +861,7 @@ def main(argv=None):
     ap.add_argument('--memory-from', dest='memory_from')
     ap.add_argument('--apply', action='store_true')
     mode = ap.add_mutually_exclusive_group(required=True)
-    for m in ('create', 'status', 'remove', 'repair'):
+    for m in ('create', 'status', 'remove', 'repair', 'refresh'):
         mode.add_argument('--' + m, dest='mode', action='store_const', const=m)
     args = ap.parse_args(argv)
     brain = os.path.abspath(os.path.expanduser(args.brain))
@@ -680,11 +883,18 @@ def main(argv=None):
     if plan['implicit']:
         print('error: the plan is implicit (no Session column): there are no session workspaces')
         return 1
+    root = os.path.expanduser(plan['root'])
+    pl = plan.get('planner')
+    if pl and pl['name'] == args.session:
+        return run_planner(args, plan, pl, brain, root)
     ses = next((s for s in plan['sessions'] if s['id'] == args.session), None)
     if ses is None:
-        print('error: unknown session %s (known: %s)' % (args.session, ', '.join(s['id'] for s in plan['sessions'])))
+        print('error: unknown session %s (known: %s)%s' % (args.session, ', '.join(s['id'] for s in plan['sessions']),
+                                                         '' if pl else '; no planner declared (### Sessions row with Workspace planner)'))
         return 1
-    root = os.path.expanduser(plan['root'])
+    if args.mode == 'refresh':
+        print('error: --refresh is for the planner; %s is a dev session: devs rebase per their REBASE line' % args.session)
+        return 1
     if workspace.get(args.session) == 'main':
         print('session %s uses the main clones under %s: nothing to %s' % (
             args.session, root, {'status': 'report'}.get(args.mode, args.mode)))

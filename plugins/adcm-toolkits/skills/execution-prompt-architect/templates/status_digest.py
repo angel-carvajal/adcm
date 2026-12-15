@@ -29,6 +29,10 @@ Usage
                  NEXT lists the waves session-plan marks ready; `--prompt` with no wave and several sessions pending exits 1
                  listing `--prompt W3 · --prompt W5`. Plan implicit, missing, slow (5 s), failing or unparsable = the
                  single-session output, byte for byte (the flag is then ignored with a note on stderr)
+  planner        a plan with a `Workspace planner` row: `PLAN: changed <time> by <planner> · <waves>` (latest plan-changes.md row,
+                 any session, shed first); `--session <planner>` or the planner's cwd prints `PLANNER [<name>]: <N> plan changes ·
+                 last <time>` instead of PHASE / SPEND / NEXT, and `--prompt` prints `session-plan --planner-prompt`; session-plan's
+                 `PLAN line out of date` warning prints as `STALE: PLAN line out of date: <waves> — run --stamp`
   --json         same data as one JSON object; its "text" key holds the plain lines
   --courier P    courier_preflight.py to run; default <script_dir>/../../artifact-courier/scripts/
                  courier_preflight.py, then <brain>/scripts/courier_preflight.py, then the newest
@@ -84,7 +88,7 @@ import sys
 import time
 import unicodedata
 
-__version__ = "0.27.0"
+__version__ = "0.28.0"
 
 KNOWN = "✅⛔⏸🔄☐🔀🔬"  # keep in sync with plans-regen.py GL ('✅⛔⏸🔄☐'), which this set extends
 GLYPH_ORDER = KNOWN[0] + KNOWN[3] + KNOWN[1:3] + KNOWN[4:]  # display order: done, doing, blocked, paused, ...
@@ -123,7 +127,7 @@ EMPTY_WORDS = frozenset("none ninguno ninguna nada n/a na nothing right now for 
 NOT_A_WAVE = re.compile(r"(?:sub)?totals?|suma|legend|leyenda", re.I)
 PLACEHOLDER = re.compile(r"\{[^{}\n]+\}|<[^>\n]*>")  # {{x}}, {x} and <x> template placeholders
 HR = re.compile(r"\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
-MUST = re.compile(r"(?:STATUS|git|WAVES|NEXT|LAST LOG|PHASE|PLAN-AUDIT|STALE|PENDING-HUMAN|MRS:|ARTIFACTS|DIGEST:)")
+MUST = re.compile(r"(?:PLANNER|STATUS|git|WAVES|NEXT|LAST LOG|PHASE|PLAN-AUDIT|STALE|PENDING-HUMAN|MRS:|ARTIFACTS|DIGEST:)")
 MAIN_TRIPLE = re.compile(r"(?:\b([a-e])\s+)?(\d+)\s*Bash\s*·\s*(\d+)\s*(?:Read|Lect\w*)\s*·\s*(\d+)\s*compact\w*", re.I)
 HAND_NAME = re.compile(r"^(.+)-(\d{2,})-([a-e])\.md$")
 PROTOCOL = re.compile(r">\s*\*\*Protocol:\*\*\s*adcm-toolkits\s+(\d+)\.(\d+)(?:\.(\d+))?")
@@ -216,9 +220,12 @@ def strip_comments(text):
 
 
 # ---------------------------------------------------------------- small utilities
+CONTROL = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f]')  # C0 (but tab and newline) and C1: never printed from a document
+
+
 def tidy(s):
-    """plain() text (input cut to 4k chars) with U+FE0F removed and every whitespace run collapsed."""
-    return ' '.join(plain(s[:4000]).replace(FE0F, '').split())
+    """plain() text (input cut to 4k chars) with U+FE0F and control bytes removed and every whitespace run collapsed."""
+    return ' '.join(CONTROL.sub('', plain(s[:4000])).replace(FE0F, '').split())
 
 
 def clip(s, n):
@@ -820,15 +827,19 @@ def session_plan(brain, module):
             'waves': {i: [w['id'] for w in waves if w['session'] == i] for i in ids},
             'ready': [w['id'] for w in waves if w['ready']],
             'waiting': {w['id']: [u for u in w['waits'] if u not in done] for w in waves if w['status'] == '☐'},
-            'root': j.get('root') if isinstance(j.get('root'), str) else None}
+            'root': j.get('root') if isinstance(j.get('root'), str) else None,
+            'planner': tidy(str(j['planner']['name'])) if isinstance(j.get('planner'), dict) and j['planner'].get('name') else None,
+            'warnings': [tidy(str(x)) for x in j.get('warnings') or [] if str(x).startswith('PLAN line out of date')]}
 
 
 def session_scope(plan, arg):
     """(session ids in scope, error|None): --session NAME, else the session the cwd sits in
     (`<root>/<Session>/...` under the plan's root, or the legacy `.../projects/<Session>/...`), else every session."""
-    ids = plan['ids']
+    ids, pl = plan['ids'], plan.get('planner')
     if arg:
-        return ([arg], None) if arg in ids else (None, 'unknown session %r (known: %s)' % (arg, ', '.join(ids)))
+        if arg == pl:
+            return [], None  # the planner owns no wave: an empty scope, run_digest turns it into planner mode
+        return ([arg], None) if arg in ids else (None, 'unknown session %r (known: %s)' % (arg, ', '.join(ids + ([pl] if pl else []))))
     try:
         cwd = os.getcwd()
         parts = re.split(r'[\\/]+', cwd)
@@ -840,9 +851,13 @@ def session_scope(plan, arg):
         except ValueError:  # another drive
             rel = os.pardir
         head = re.split(r'[\\/]+', rel)[0]
+        if head == pl:
+            return [], None
         if head in ids:
             return [head], None
     for i, part in enumerate(parts[:-1]):
+        if part == 'projects' and parts[i + 1] == pl:
+            return [], None
         if part == 'projects' and parts[i + 1] in ids:
             return [parts[i + 1]], None
     return list(ids), None
@@ -920,6 +935,26 @@ def prompts_of(path):
     return out
 
 
+PLAN_ROW = re.compile(r'\|\s*(\d{4}-\d{2}-\d{2}T[\d:.]+Z?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|')
+
+
+def plan_changes(tdir):
+    """[(time, planner, waves)] of plan-changes.md beside task.md, file order; [] without the file."""
+    try:
+        with open(os.path.join(tdir, 'plan-changes.md'), encoding='utf-8', errors='replace') as fh:
+            return [tuple(tidy(x) for x in m.groups()) for m in map(PLAN_ROW.match, fh.read().split('\n')) if m]
+    except OSError:
+        return []
+
+
+def planner_prompt(brain, module):
+    """stdout of the sibling `session_plan.py --planner-prompt` (15 s), else None."""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'session_plan.py')
+    rc, out, _ = run([sys.executable, script, '--brain', brain] + (['--module', module] if module else []) + ['--planner-prompt'],
+                     timeout=15)
+    return out if rc == 0 and out.strip() else None
+
+
 def prompt_cmd(args, brain, module, tdir, R, h):
     """Print the fenced prompt of the pending (or named) phase; message on stderr and exit 1 when there is none."""
     def fail(msg):
@@ -932,6 +967,12 @@ def prompt_cmd(args, brain, module, tdir, R, h):
         return fail('no execute.md in %s' % brain)
     entries = prompts_of(ex)
     phased = any(e[1] for e in entries)
+    if not wave and R.get('_planner'):
+        out = planner_prompt(brain, module)
+        if out is None:
+            return fail('session-plan --planner-prompt printed nothing (run session-plan --check)')
+        sys.stdout.write(out)
+        return 0
     if not wave:
         if R.get('_plan'):
             view = [e for e in lane_view(R, phased) if e['ph']]
@@ -1083,6 +1124,8 @@ def waves_lines(R, trim):
             out.append(s)
         if len(group) > keep:
             out.append('  %s +%d more' % (glyph, len(group) - keep))
+    if R.get('_planner'):
+        return out  # the planner owns no wave: no ready line
     sr = R.get('_scope_ready')  # session lanes: the waves session-plan marks ready, within the scope
     ready = R['ready'] if sr is None else sr
     if ready:
@@ -1139,10 +1182,13 @@ def log_lines(R, width, trim):
     return out
 
 
-def phase_lines(R):
+def phase_lines(R, trim=0):
     pa = R['plan_audit']
     out = []
-    for e in R.get('phases') or [{'session': None, 'h': R['handoffs'], 'ph': R['phase']}]:
+    if R.get('planner'):
+        pl = R['planner']
+        out.append('PLANNER [%s]: %d plan changes · last %s' % (pl['name'], pl['changes'], pl['last'] or '—'))
+    for e in R['phases'] if R.get('phases') is not None else [{'session': None, 'h': R['handoffs'], 'ph': R['phase']}]:
         h, ph, tag = e['h'], e['ph'], '[%s] ' % e['session'] if e['session'] else ''
         if ph:
             same = bool(h) and h['wave'] == ph['wave']
@@ -1158,6 +1204,9 @@ def phase_lines(R):
         out.append({'ok': 'PLAN-AUDIT: ok', 'missing': 'PLAN-AUDIT: BLOCKED (plan_audit.py missing — renovate the brain)', 'blocked': 'PLAN-AUDIT: BLOCKED' + (' · ' + pa['reason'] if pa['reason'] else ''),
                     'stale': 'PLAN-AUDIT: stale (%s)' % ', '.join(pa['stale']),
                     'unavailable': 'PLAN-AUDIT: unavailable (%s)' % pa['reason']}[pa['state']])
+    if R.get('plan_changes') and trim < 4:  # MUTATION-KEY: plan-line
+        c = R['plan_changes']['last']
+        out.append('PLAN: changed %s by %s · %s' % (c['time'], c['planner'], c['waves'] or '—'))
     if R['stale']:
         out += R['stale'] if isinstance(R['stale'], list) else [R['stale']]
     return out
@@ -1197,7 +1246,7 @@ def build(R, width, trim):
     p = R['project']
     out = ['STATUS ' + (p['title'] + (' — ' + p['subtitle'] if p['subtitle'] else '') if p['title'] else R['_dirname']),
            brain_line(R['_brain'], p['module'], p['modules'], width), git_line(R['git'])]
-    out += waves_lines(R, trim) + log_lines(R, width, trim) + phase_lines(R) + pending_lines(R, trim)
+    out += waves_lines(R, trim) + log_lines(R, width, trim) + phase_lines(R, trim) + pending_lines(R, trim)
     if R['resume'] and trim < 2:
         out.append('RESUME ' + clip(R['resume'], 140))
     out += mrs_lines(R, trim)
@@ -1312,16 +1361,22 @@ def run_digest(args):
         if err:
             sys.stderr.write('status_digest.py: error: --session: %s\n' % err)
             return 64
+        R['_planner'] = R['_scope'] == [] and plan.get('planner')  # MUTATION-KEY: planner-scope
         R['_scope_ready'] = [w for w in plan['ready'] if plan['of'][w] in R['_scope']]
         R['_scope_waiting'] = list(dict.fromkeys(u for w, us in plan['waiting'].items() if plan['of'][w] in R['_scope'] for u in us))
     elif args.session:
         sys.stderr.write('status_digest.py: --session %s ignored: no explicit session plan\n' % args.session)
     if args.prompt is not None:
         return prompt_cmd(args, brain, module, tdir, R, h)
+    chg = plan_changes(tdir)
+    if chg:
+        R['plan_changes'] = {'n': len(chg), 'last': {'time': chg[-1][0], 'planner': chg[-1][1], 'waves': chg[-1][2]}}
+    if R.get('_planner'):
+        R['planner'] = {'name': R['_planner'], 'changes': len(chg), 'last': chg[-1][0] if chg else None}
     R['git'] = {'kind': 'off'} if args.no_git else git_info(brain)
     R['plan_audit'] = plan_audit(brain, module, tdir)
     if plan:
-        R['phases'] = lane_view(R, phased_exec(tdir, brain))
+        R['phases'] = [] if R.get('_planner') else lane_view(R, phased_exec(tdir, brain))
         for e in R['phases']:
             if e['ph']:
                 e['ph']['withheld'] = audit_withholds(R['plan_audit'], e['ph']['wave'])
@@ -1348,6 +1403,8 @@ def run_digest(args):
         if e['h'] and ent and e['h']['date'] > ent['date']:
             lane_stale.append('STALE [%s]: %s (%s) is newer than the last logbook entry (%s)' % (
                 e['session'], e['h']['latest'], e['h']['date'], ent['date']))
+    if plan:
+        lane_stale += ['STALE: ' + x for x in plan['warnings']]
     if lane_stale:
         R['stale'] = lane_stale
     elif last and h and h['date'] > last['date'] and not plan:

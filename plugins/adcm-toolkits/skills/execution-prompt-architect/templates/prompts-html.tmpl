@@ -8,8 +8,8 @@ Placeholders (written in the body as double-brace tokens):
   LANG          (double-brace token) "es" or "en"; selects the strings dict in the script.
   DATA_JSON     (double-brace token) the page data, one JSON document inside the application/json
                     script element (id prompts-data), with & < > escaped as &
-                    < >. Shape: {"v":6,"lang","project","plan":<session-plan
-                    --json>,"lines":[unique prompt lines],"waves":[{"id","title","status","gate",
+                    < >. Shape: {"v":7,"lang","project","plan":<session-plan
+                    --json>,"planner":{"name","launch","prompt"}(only with a planner),"lines":[unique prompt lines],"waves":[{"id","title","status","gate",
                     "session","open","missing"(only on a wave with no §7 block),
                     "phases":[{"p","title","status","launch","cd","collapsed",
                     "deliveries":[{"heading","t":[indexes into lines]}]}]}]}. A delivery's
@@ -33,7 +33,7 @@ Shell versioning: bump the version in the shell marker (before the style block) 
 <title>Prompts {{PROJECT_NAME}}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
-<!-- prompts-html shell v6 -->
+<!-- prompts-html shell v7 -->
 <style>
 :root{--bg:#0f0d09;--surface:#16140f;--raised:#1c1913;--text:#f2ebdd;--muted:#a89f8d;
 --border:#2a2620;--border-strong:#3d382e;--gold:#c9a227;--gold-hi:#e3bc45;
@@ -201,6 +201,7 @@ section.sec{padding-top:26px}
   <a class="pill" href="#intro" data-i="nav_intro"></a>
   <a class="pill" href="#timeline" data-i="nav_timeline"></a>
   <a class="pill" href="#picker" data-i="nav_picker"></a>
+  <a class="pill" id="nav-planner" href="#planner" data-i="nav_planner" hidden></a>
   <span class="grow"></span>
   <button class="pill" id="theme" type="button" data-i="theme" aria-label="Theme">◐</button>
 </nav>
@@ -221,6 +222,10 @@ section.sec{padding-top:26px}
   <div id="pk-body"></div>
   <div id="panel" aria-live="polite"></div>
 </section>
+<section class="sec" id="planner" hidden aria-labelledby="pl-h">
+  <div class="sec-h"><h2 id="pl-h"></h2></div>
+  <div id="pl-body"></div>
+</section>
 </main>
 <footer></footer>
 <script type="application/json" id="prompts-data">{{DATA_JSON}}</script>
@@ -228,7 +233,7 @@ section.sec{padding-top:26px}
 (()=>{
 const D=JSON.parse(document.getElementById('prompts-data').textContent);
 const P=D.plan||{sessions:[],milestones:[],waves:[],edges:[],total:1,implicit:true};
-const S={es:{nav_intro:'Intro',nav_timeline:'Timeline',nav_picker:'Olas',theme:'Cambiar tema',
+const S={es:{nav_intro:'Intro',nav_timeline:'Timeline',nav_picker:'Olas',nav_planner:'Planner',planner_h:'Planner',standing:'Prompt permanente',theme:'Cambiar tema',
 howto:'Cada fila del timeline es una sesión de trabajo y cada barra una ola. Elige una ola con un clic en su barra, con el buscador o por sesión; luego abre la fase pendiente, copia su línea LAUNCH y el prompt, y pégalos en una sesión limpia en modo ejecución. Fuente canónica: execute.md §7; si esta página y execute.md difieren, manda execute.md.',
 tl_h:'Sesiones y olas',tl_note:'Las barras ocupan su duración estimada; los hitos cierran cada etapa. Pasa el cursor o elige una barra para ver de qué depende.',ndone:n=>n+(n===1?' hecha':' hechas'),nosess:'Sin sesión',np_t:'Todavía sin prompt',np_d:'Esta ola está en el plan, pero execute.md §7 no tiene su bloque. Planifícala (prompts de §7) y vuelve a generar esta página.',np:'sin prompt, falta planificar',tl_sess:'Sesión',tl_ms:'Hitos',
 ses:n=>n+(n===1?' sesión':' sesiones'),reached:'alcanzado',ready:'lista para arrancar',off:'Sus prompts no están en esta página',
@@ -237,7 +242,7 @@ pick:'Elige una ola para ver sus prompts.',waits:'Espera a',none:'nada',cwd:'Car
 launch:'LAUNCH',phase:'Fase',nodel:'Fase cerrada: sin entregas guardadas.',noprompt:'Esta fase no tiene prompt en §7.',gate:'⚠gate',
 st:{done:'mergeada',prog:'en curso',block:'bloqueada',hold:'en pausa',pend:'pendiente'},
 copyprompt:'Copiar prompt',extra:'Entrega adicional'},
-en:{nav_intro:'Intro',nav_timeline:'Timeline',nav_picker:'Waves',theme:'Toggle theme',
+en:{nav_intro:'Intro',nav_timeline:'Timeline',nav_picker:'Waves',nav_planner:'Planner',planner_h:'Planner',standing:'Standing prompt',theme:'Toggle theme',
 howto:'Each timeline row is a working session and each bar a wave. Pick a wave by clicking its bar, with the search box, or by session; then open the pending phase, copy its LAUNCH line and the prompt, and paste them into a clean session in execution mode. Canonical source: execute.md §7; if this page and execute.md differ, execute.md wins.',
 tl_h:'Sessions and waves',tl_note:'Bars span their estimated duration; milestones close each stage. Hover or pick a bar to see what it waits for.',ndone:n=>n+' done',nosess:'No session',np_t:'No prompt yet',np_d:'This wave is in the plan, but execute.md §7 has no block for it. Plan it (the §7 prompts), then regenerate this page.',np:'no prompt yet, needs planning',tl_sess:'Session',tl_ms:'Milestones',
 ses:n=>n+(n===1?' session':' sessions'),reached:'reached',ready:'ready to start',off:'Its prompts are not on this page',
@@ -458,6 +463,13 @@ const text=txt(d);const pre=el('pre',{},el('code',{},text));
 const label=i===0?T.copyprompt:T.copy;
 body.append(el('div',{class:'dl'},
 el('div',{class:'pbar'},el('span',{class:'h'},d.heading||(i===0?'':T.extra)),copyBtn(()=>text,label)),pre))})}
+
+/* ---------- planner ---------- */
+if(D.planner){const pl=D.planner,pb=$('#pl-body');
+$('#pl-h').textContent=T.planner_h+' · '+pl.name;
+pb.append(el('div',{class:'launch'},el('span',{class:'tid'},T.launch),el('code',{},pl.launch),copyBtn(()=>pl.launch,T.copy)),
+el('div',{class:'dl'},el('div',{class:'pbar'},el('span',{class:'h'},T.standing),copyBtn(()=>pl.prompt,T.copyprompt)),el('pre',{},el('code',{},pl.prompt))));
+$('#planner').hidden=false;$('#nav-planner').hidden=false}
 
 /* ---------- hash ---------- */
 function fromHash(){

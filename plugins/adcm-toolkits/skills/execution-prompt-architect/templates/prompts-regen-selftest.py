@@ -5,16 +5,16 @@ Usage:
   python3 prompts-regen-selftest.py [--script PATH] [--only NAME] [--keep]
 
 Builds one throwaway `tempfile` tree per case: a `bin/` dir holding a COPY of the script (plus plan_audit.py)
-and a minimal stand-in `prompts-html.tmpl` that honours the v6 template contract, so the suite never depends
+and a minimal stand-in `prompts-html.tmpl` that honours the v7 template contract, so the suite never depends
 on the real template's CSS or renderer; a brain dir holding execute.md (and task.md where needed); and a
 session-plan JSON handed over with `--session-json` (the subprocess path is tested with a stub
 `session_plan.py`). The script runs as a subprocess and prints `PASS|FAIL|SKIP <case> [- why]`.
 
 Asserted: the `prompts-data` JSON blob (waves, phases, `open`, `cd`, deliveries, `--closed summary|full`,
 project name precedence, the embedded plan) and the contract hooks only (`<html lang>`, `{{PROJECT_NAME}}`,
-the `shell v6` marker before `<style>`, sections intro/timeline/picker, the blob's escaping), plus the CLI:
+the `shell v7` marker before `<style>`, sections intro/timeline/picker, the blob's escaping), plus the CLI:
 --init, --check (bytes; lists the waves whose JSON changed), two runs byte-identical, v1-v4 pages rebuilt
-whole, v5/v6 pages accepted (a v5 shell is refreshed to v6), a wave with no §7 block rendered as "needs planning"
+whole, v5/v7 pages accepted (a v5 shell is refreshed to v7), a wave with no §7 block rendered as "needs planning"
 (warning on stderr, exit 0, no `## 7.` still aborts), the deduplicated line table (round trip), zero-width and null-session waves, the plan-audit gate and the session-plan gate (errors, sibling missing).
 
 Fixtures use `### Wave <ID> — <title> — <glyph> <status text>`; names are Acme-... only. --keep leaves the temp trees.
@@ -38,7 +38,7 @@ STAND_IN = """<!-- stand-in doc comment mentioning {{DATA_JSON}} and {{PROJECT_N
 <!DOCTYPE html>
 <html lang="{{LANG}}">
 <head><meta charset="utf-8"><title>Prompts {{PROJECT_NAME}}</title>
-<!-- prompts-html shell v6 -->
+<!-- prompts-html shell v7 -->
 <style>body{margin:0}</style></head>
 <body><h1>{{PROJECT_NAME}}</h1>
 <section id="intro"></section><section id="timeline"></section><section id="picker"></section>
@@ -225,14 +225,14 @@ def case_contract_hooks(ctx, t):
     t.eq(r.rc, 0, "exit code: " + r.text[:120])
     t.has(out, '<html lang="en">', "{{LANG}} substituted")
     t.has(out, "<title>Prompts Acme &lt;Q&gt; &amp; Co</title>", "{{PROJECT_NAME}} substituted, HTML-escaped")
-    t.ok(re.search(r"<!-- prompts-html shell v6 -->\s*<style>", out) is not None, "shell marker right before <style>")
+    t.ok(re.search(r"<!-- prompts-html shell v7 -->\s*<style>", out) is not None, "shell marker right before <style>")
     for sec in ("intro", "timeline", "picker"):
         t.has(out, f'id="{sec}"', f"section {sec}")
     t.lacks(out, "{{", "no placeholder left")
     t.lacks(out, "stand-in doc comment", "the template's leading doc comment is not part of the page")
     t.eq(len(BLOB.findall(out)), 1, "exactly one data blob")
     raw = raw_blob(out)
-    t.eq((raw["v"], raw["lang"], raw["project"]), (6, "en", "Acme <Q> & Co"), "blob header")
+    t.eq((raw["v"], raw["lang"], raw["project"]), (7, "en", "Acme <Q> & Co"), "blob header")
     t.eq(list(raw), ["v", "lang", "project", "plan", "lines", "waves"], "blob key order")
     t.eq(d["plan"], implicit_plan(["W1"]), "the session plan is embedded as given")
 
@@ -403,26 +403,26 @@ def case_title_fallbacks(ctx, t):
     t.eq(W(blob(ctx.read("prompts.html")), "W2a")["title"], "From Titles File", "prompts-titles.json wins")
 
 
-def case_v4_rebuilt_to_v6(ctx, t):
+def case_v4_rebuilt_to_v7(ctx, t):
     md = execute_md(wave("W1", "Alpha", "☐", "BODY-1"), wave("W2", "Beta", "🔄", "BODY-2"))
     brain = ctx.brain("b", md)
     old = v4_page("Acme-Old", [("w1", "W1", "Alpha"), ("w2", "W2", "Beta")], extra="<!-- hand-edited hero -->")
     ctx.write("prompts.html", old)
     r = ctx.run("W1,W2", "prompts.html", brain, "--check")
     t.eq(r.rc, 1, "--check flags a v4 page as stale")
-    t.has(r.text, "shell: would rebuild v4→v6", "--check names the shell change")
+    t.has(r.text, "shell: would rebuild v4→v7", "--check names the shell change")
     t.has(r.text, "['W1', 'W2']", "--check lists every wave of a page with no blob")
     t.eq(ctx.read("prompts.html"), old, "--check writes nothing")
     r = ctx.run("W1,W2", "prompts.html", brain)
     t.eq(r.rc, 0, "rebuild exit code: " + r.text[:120])
-    t.has(r.text, "shell: rebuilt v4→v6", "the run reports the rebuild")
+    t.has(r.text, "shell: rebuilt v4→v7", "the run reports the rebuild")
     new = ctx.read("prompts.html")
-    t.has(new, "<!-- prompts-html shell v6 -->", "v6 marker written")
+    t.has(new, "<!-- prompts-html shell v7 -->", "v7 marker written")
     t.lacks(new, "shell v4", "old marker gone")
     t.lacks(new, "hand-edited hero", "the page is rebuilt whole")
     t.lacks(new, '<section class="card"', "no cards")
     d = blob(new)
-    t.eq((raw_blob(new)["v"], d["project"]), (6, "Acme-Old"), "project kept from the old <title>")
+    t.eq((raw_blob(new)["v"], d["project"]), (7, "Acme-Old"), "project kept from the old <title>")
     t.eq([texts(W(d, i)) for i in ("W1", "W2")], [["BODY-1"], ["BODY-2"]], "waves rebuilt from §7")
     r = ctx.run("W1,W2", "prompts.html", brain)
     t.has(r.text, "shell: current", "second run: shell current")
@@ -522,6 +522,16 @@ def case_phase_aggregate(ctx, t):
     t.eq((W(d, "W1")["gate"], W(d, "W2")["gate"]), (True, False), "gate flag from ⚠")
     r = ctx.run("W1,W9", "p2.html", ctx.path("brain2"))
     t.ok(r.rc == 0 and "W9" in r.err, "an allow-listed wave with no §7 block is a warning on stderr, not an abort")
+
+
+def case_claimed_wave_shows_the_wave_map_status(ctx, t):
+    md = execute_md("### W1 \u00b7 a \u2014 Implement \u2014 \u2610 pending\n\n```text\nx\n```",
+                    "### W2 \u00b7 a \u2014 Implement \u2014 \u2610 pending\n\n```text\ny\n```")
+    plan = implicit_plan(["W1", "W2"])
+    plan["waves"][0].update(status="\U0001F504", ready=False)  # claimed: the wave map says in progress, the §7 heading still says pending
+    _, d, _ = build(ctx, "W1,W2", md, plan=plan)
+    t.eq((W(d, "W1")["status"], W(d, "W2")["status"]), ("\U0001F504", "\u2610"), "a claimed wave is 🔄 on the page, an unclaimed one stays ☐")
+    t.eq(W(d, "W1")["open"], "a", "its open phase is untouched")
 
 
 def case_wave_title_precedence(ctx, t):
@@ -726,7 +736,7 @@ def case_real_sibling_and_gate_cell(ctx, t):
 
 
 def case_v5_shell_refreshed(ctx, t):
-    """A page built by the v5 shell (full `text` deliveries, shell v5 marker) is refreshed whole to v6."""
+    """A page built by the v5 shell (full `text` deliveries, shell v5 marker) is refreshed whole to v7."""
     md = execute_md(wave("W1", "Alpha", "☐", "BODY-1"))
     brain = ctx.brain("b", md)
     old = ('<!DOCTYPE html><html lang="es"><head><title>Prompts Acme-V5</title>\n<!-- prompts-html shell v5 -->\n<style>x{}</style></head><body>'
@@ -736,14 +746,14 @@ def case_v5_shell_refreshed(ctx, t):
     ctx.write("prompts.html", old)
     r = ctx.run("W1", "prompts.html", brain, "--check")
     t.eq(r.rc, 1, "--check flags the v5 shell")
-    t.has(r.text, "shell: would rebuild v5→v6", "--check names the shell change")
+    t.has(r.text, "shell: would rebuild v5→v7", "--check names the shell change")
     t.has(r.text, "0/1 waves differ", "the decoded prompt is unchanged, so no wave is listed as changed: " + r.text[:160])
     r = ctx.run("W1", "prompts.html", brain)
     t.eq(r.rc, 0, "refresh exit code: " + r.text[:120])
-    t.has(r.text, "shell: rebuilt v5→v6", "the run reports the refresh")
+    t.has(r.text, "shell: rebuilt v5→v7", "the run reports the refresh")
     new = ctx.read("prompts.html")
-    t.has(new, "<!-- prompts-html shell v6 -->", "v6 marker written")
-    t.eq((raw_blob(new)["v"], blob(new)["project"], texts(W(blob(new), "W1"))), (6, "Acme-V5", ["BODY-1"]), "rebuilt as v6")
+    t.has(new, "<!-- prompts-html shell v7 -->", "v7 marker written")
+    t.eq((raw_blob(new)["v"], blob(new)["project"], texts(W(blob(new), "W1"))), (7, "Acme-V5", ["BODY-1"]), "rebuilt as v7")
 
 
 def case_missing_prompt(ctx, t):
@@ -818,9 +828,9 @@ def case_zero_width_null_session(ctx, t):
 
 
 def case_real_template(ctx, t):
-    """The shipped template (not the stand-in) carries the v6 contract and the renderer pieces this release added."""
+    """The shipped template (not the stand-in) carries the v7 contract and the renderer pieces this release added."""
     tmpl = open(os.path.join(HERE, "prompts-html.tmpl"), encoding="utf-8").read()
-    t.ok(re.search(r"<!-- prompts-html shell v6 -->\s*<style>", tmpl) is not None, "shell v6 marker right before <style>")
+    t.ok(re.search(r"<!-- prompts-html shell v7 -->\s*<style>", tmpl) is not None, "shell v7 marker right before <style>")
     for needle, what in [("D.lines", "reads the shared line table"), ("dchip", "the compact 'N done' chip"), ("T.np_t", "the needs-planning card"),
                          ("overflow-x:clip", "no sideways scroll of the page body"), ("z-index:0;overflow:visible", "arrows drawn behind the bars"),
                          ("hidden=w=>", "zero-width done waves draw no bar")]:
@@ -874,13 +884,121 @@ def case_init_project_from_brain(ctx, t):
 
 def case_help_shell_version(ctx, t):
     p = subprocess.run([sys.executable, ctx.script, "--help"], capture_output=True, text=True, encoding="utf-8", env=ctx.env)
-    t.has(p.stdout, "(v6, data-driven)", "help says v6")
+    t.has(p.stdout, "(v7, data-driven)", "help says v7")
     t.lacks(p.stdout, "v5, data-driven", "help no longer says v5")
+
+
+# ------------------------------------------------------------------ 0.28.0: the planner block
+PLANNER = {"name": "Acme-Planner", "cwd": "~/acme/Acme-Planner", "brain": "~/acme/Acme-Planner/ai-brain"}
+PL_PROMPT = ("LAUNCH: /model fable · /effort max\n\n```text\nSESSION: Acme-Planner · cwd ~/acme/Acme-Planner · waits —\n"
+             "BRAIN: ~/acme/Acme-Planner/ai-brain\nPlan <the wave> & more.\n```\n")
+PL_STUB = """import sys
+if '--planner-prompt' in sys.argv:
+    sys.stdout.write(%r)
+    sys.exit(0)
+sys.exit(1)
+""" % PL_PROMPT
+
+
+def real_tmpl(ctx):
+    ctx.write("bin/prompts-html.tmpl", open(os.path.join(HERE, "prompts-html.tmpl"), encoding="utf-8").read())
+
+
+def case_planner_block(ctx, t):
+    """The Planner block is DRAWN BY THE SHELL from `data.planner` (no static HTML, no inline onclick); null = no key; --check names it."""
+    ctx.write("bin/session_plan.py", PL_STUB)
+    real_tmpl(ctx)
+    md = execute_md(wave("W1", "A", "☐", "x"))
+    plan = implicit_plan(["W1"], implicit=False, planner=PLANNER)
+    r, d, page = build(ctx, "W1", md, plan=plan)
+    t.eq(r.rc, 0, "exit code: " + r.text[:120])
+    t.eq(page.count('id="planner"'), 1, "one planner section, the shell's own")
+    t.lacks(page, 'onclick="', "no inline onclick attribute")
+    t.has(page, 'id="nav-planner"', "a nav pill for the Planner")
+    t.eq(d.get("planner"), {"name": "Acme-Planner", "launch": "/model fable · /effort max",
+                            "prompt": "SESSION: Acme-Planner · cwd ~/acme/Acme-Planner · waits —\nBRAIN: ~/acme/Acme-Planner/ai-brain\nPlan <the wave> & more."},
+         "the planner data rides in the blob: LAUNCH apart from the fence body")
+    t.has(page, "<!-- prompts-html shell v7 -->", "shell v7")
+    t.eq(d["plan"]["planner"], PLANNER, "the planner key rides in the blob")
+    t.has(ctx.run("W1", "prompts.html", ctx.path("brain"), "--check", plan=plan).text, "is up to date", "--check is stable with the block")
+    none = implicit_plan(["W1"], implicit=False, planner=None)
+    r, d2, page2 = build(ctx, "W1", md, "brain2", "p2.html", plan=none)
+    t.eq(r.rc, 0, "exit code without a planner")
+    t.ok("planner" not in d2, "no planner data when the key is null")
+    plain = implicit_plan(["W1"], implicit=False)
+    r, d3, page3 = build(ctx, "W1", md, "brain3", "p3.html", plan=plain)
+    t.ok("planner" not in d3, "no planner data when the key is absent")
+    ctx.write("bin/session_plan.py", "import sys\nsys.exit(1)\n")
+    r, d4, page4 = build(ctx, "W1", md, "brain4", "p4.html", plan=plan)
+    t.ok(r.rc == 0 and "planner" not in d4 and "planner prompt" in r.text, "an unavailable prompt warns and skips the block")
+
+
+def case_planner_check_names_block(ctx, t):
+    """--check on a page built before (no planner in the blob) says STALE and names the Planner block; a changed prompt says differs."""
+    ctx.write("bin/session_plan.py", PL_STUB)
+    real_tmpl(ctx)
+    md = execute_md(wave("W1", "A", "☐", "x"))
+    none = implicit_plan(["W1"], implicit=False, planner=None)
+    plan = implicit_plan(["W1"], implicit=False, planner=PLANNER)
+    build(ctx, "W1", md, "brain", "prompts.html", plan=none)
+    r = ctx.run("W1", "prompts.html", ctx.path("brain"), "--check", plan=plan)
+    t.eq(r.rc, 1, "stale: " + r.text[:160])
+    t.has(r.text, "STALE, 0/1 waves differ", "no wave differs")
+    t.has(r.text, "Planner block missing", "the block is named")
+    ctx.run("W1", "prompts.html", ctx.path("brain"), plan=plan)
+    ctx.write("bin/session_plan.py", PL_STUB.replace("Plan <the wave>", "Plan the next wave"))
+    r = ctx.run("W1", "prompts.html", ctx.path("brain"), "--check", plan=plan)
+    t.has(r.text, "Planner block differs", "a changed prompt is named")
+    ctx.write("bin/session_plan.py", PL_STUB)
+    r = ctx.run("W1", "prompts.html", ctx.path("brain"), "--check", plan=none)
+    t.has(r.text, "Planner block removed", "a removed planner is named")
+
+
+MOD_STUB = """import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+with open(os.path.join(here, 'argv.log'), 'a', encoding='utf-8') as fh:
+    fh.write(json.dumps(sys.argv[1:]) + '\\n')
+mod = ' --module ' + sys.argv[sys.argv.index('--module') + 1] if '--module' in sys.argv else ''
+if '--planner-prompt' in sys.argv:
+    sys.stdout.write("LAUNCH: /model fable · /effort max\\n\\n```text\\nstatus-digest --brain B" + mod + " --mrs\\n```\\n")
+else:
+    sys.stdout.write(open(os.path.join(here, 'stub-plan.json'), encoding='utf-8').read())
+"""
+
+
+def case_module_flag_reaches_session_plan(ctx, t):
+    """--module REL: --brain is the docs root, execute.md lives in <brain>/REL, and both session_plan calls carry `--module REL`;
+    without it the two calls are exactly `--brain B --json` / `--brain B --planner-prompt` as before."""
+    ctx.write("bin/session_plan.py", MOD_STUB)
+    ctx.write("bin/stub-plan.json", json.dumps(implicit_plan(["W1"], implicit=False, planner=PLANNER)))
+    real_tmpl(ctx)
+    md = execute_md(wave("W1", "A", "☐", "x"))
+    ctx.brain("root/mod-a", md)
+    root = ctx.path("root")
+    r = ctx.run("W1", "m.html", root, "--init", "--module", "mod-a", "--project", "Acme", plan=None)
+    t.eq(r.rc, 0, "module run: " + r.text[:160])
+    calls = [json.loads(l) for l in ctx.read("bin/argv.log").splitlines()]
+    t.eq(calls, [["--brain", root, "--module", "mod-a", "--json"], ["--brain", root, "--module", "mod-a", "--planner-prompt"]],
+         "both calls carry the module")
+    t.has(blob(ctx.read("m.html"))["planner"]["prompt"], "--brain B --module mod-a --mrs", "the Planner block's commands carry the module")
+    os.remove(ctx.path("bin/argv.log"))
+    ctx.brain("plain", md)
+    r = ctx.run("W1", "p.html", ctx.path("plain"), "--init", "--project", "Acme", plan=None)
+    t.eq(r.rc, 0, "plain run: " + r.text[:160])
+    calls = [json.loads(l) for l in ctx.read("bin/argv.log").splitlines()]
+    t.eq(calls, [["--brain", ctx.path("plain"), "--json"], ["--brain", ctx.path("plain"), "--planner-prompt"]], "no --module without the flag")
+    t.ok("--module" not in blob(ctx.read("p.html"))["planner"]["prompt"], "no module in the plain Planner block")
+    r = ctx.run("W1", "m.html", root, "--check", "--module", "mod-a", "--project", "Acme", plan=None)
+    t.eq(r.rc, 0, "--check with the module is stable: " + r.text[:160])
 
 
 CASES = [
     ("gate_cell_dash_values_are_not_gates", case_gate_cell_dash_values_are_not_gates),
     ("real_sibling_and_gate_cell", case_real_sibling_and_gate_cell),    ("contract-hooks", case_contract_hooks),
+    ("claimed_wave_shows_the_wave_map_status", case_claimed_wave_shows_the_wave_map_status),
+    ("planner_block", case_planner_block),
+    ("planner_check_names_block", case_planner_check_names_block),
+    ("module_flag_reaches_session_plan", case_module_flag_reaches_session_plan),
     ("ids_lowercase_suffix", case_ids_lowercase_suffix),
     ("multi_delivery", case_multi_delivery),
     ("bold_status", case_bold_status),
@@ -891,8 +1009,8 @@ CASES = [
     ("init_cases", case_init_cases),
     ("check_idempotent", case_check_idempotent),
     ("title_fallbacks", case_title_fallbacks),
-    ("v4_rebuilt_to_v6", case_v4_rebuilt_to_v6),
-    ("v5_shell_refreshed_to_v6", case_v5_shell_refreshed),
+    ("v4_rebuilt_to_v7", case_v4_rebuilt_to_v7),
+    ("v5_shell_refreshed_to_v7", case_v5_shell_refreshed),
     ("missing_prompt_card", case_missing_prompt),
     ("typo_id_exits", case_typo_id_exits),
     ("heading_without_fence_is_card", case_heading_without_fence_is_card),

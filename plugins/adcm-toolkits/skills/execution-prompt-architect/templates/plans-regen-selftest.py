@@ -553,6 +553,24 @@ def case_gantt_session_wins_over_stream(ctx, t):
     t.has(g, "Acme-Quoter", "legend shows session names")
 
 
+def case_gantt_planner_is_no_lane(ctx, t):
+    """A `Workspace planner` row of a Sessions table owns no wave: it never becomes a lane or a legend entry."""
+    hdr = "| Ola | Duración (sesiones) | Semana | Sesión | Hito | Depende de |"
+    tf = tf_tables(hdr, ["| W1 — Alpha | 2 | 1 | Acme-Base | H1 | — |",
+                         "| W2 — Beta | 1 | 2 | Acme-Quoter | H1 | W1 |",
+                         "| W3 — Gamma | 1 | 3 | Acme-Base | H2 | W2 |"])
+    tf += ("\n## 3. Sesiones\n\n| Sesión | Objetivo | Repos | Workspace | Preview |\n|---|---|---|---|---|\n"
+           "| Acme-Base | Base | acme-api | main | acme |\n| Acme-Quoter | Quoter | acme-api | own | acme-q |\n"
+           "| Acme-Planner | Planning | — | planner | — |\n")
+    g = gantt_of(ctx, "g4", tf)
+    bars = re.findall(r'<div class="g-bar (s\d)"', g)
+    t.eq(bars, ["s1", "s2", "s1"], "the same two lanes as without the planner row")
+    legend = g[g.index('class="g-legend"'):]
+    legend = legend[:legend.index("</div>")]
+    t.lacks(legend, "Acme-Planner", "the planner is not in the legend")
+    t.has(legend, "Acme-Quoter", "the dev lanes stay")
+
+
 def case_shell_v5_to_v6(ctx, t):
     brain = ctx.brain("c11", build_docs("es", WAVES))
     ctx.run("plans.html", brain)
@@ -587,6 +605,7 @@ CASES = [
     ("gantt-lanes-by-session", case_gantt_lanes_by_session),
     ("gantt-no-session-unchanged", case_gantt_no_session_unchanged),
     ("gantt-session-wins-over-stream", case_gantt_session_wins_over_stream),
+    ("gantt-planner-is-no-lane", case_gantt_planner_is_no_lane),
     ("shell-v5-to-v6", case_shell_v5_to_v6),
 ]
 

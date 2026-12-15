@@ -172,6 +172,41 @@ def c_sealed_ok(b):
     eq(len(re.findall(r'^\| W\d+ \|', s, re.M)), 4, 'one row per wave')
 
 
+def c_plan_line_is_not_a_change(b):
+    """0.28.0: the PLAN line --stamp writes is stamp output, never evidence: a seal written without it stays valid."""
+    b.sealed()
+    b.sub('execute.md', '```text\nexport prompt\n```', '```text\nexport prompt\nPLAN: W2 · 0123456789ab\n```')
+    rc, out = b.run('--check')
+    eq(rc, 0, 'PLAN line added after the seal ' + out)
+    b.sub('execute.md', 'PLAN: W2 · 0123456789ab', 'PLAN: W2 · ba9876543210')
+    eq(b.run('--check')[0], 0, 'PLAN fp rewritten')
+    b.sub('execute.md', 'export prompt\n', 'export prompt and purge\n')
+    eq(b.run('--check')[0], 2, 'a real text change is still stale')
+
+
+def c_seal_rows_carry_their_own_time(b):
+    """0.28.0: no line is shared by every seal (two sessions sealing different waves rebase without a conflict); the
+    block of 0.27.x (one `sealed:` line, three columns) stays readable."""
+    b.sealed()
+    first = {m.group(1): m.group(2) for m in re.finditer(r'^\| (W\d+) \|.*\| (\d{4}-[\d:T-]+Z) \|$', b.get('qa/plan-audit.md'), re.M)}
+    eq(len(first), 4, 'every row carries a time')
+    eq('sealed:' in b.get('qa/plan-audit.md'), False, 'no shared sealed line')
+    time.sleep(1.1)
+    b.sub('detailed-plan.md', '- [ ] export rows', '- [ ] export rows and purge')
+    os.utime(b.p('qa/plan-audit.md'), None)  # the report is newer than the edited document, its seal block stays
+    rc, out = b.run('--seal')
+    eq(rc, 0, out)
+    again = {m.group(1): m.group(2) for m in re.finditer(r'^\| (W\d+) \|.*\| (\d{4}-[\d:T-]+Z) \|$', b.get('qa/plan-audit.md'), re.M)}
+    eq([w for w in first if first[w] != again[w]], ['W2'], 'only the changed wave gets a new time')
+    d = json.loads(b.run('--check', '--json')[1])
+    eq(d['sealed_at'], max(again.values()), 'sealed_at = latest row time')
+    old = re.sub(r' (\d{4}-[\d:T-]+Z) \|$', '', b.get('qa/plan-audit.md'), flags=re.M)
+    old = re.sub(r'\| Wave \| Detailed plan \| execute.md \| Sealed \|\n\|---\|---\|---\|---\|', 'sealed: 2026-01-02T03:04:05Z\n| Wave | Detailed plan | execute.md |\n|---|---|---|', old)
+    b.put('qa/plan-audit.md', old)
+    rc, out = b.run('--check', '--json')
+    eq((rc, json.loads(out)['sealed_at']), (0, '2026-01-02T03:04:05Z'), 'a 0.27.x block reads: ' + out)
+
+
 def c_tick_only_ok(b):
     b.sealed()
     b.sub('detailed-plan.md', '- [ ] step one', '- [x] step one')
@@ -403,12 +438,12 @@ def c_lock_waits(b):
         time.sleep(0.8)
         if proc.poll() is not None:
             raise AssertionError('the seal did not wait for the held lock')
-        if 'sealed:' in b.get('qa/plan-audit.md'):
+        if 'plan-audit:seal:start' in b.get('qa/plan-audit.md'):
             raise AssertionError('the report was sealed while the lock was held')
     out, err = proc.communicate(timeout=20)
     eq(proc.returncode, 0, 'seal after release: ' + out + err)
     has(out, 'PLAN-AUDIT: sealed: 2 waves')
-    has(b.get('qa/plan-audit.md'), 'sealed:')
+    has(b.get('qa/plan-audit.md'), 'plan-audit:seal:start')
 
 
 def c_lock_reentrant_run(b):
@@ -427,12 +462,12 @@ def c_lock_without_fcntl(b):
                        text=True, timeout=30)
     eq(r.returncode, 0, 'seal without fcntl: ' + r.stdout + r.stderr)
     eq(r.stderr.count('fcntl not available'), 1, 'one warning')
-    has(b.get('qa/plan-audit.md'), 'sealed:')
+    has(b.get('qa/plan-audit.md'), 'plan-audit:seal:start')
 
 
 CASES = [(n[2:], f) for n, f in sorted(globals().items(), key=lambda kv: kv[0]) if n.startswith('c_')]
 ORDER = ['missing_report', 'fail_verdict', 'open_gt_zero', 'malformed_first_line', 'unsealed', 'sealed_ok',
-         'tick_only_ok', 'status_flip_and_date_ok', 'text_change_one_wave', 'change_in_other_wave',
+         'plan_line_is_not_a_change', 'seal_rows_carry_their_own_time', 'tick_only_ok', 'status_flip_and_date_ok', 'text_change_one_wave', 'change_in_other_wave',
          'wave_without_blocks', 'prefix_id_not_confused', 'seal_idempotent', 'seal_refuses_old_report', 'exempt_closed_waves', 'started_and_merged_after_stamp', 'json_shape', 'module', 'real_templates', 'exempt_done_wave', 'exempt_started_wave',
          'failed_phase_a_not_started', 'not_started_later_wave_stale', 'usage_64',
          'lock_waits', 'lock_reentrant_run', 'lock_without_fcntl']

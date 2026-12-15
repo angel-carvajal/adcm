@@ -35,7 +35,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RELEASE = "0.27.0"  # what plugin.json, the template Protocol line and __version__ must all say
+RELEASE = "0.28.0"  # what plugin.json, the template Protocol line and __version__ must all say
 VERSION = RELEASE  # the checker's own __version__ (read in main) drives the fixtures
 FILES = ("status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl",
          "prompts-regen.py", "prompts-html.tmpl", "courier_preflight.py", "plan_audit.py", "docsync_apply.py",
@@ -75,7 +75,11 @@ PHASE_LINES = {"phases": "One clean session per phase: a phase never continues i
                "launch": "LAUNCH: /model opus · /effort high",
                "evidence": "Phase a step 3a: mr-evidence capture decides the VISUAL CHECK evidence.",
                "session_rule": "A wave starts when the previous wave of its own session is merged.",
-               "brain_lock": "Doc-sync ends with `brain-lock commit` (explicit pathspec)."}
+               "brain_lock": "Doc-sync ends with `brain-lock commit` (explicit pathspec).",
+               "brain_sync": "BRAIN SYNC first: `brain-lock --brain docs sync`.",
+               "claim_step": "CLAIM before any work: `session-plan --brain docs --claim W1 --plan <fp>`.",
+               "handoff_commit": "Close: `brain-lock --brain docs commit -m \"docs(w1): handoff a\" --push -- handoffs/W1-01-a.md`.",
+               "stamp_step": "Doc-sync B: `session-plan --brain docs --stamp`."}
 LINKS_ONCE = "The courier's links block is pasted exactly once per delivery close, as the last lines of the final message."
 GUARD_TPL = "# fake template artifact-guard.py (selftest v1)\n"
 MERGE_GUARD = "# merge-guard hook (selftest)\n"
@@ -315,7 +319,8 @@ EXEC_DEFAULTS = dict(protocol=VERSION, types=TYPES, digest=True, last_log="s4", 
                      wrap=False, hdrs={}, outside=(), appendix=(),
                      reviewer=True, merge_rule=True, links_once=True, automerge=False, s7text={}, map_step=True, notify=True,
                      phases=True, handoff=True, docsync=True, planaudit=True, mainthread=True, spend=True, launch=True, evidence=True,
-                     session_rule=True, brain_lock=True)
+                     session_rule=True, brain_lock=True,
+                     brain_sync=True, claim_step=True, handoff_commit=True, stamp_step=True)
 
 
 def exec_doc(waves, **o):
@@ -452,7 +457,8 @@ def fresh(ctx, name, waves=W3, ex=None, tk=None, rows=None, under="", **kw):
 LEGACY_FLAGS = dict(protocol=None, types=(), digest=False, last_log=None, nxt=None, blk=None, rule=False,
                     reviewer=False, merge_rule=False, links_once=False, map_step=False, notify=False,
                     phases=False, handoff=False, docsync=False, planaudit=False, mainthread=False, spend=False, launch=False, evidence=False,
-                    session_rule=False, brain_lock=False)
+                    session_rule=False, brain_lock=False,
+                    brain_sync=False, claim_step=False, handoff_commit=False, stamp_step=False)
 
 
 def legacy_08(ctx, name, under="", scripts="none"):
@@ -493,7 +499,8 @@ MARKERS_ON = {"digest_line": True, "last_log_s4": True, "next_label": True, "blo
               "map_step": True, "notify_rule": True, "phase_sessions": True, "handoff_token": True,
               "docsync_check": True, "plan_audit_check": True, "main_thread": True,
               "spend_report": True, "launch_line": True, "evidence_ask": True,
-              "session_rule": True, "brain_lock": True}
+              "session_rule": True, "brain_lock": True,
+              "brain_sync": True, "claim_step": True, "handoff_commit": True, "stamp_step": True}
 
 
 def markers_check(t, d, **want):
@@ -617,7 +624,8 @@ def case_legacy_011(ctx, t):
                       map_step=False, notify_rule=False, phase_sessions=False, handoff_token=False,
                       docsync_check=False, plan_audit_check=False, main_thread=False,
                       spend_report=False, launch_line=False, evidence_ask=False,
-                      session_rule=False, brain_lock=False)
+                      session_rule=False, brain_lock=False,
+                      brain_sync=False, claim_step=False, handoff_commit=False, stamp_step=False)
         t.eq(d.get("needed"), ["execute"], "needed")
 
 
@@ -746,11 +754,15 @@ def case_phase_markers(ctx, t):
     names = {"phase_sessions": "phase-sessions", "handoff_token": "handoff-token", "docsync_check": "docsync-check",
              "plan_audit_check": "plan-audit-check", "main_thread": "main-thread",
              "spend_report": "spend-report", "launch_line": "launch-line", "evidence_ask": "evidence-ask",
-             "session_rule": "session-rule", "brain_lock": "brain-lock"}
+             "session_rule": "session-rule", "brain_lock": "brain-lock",
+             "brain_sync": "brain-sync", "claim_step": "claim-step", "handoff_commit": "handoff-commit",
+             "stamp_step": "stamp-step"}
     option = {"phase_sessions": "phases", "handoff_token": "handoff", "docsync_check": "docsync",
               "plan_audit_check": "planaudit", "main_thread": "mainthread",
               "spend_report": "spend", "launch_line": "launch", "evidence_ask": "evidence",
-              "session_rule": "session_rule", "brain_lock": "brain_lock"}
+              "session_rule": "session_rule", "brain_lock": "brain_lock",
+              "brain_sync": "brain_sync", "claim_step": "claim_step", "handoff_commit": "handoff_commit",
+              "stamp_step": "stamp_step"}
     for key, name in names.items():
         t.tag = f"({key} off) "
         d = both(ctx, t, fresh(ctx, "p-" + key, W3, ex={option[key]: False}), rc=1)
@@ -772,6 +784,22 @@ def case_phase_markers(ctx, t):
     d = both(ctx, t, fresh(ctx, "p-comment", W3, ex={**{o: False for o in option.values()}, "prose": [comment]}), rc=1)
     if d:
         markers_check(t, d, **{k: False for k in names})
+
+
+def case_markers_028(ctx, t):
+    """0.28.0: a 0.27 execute.md (no BRAIN SYNC, CLAIM, handoff commits or --stamp) is flagged and named; a 0.28 one passes."""
+    four = ("brain_sync", "claim_step", "handoff_commit", "stamp_step")
+    t.tag = "(0.27 execute.md) "
+    d = both(ctx, t, fresh(ctx, "m27", W3, ex={k: False for k in four}), rc=1)
+    if d:
+        t.eq(d.get("needed"), ["execute"], "needed")
+        markers_check(t, d, **{k: False for k in four})
+        line = exec_line(d)
+        t.ok("brain-sync, claim-step, handoff-commit, stamp-step" in line, f"EXECUTE line names the four, got {line!r}")
+    t.tag = "(0.28 execute.md) "
+    d = both(ctx, t, fresh(ctx, "m28", W3), rc=0)
+    if d:
+        t.eq(d.get("needed"), [], "needed")
 
 
 def case_real_execute_template(ctx, t):
@@ -2258,6 +2286,7 @@ CASES = [
     ("skills_partial", case_skills_partial),
     ("merge_markers", case_merge_markers),
     ("phase_markers", case_phase_markers),
+    ("markers_028", case_markers_028),
     ("real_execute_template", case_real_execute_template),
     ("modules", case_modules),
     ("regen_none_ok", case_regen_none_ok),

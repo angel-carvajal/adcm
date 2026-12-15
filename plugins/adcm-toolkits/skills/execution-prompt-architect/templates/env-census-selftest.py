@@ -342,6 +342,21 @@ def table_follows_the_default_rule(fx):
 
 
 @case(STACK)
+def table_skips_the_planner_row(fx):
+    p = os.path.join(fx.brain, 'execute.md')
+    text = open(p, encoding='utf-8').read()
+    need('\n### Milestones' in text, 'fixture has a Milestones table')
+    with open(p, 'w', encoding='utf-8') as fh:
+        fh.write(text.replace('\n### Milestones', '| Acme-Planner | Planning | — | planner | — |\n\n### Milestones', 1))
+    need(fh.closed and 'Acme-Planner' in open(p, encoding='utf-8').read(), 'planner row written')
+    code, out, err = fx.run('--table')
+    need(code == 0 and 'Acme-Planner' not in out, 'no planner row in the table: %s %s' % (out, err))
+    for row in ('| Acme-Dev1 | 1 | 0 | 0 | acme |', '| Acme-Dev2 | 2 | 100 | 1000 | acme-dev2 |', '| Acme-Dev3 | 3 | 200 | 2000 | acme-dev3 |'):
+        need(row in out, '%r missing: %s' % (row, out))
+    need(fx.census()['hits'] > 0 and fx.run('--json', '--prompts')[0] in (0, 1), 'census and prompts still run')
+
+
+@case(STACK)
 def table_dev_number_falls_back_to_the_table_position(fx):
     for name in ('task.md', 'execute.md'):
         p = os.path.join(fx.brain, name)

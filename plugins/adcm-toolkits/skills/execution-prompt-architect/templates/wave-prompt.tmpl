@@ -49,6 +49,7 @@ Rules when instantiating:
   paths and container names come from the session variables (the `ENV:` line, `.session-env`: `SESSION_DEV_SHIFT`,
   `SESSION_STACK_SHIFT`, `SESSION_PROJECT_ID`), never the fixed values of the main clone. With a `REBASE:` line (two or more
   sessions), phase a carries step 3b and the rebase before the MR, and phase c the rebase before its push; without it, drop them.
+  The `PLAN: <Wave> · <fp>` line (4th, or after ENV/REBASE) is the prompt's fingerprint: phase a's CLAIM step passes it to `session-plan --claim`; copy it, never edit it. Phase d's doc-sync closes a wave that is already 🔄 (the CLAIM flipped it at phase a).
 - Write for the orchestrator at high effort: dense, precise, zero ambiguity, no filler. Must still run on any model.
 - Generate in the user's language; keep ALL section names in English (incl. VISUAL CHECK, PHASE CLOSE).
 -->
@@ -60,6 +61,8 @@ and edits over 20 lines, force the handoff at the 2nd compaction and lock the se
 call: you brief, launch, read RETURNs, run the DoD and decide; sub-agents read, edit, render, judge and publish.
 Auto-accept edits (e.g. `claude --permission-mode acceptEdits`), never plan mode: the plan IS this prompt (# SCOPE); the
 only re-planning trigger is a diverging census. This prompt is self-contained: never read execute.md or task.md whole.
+BRAIN SYNC first: `brain-lock --brain {{docs_dir}} sync` (no plugin: `python3 {{docs_dir}}/scripts/brain_lock.py --brain {{docs_dir}} sync`): exit 0, also
+with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0.
 0. `plan-audit --brain {{docs_dir}} --check --wave {{Wx}}` (no plugin: `python3 {{docs_dir}}/scripts/plan_audit.py …`) must
    exit 0 before any code. Exit 2 = this wave's plan changed since the seal; exit 1 = missing, FAIL or unsealed. Remedy
    inline: ONE `adcm-toolkits:auditor` runs `{{docs_dir}}/scripts/plan-audit-brief.md` in scoped mode on {{Wx}} (no report
@@ -68,10 +71,12 @@ only re-planning trigger is a diverging census. This prompt is self-contained: n
    continue. {{owner}} must decide and is away → handoff `Result: fail` · `Next phase: a` (never `none`) and stop.
 0b. SESSION line (the 2nd line of this prompt; none → skip this step): `pwd` outside that session's workspace → ⛔ STOP and report. The `cwd` on the line is where the session opens (own session: `<root>/<Session>/`; `main`: the project root), so test that `pwd` is that folder or INSIDE it; repo commands use absolute paths or `cd <repo>` from there. Own session: the `ENV:`
    line (3rd) names its `.session-env`; every local port, URL and container of this wave comes from it.
+CLAIM, after steps 0 and 0b (a wave that fails its gate or its pwd check stays ☐) and before any work: `session-plan --brain {{docs_dir}} --claim {{Wx}} --plan <fp>` (no plugin: `python3 {{docs_dir}}/scripts/session_plan.py …`),
+<fp> = the 12 hex digits of this prompt's own `PLAN: {{Wx}} · <fp>` line (no PLAN line = implicit brain: omit `--plan`); with a SESSION line add `--session <S>`, the id after `SESSION:`. It flips the wave ☐ → 🔄 and pushes. Exit 0, also `already claimed` (a resumed phase a) → go on · anything else (3 conflict, 4 re-planned
+meanwhile, 5 stale prompt, 6 not yours / not ready / not pending, 75 lock) → ⛔ STOP and report the ONE line it printed; never edit the wave map by hand; 5 → `status-digest --brain {{docs_dir}} --prompt {{Wx}}:a` prints the fresh prompt.
 1. Load the skill `{{project_context_skill}}`. {{Wave-specific preamble: extra skills, repos to open, state assumptions
    and what to do if one fails.}}
-2. PRECONDITION (omit on the first wave). With a SESSION line: every wave in its `waits` is closed (✅ done, 🔀 merged or ⛔ superseded) (MR merged; `status-digest --brain {{docs_dir}}
-   --session <S>` lists this wave ready). Without a SESSION line: the previous
+2. PRECONDITION (omit on the first wave). With a SESSION line: every wave in its `waits` is closed (✅ done, 🔀 merged or ⛔ superseded) (MR merged): the CLAIM above already refused otherwise (exit 6 names the open wave), so there is no second check; a claimed wave is 🔄, never "ready". Without a SESSION line: the previous
    wave's MR is merged — `glab mr view {{prev_branch}} --output json` → `merged`, or `gh pr view {{prev_branch}} --json state,mergedAt` →
    `MERGED`; fallback `git fetch && git merge-base --is-ancestor {{prev_branch}} origin/{{base_branch}}` (false "not merged" after a
    squash or a deleted branch). Not merged → ⛔ stop, leave the DoD-human `MR !N reviewed and merged`, never merge it yourself.
@@ -208,6 +213,8 @@ leave it UNASSIGNED (phase d assigns it to `{{reviewer_handle}}`) and NEVER merg
 `Next phase: {{b | d (NO-gate plain)}}`, branch/MR, DoD sha, checkpoint sha, Open, every agent line, the `DoD recipe:` and `Traps:` labels, the `Evidence:` label, the logbook notes
 (files, drift, reuse with the `born` entries of the `REUSED` lines, simplifier, fixes, escalations), the screenshot paths.
 A session that cannot finish (STOP IF, the 2nd compaction) writes it anyway with `Result: partial` and `Next phase: a`.
+Commit and push it: `brain-lock --brain {{docs_dir}} commit -m "docs({{wx}}): handoff a" --push -- handoffs/{{Wx}}-<nn>-a.md` (exit 3 →
+report the files in the final message; the handoff stays on disk for the next phase).
 Before the final message: send the media (unsent paths only, by path), then one `PushNotification` (`status: "proactive"`;
 `ToolSearch` `select:PushNotification`; absent → skip, never retry): `Claude finished in <folder>`, or `Claude needs you in
 <folder>` on a STOP. Final message: narrative (paths, hashes, MR), then as its LAST two lines:
@@ -220,6 +227,8 @@ Start a clean session in EXECUTION mode — {{project_name}} · Wave {{Wx}} · P
 MAIN-THREAD GUARD — hooks cap this session at 25 Bash and 8 Read calls, deny heavy reads (whole docs, long ranges, images)
 and edits over 20 lines, force the handoff at the 2nd compaction and lock the session at the 3rd. Delegate from the FIRST
 call: you brief, launch, read RETURNs and decide; the auditor reads the diff, never you.
+BRAIN SYNC first: `brain-lock --brain {{docs_dir}} sync` (no plugin: `python3 {{docs_dir}}/scripts/brain_lock.py --brain {{docs_dir}} sync`): exit 0, also
+with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0.
 1. `status-digest --brain {{docs_dir}}`: its PHASE line names the newest handoff of {{Wx}}; read ONLY that file. It must say
    `Next phase: b` (phase a done, or a phase c round done); otherwise ⛔ stop and report. Round r = previous gate rounds + 1.
 2. Never read the diff, the plan, task.md or execute.md yourself: everything the auditor needs is below.
@@ -242,7 +251,8 @@ named flows, injection, broken invariants, leftover duplication, comment noise}}
 Verdict: PASS with no open finding → `Next phase: d` (a PASS skips c) · FAIL or any open finding → `Next phase: c`.
 PHASE CLOSE: run `spend-report --phase b` (no plugin: `python3 {{docs_dir}}/scripts/spend_report.py --phase b`), then write `{{docs_dir}}/handoffs/{{Wx}}-<nn>-b.md` from `{{docs_dir}}/scripts/handoff.md.tmpl` (line 1 of the spend report → `Spend:`; fill `DoD recipe:` and `Traps:`) — Result `done`
 (PASS) or `fail` (FAIL), State = report path + the GATE line, Open = the finding ids, the agent line ending `gate report:
-<path>`. Then one `PushNotification` (`status: "proactive"`; absent → skip): `Claude finished in <folder>` on PASS,
+<path>`. Commit and push the report and the handoff: `brain-lock --brain {{docs_dir}} commit -m "docs({{wx}}): gate r<r> + handoff b"
+--push -- <the report path, relative> handoffs/{{Wx}}-<nn>-b.md`. Then one `PushNotification` (`status: "proactive"`; absent → skip): `Claude finished in <folder>` on PASS,
 `Claude needs you in <folder>` on FAIL. Final message: the GATE line and the report path, then as its LAST two lines:
 HANDOFF: {{docs_dir}}/handoffs/{{Wx}}-<nn>-b.md
 Run /clear and paste the §7 prompt `{{Wx}} · {{d | c}}` (or `status-digest --brain {{docs_dir}} --prompt {{Wx}}`).
@@ -253,6 +263,8 @@ Start a clean session in EXECUTION mode — {{project_name}} · Wave {{Wx}} · P
 MAIN-THREAD GUARD — hooks cap this session at 25 Bash and 8 Read calls, deny heavy reads (whole docs, long ranges, images)
 and edits over 20 lines, force the handoff at the 2nd compaction and lock the session at the 3rd. Delegate from the FIRST
 call: you brief, launch, read RETURNs, run the DoD and decide; executors read the report and fix.
+BRAIN SYNC first: `brain-lock --brain {{docs_dir}} sync` (no plugin: `python3 {{docs_dir}}/scripts/brain_lock.py --brain {{docs_dir}} sync`): exit 0, also
+with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0.
 1. `status-digest --brain {{docs_dir}}`: the newest handoff of {{Wx}} must be phase b with `Next phase: c`; read ONLY it
    (its Open line lists the finding ids; its State line names the report). Never read the report whole — pass its path.
 2. Check out `{{branch_name}}` (`git -C {{repo}} switch {{branch_name}} && git pull --ff-only`).
@@ -276,7 +288,8 @@ Then commit (`fix({{scope}}): … Refs: <IDs>`); {{REBASE line only: before ever
 `origin/{{base_branch}}` moved, rebase as in phase a step 3b and re-run the FULL DoD-auto;}} push, pipeline green; the fix touches UI and the handoff `Evidence:` ≠ none → `mr-evidence run --spec qa/evidence/{{Wx}}.json --mode <answer> --mr <N> --note` (no re-ask). A finding left unfixed → `Result: partial` with it
 under Open; a finding the executor disputes → Open with its reason, for the next auditor to judge.
 PHASE CLOSE: run `spend-report --phase c` (no plugin: `python3 {{docs_dir}}/scripts/spend_report.py --phase c`), then write `{{docs_dir}}/handoffs/{{Wx}}-<nn>-c.md` from `{{docs_dir}}/scripts/handoff.md.tmpl` (line 1 of the spend report → `Spend:`; fill `DoD recipe:` and `Traps:`) — Result, `Next phase:
-{{b | d (advisory)}}`, State = fix commit sha + DoD green, Open, the agent and escalation lines. Then one `PushNotification`
+{{b | d (advisory)}}`, State = fix commit sha + DoD green, Open, the agent and escalation lines; commit and push it with
+`brain-lock --brain {{docs_dir}} commit -m "docs({{wx}}): handoff c" --push -- handoffs/{{Wx}}-<nn>-c.md`. Then one `PushNotification`
 (`status: "proactive"`; absent → skip): `Claude finished in <folder>`, or `Claude needs you in <folder>` on a partial.
 Final message: findings fixed / open, commit hash, then as its LAST two lines:
 HANDOFF: {{docs_dir}}/handoffs/{{Wx}}-<nn>-c.md
@@ -288,6 +301,8 @@ Start a clean session in EXECUTION mode — {{project_name}} · Wave {{Wx}} · P
 MAIN-THREAD GUARD — hooks cap this session at 25 Bash and 8 Read calls, deny heavy reads (whole docs, long ranges, images)
 and edits over 20 lines, force the handoff at the 2nd compaction and lock the session at the 3rd. Delegate from the FIRST
 call: you brief, launch, read RETURNs and decide; you never write or edit a doc, a sheet or HTML.
+BRAIN SYNC first: `brain-lock --brain {{docs_dir}} sync` (no plugin: `python3 {{docs_dir}}/scripts/brain_lock.py --brain {{docs_dir}} sync`): exit 0, also
+with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0.
 1. `status-digest --brain {{docs_dir}}`: the newest handoff of {{Wx}} must say `Next phase: d` (phase b PASS, phase a on a
    NO-gate plain wave, or phase c on an advisory wave); read ONLY it; list the wave's handoffs with `ls {{docs_dir}}/handoffs/{{Wx}}-*`.
 2. Assign the MR to `{{reviewer_handle}}` (`glab mr update <N> --assignee {{reviewer_handle}}` | `gh pr edit <N> --add-reviewer
@@ -304,14 +319,15 @@ AGENT BUDGET: max 20 in this session (normally 3): the doc-sync executor, {{the 
    Hooks stamp its `**Main thread:**` line; `grep -H '\*\*Main thread:\*\*' {{docs_dir}}/handoffs/{{Wx}}-*` gives every phase's
    line, prefixed by its handoff: MAINTHREAD = `<phase> <n> Bash · <n> Read · <n> compactions` per handoff, joined by `; `.
 6. Doc-sync phase B: SendMessage (exempt from the 5-minute rule) to the SAME executor with MAINTHREAD{{, SKILLSYNC}} and the answers to its doubts. It
-   pulls, runs map-refresh, `docsync-apply --check`, `--write`, status-digest (`DIGEST: ok`), then `brain-lock commit` (add + commit + push of
-   the docs repo inside the lock, explicit pathspec, handoffs included); it RETURNs the hash, the DIGEST line and the plan-audit line. A failed B →
+   runs `brain-lock sync`, map-refresh, `docsync-apply --check`, `--write`, (explicit sessions: `session-plan --brain {{docs_dir}} --stamp`, and `execute.md` joins the commit) status-digest (`DIGEST: ok`), then `brain-lock commit` (add + commit + fetch + replay + push of
+   the docs repo inside the lock, explicit pathspec, handoffs included; exit 3 → its one `sync --discard` retry); it RETURNs the hash, the DIGEST line and the plan-audit line. A failed B →
    SendMessage once, then stop.
 6b. PLAN-AUDIT after the doc-sync (its edits change sealed text): `plan-audit --brain {{docs_dir}} --check` (B's RETURN carries
    the line). Exit 0 → continue. Exit 2 → the doc-sync changed LATER, not-started waves: ONE `adcm-toolkits:auditor` runs
    `{{docs_dir}}/scripts/plan-audit-brief.md` in scoped mode on the stale waves now; save its RETURN verbatim to
    `{{docs_dir}}/qa/plan-audit.md`; ask {{owner}} about every contradiction; ONE `sonnet` executor applies the decisions,
-   a fresh `adcm-toolkits:auditor` re-runs the scoped audit and the main session saves its RETURN verbatim, then `plan-audit --brain {{docs_dir}} --seal` runs, then `brain-lock commit`. This phase does not close until the check exits 0.
+   a fresh `adcm-toolkits:auditor` re-runs the scoped audit and the main session saves its RETURN verbatim, then `plan-audit --brain {{docs_dir}} --seal` runs, then `brain-lock --brain {{docs_dir}} commit -m "docs({{wx}}): plan-audit seal" --push --
+   <explicit paths: the docs the executor changed, qa/plan-audit.md>`. This phase does not close until the check exits 0.
    Cannot finish after the handoff was written (owner away, session ends) → rewrite that handoff as `Result: partial` ·
    `Next phase: d` before stopping.
 7. DELIVERY — only after B pushed: load `adcm-toolkits:artifact-courier` and spawn one `adcm-toolkits:courier` per batch
@@ -345,6 +361,8 @@ Start a clean session in EXECUTION mode — {{project_name}} · Wave {{Wx}} · P
 MAIN-THREAD GUARD — hooks cap this session at 25 Bash and 8 Read calls, deny heavy reads (whole docs, long ranges, images)
 and edits over 20 lines, force the handoff at the 2nd compaction and lock the session at the 3rd. Delegate from the FIRST
 call: you brief, launch, read RETURNs and decide; sub-agents smoke, verify, write the docs and publish.
+BRAIN SYNC first: `brain-lock --brain {{docs_dir}} sync` (no plugin: `python3 {{docs_dir}}/scripts/brain_lock.py --brain {{docs_dir}} sync`): exit 0, also
+with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0.
 1. `status-digest --brain {{docs_dir}}`: the newest handoff of {{Wx}} must be phase d with `Next phase: e`; read ONLY it.
 2. PRECONDITION: the human merged the MR (`glab mr view <N> --output json` → `merged` | `gh pr view <N> --json state` →
    `MERGED`){{ and it is deployed ({{deploy check: command or URL → expected}})}}. Not yet → ⛔ stop and report; no handoff,
@@ -364,13 +382,14 @@ one courier per batch when needed.
 6. Run `spend-report --phase e` (no plugin: `python3 {{docs_dir}}/scripts/spend_report.py --phase e`), then write this phase's handoff `{{docs_dir}}/handoffs/{{Wx}}-<nn>-e.md` NOW (`Next phase: none`; line 1 of the spend report → `Spend:`; fill `DoD recipe:` and `Traps:`); MAINTHREAD = the stamped
    `**Main thread:**` lines of this wave's handoffs (`grep -H '\*\*Main thread:\*\*' {{docs_dir}}/handoffs/{{Wx}}-*`).
 7. Doc-sync phase B: SendMessage (exempt from the 5-minute rule) to the SAME executor with MAINTHREAD{{, SMOKE, POSTPROD, SKILLSYNC}} and the answers;
-   it pulls, `docsync-apply --check`, `--write`, `DIGEST: ok`, `brain-lock commit` (explicit pathspec); RETURN hash + DIGEST line
+   it runs `brain-lock sync`, `docsync-apply --check`, `--write`, (explicit sessions: `session-plan --brain {{docs_dir}} --stamp`, and `execute.md` joins the commit) `DIGEST: ok`, `brain-lock commit --push` (explicit pathspec); RETURN hash + DIGEST line
    + plan-audit line. Merge close: steps 3 and 7 are ONE message (docsync-brief one-message variant).
 7b. PLAN-AUDIT after the doc-sync (its edits change sealed text): `plan-audit --brain {{docs_dir}} --check` (B's RETURN carries
    the line). Exit 0 → continue. Exit 2 → the doc-sync changed LATER, not-started waves: ONE `adcm-toolkits:auditor` runs
    `{{docs_dir}}/scripts/plan-audit-brief.md` in scoped mode on the stale waves now; save its RETURN verbatim to
    `{{docs_dir}}/qa/plan-audit.md`; ask {{owner}} about every contradiction; ONE `sonnet` executor applies the decisions,
-   a fresh `adcm-toolkits:auditor` re-runs the scoped audit and the main session saves its RETURN verbatim, then `plan-audit --brain {{docs_dir}} --seal` runs, then `brain-lock commit`. This phase does not close until the check exits 0.
+   a fresh `adcm-toolkits:auditor` re-runs the scoped audit and the main session saves its RETURN verbatim, then `plan-audit --brain {{docs_dir}} --seal` runs, then `brain-lock --brain {{docs_dir}} commit -m "docs({{wx}}): plan-audit seal" --push --
+   <explicit paths: the docs the executor changed, qa/plan-audit.md>`. This phase does not close until the check exits 0.
    Cannot finish after the handoff was written (owner away, session ends) → rewrite that handoff as `Result: partial` ·
    `Next phase: e` before stopping.
 8. {{If a tailnet preview ran: `tailnet-preview down <slug> --apply` (the session clone's profile).}} DELIVERY: one `adcm-toolkits:courier` per batch

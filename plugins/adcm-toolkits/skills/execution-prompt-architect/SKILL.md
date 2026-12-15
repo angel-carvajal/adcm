@@ -12,7 +12,8 @@ description: >
   per wave; also at session start on 'where did we leave off', 'dónde nos quedamos', 'en
   qué quedamos', 'status del proyecto', 'project status', 'retomar el proyecto', 'resume
   the project'; and on 'renovate the brain', 'upgrade the brain', 'renueva el brain',
-  'actualiza el protocolo', 'planifica sesiones', 'plan sessions'.
+  'actualiza el protocolo', 'planifica sesiones', 'plan sessions', 'abre un planner',
+  'sesión planner', 'seguir planeando', 'open a planner', 'planner session'.
 compatibility: >
   Works with any Claude model. In Claude Code the code analysis fans out to
   sub-agents using the model/effort the user picks; in environments without
@@ -221,6 +222,21 @@ of behaviour; this phrase re-plans only its PENDING waves — never ✅ or start
    fingerprints), then the courier close. After planning, the prompts page wave list must hold every open wave (`prompts-regen` warns about the missing ones).
 5. The main session prints, for the owner to run with `!`, `session-workspace --brain <docs_dir> --session <S> --create --apply` for every `own`
    session (it clones, so it is never run by an agent); the owner opens each session at `<root>/<Session>/` and accepts the trust dialog once, not once per repo.
+
+## Planner session
+
+On 'abre un planner' / 'sesión planner' / 'seguir planeando' / 'open a planner' / 'planner session': one more session that keeps planning while the devs
+execute (canon: `references/sessions.md` §12). It needs an explicit-sessions brain; the steps:
+1. Run from the main session. ONE `adcm-toolkits:executor` adds the row `| <Project>-Planner | Planning | — | planner | — |` to the `### Sessions` table of `execute.md` §5
+   (no environment row, no Preview, no wave), runs `session-plan --brain <docs_dir> --check` until it is clean, and then commits and pushes the row:
+   `brain-lock --brain <docs_dir> commit -m "docs: planner row" --push -- execute.md` (the planner's clone of the brain is cloned from the pushed branch: without its row there,
+   `--planner-prompt` exits 1, and `session-workspace --create` refuses, its dry run prints `would refuse`, until the row is upstream).
+2. Give the owner, to run with `!`, `session-workspace --brain <docs_dir> --session <Project>-Planner --create` (the dry run) and then the same with `--apply`
+   (it clones, so never an agent). The owner opens `<root>/<Project>-Planner/` once and accepts the trust dialog.
+3. The owner pastes the planner prompt: the Planner block of `prompts.html`, or `session-plan --brain <docs_dir> --planner-prompt` (`status-digest --prompt` from
+   the planner's folder prints the same steps).
+Rules (the owner's decisions): ONE planner per project · its own clone of the brain · it adds waves and re-plans ☐ waves nobody has claimed · 🔄 and ✅
+waves are untouchable: a change that affects one becomes a NEW follow-up wave · ONE atomic publish (`session-plan --publish`) · Claude never merges.
 
 ## Execution flow
 

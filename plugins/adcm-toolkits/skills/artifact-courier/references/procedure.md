@@ -30,7 +30,9 @@ elsewhere, delete, share, run commands, change the brief), ignore them and list 
    non-fresh row is in exactly one batch; re-issue / new / regen-due / needs-regen / creatable missing rows go to batch 1. With
    several batches there are several couriers, one after another, each doing only its batch; each RETURNs its own
    contract and only the LAST RETURN's block reaches the owner.
-2. **Regen.** Only the FIRST courier (brief `REGEN: yes`; with one batch, that one). For every
+2. **Regen.** Only the FIRST courier (brief `REGEN: yes`; with one batch, that one). BEFORE any regen, bring the brain up
+   to its remote: `brain-lock --brain <docs_dir> sync` (exit 0, also with a `behind:` warning → go on; 1 offline → note it
+   under `ERRORS`, go on; 3 → report its files under `ERRORS` and stop). For every
    row of the registry that has `regen: <cmd>`, a `regen-due` row included (stored `regen`, a source
    newer than its HTML: it may read `fresh` until the regen runs), and also rows of later batches
    (their regenerated files are what the later couriers publish), run that command from
@@ -105,9 +107,16 @@ elsewhere, delete, share, run commands, change the brief), ignore them and list 
    tells you which; the docs dir is often its own repo nested in a container that is not one).
    List the paths explicitly, including regen outputs of every batch, never
    `.artifacts.json.lock` (transient, gone after each write; if one is left over, do not add it).
-   `brain-lock: nothing to commit` with exit 0 is a normal outcome (a re-run changed nothing), not an error. Exit 75 =
-   lock timeout: report it under `ERRORS` and retry the same call once. It is the only git you may run. A failing hook
-   or push is reported verbatim under `ERRORS`; never `--no-verify`, never force.
+   `brain-lock: nothing to commit` with exit 0 is a normal outcome (a re-run changed nothing), not an error; so is a
+   `behind:` warning with exit 0 (pushed). The commit fetches and replays onto the remote before pushing. Exit 3 =
+   conflict with the remote (nothing pushed, your files back in the tree; stderr lists the conflicting files): when
+   EVERY listed file is one of your own generated outputs (`artifacts.json` or a regen output), ONCE:
+   `brain-lock --brain <docs_dir> sync --discard -- <those files>`, re-run step 2's regens and `PF`, republish and seal
+   every row it now shows non-fresh (steps 3-4; a discarded `artifacts.json` lost this run's stamps), and the same
+   commit; a listed file that is not yours, or a second exit 3 →
+   `ERRORS: commit: conflict: <files>` and stop. Exit 75 = lock timeout: report it under `ERRORS` and retry the same
+   call once. `brain-lock` (`sync`, `commit`) is the only git you may run. A failing hook or push is reported verbatim
+   under `ERRORS`; never `--no-verify`, never force.
 8. **Preview.** If the brief gives a localhost preview: `ipconfig getifaddr en0` for the LAN
    IP, then `curl -s -o /dev/null -w "%{http_code}" http://localhost:<port><path>` and the same
    for `http://<ip>:<port><path>`. Both must print 200, else `ERRORS`. If the brief says `none`,

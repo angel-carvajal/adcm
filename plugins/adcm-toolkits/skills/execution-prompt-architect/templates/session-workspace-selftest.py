@@ -52,7 +52,7 @@ class Fx:
     """A container: projects/<clones>, ai/ai-brain (git, with a bare remote), cfg and home dirs."""
 
     def __init__(self, script, tmp, brain_fixture=True, hook=True, settings=None, make_cfg=True, env_content=None, sessions=None, readme=None,
-                 env_rows=None, empty_memory=False, flat=False):
+                 env_rows=None, empty_memory=False, flat=False, brain_hook=False, sub_repo=False):
         self.script, self.tmp = script, tmp
         self.root = os.path.join(tmp, 'c')
         self.home, self.cfg = os.path.join(tmp, 'home'), os.path.join(tmp, 'cfg')
@@ -80,7 +80,13 @@ class Fx:
                 fh.write(text.replace('\n## 6.', table + '\n## 6.', 1))
         with open(os.path.join(self.brain, 'README.md'), 'w', encoding='utf-8') as fh:
             fh.write(readme or README)
-        self.init_repo(self.brain, os.path.join(tmp, 'remotes', 'brain.git'))
+        self.top = os.path.dirname(self.brain) if sub_repo else self.brain  # the brain's git repo
+        self.init_repo(self.top, os.path.join(tmp, 'remotes', 'brain.git'))
+        if brain_hook:
+            h = os.path.join(self.top, '.git', 'hooks', 'pre-push')
+            with open(h, 'w') as fh:
+                fh.write('#!/bin/sh\nexit 0\n')
+            os.chmod(h, 0o755)
         for r in REPOS:
             bare = os.path.join(tmp, 'remotes', r + '.git')
             seed = os.path.join(tmp, 'seed-' + r)
@@ -897,7 +903,274 @@ def create_clones_every_project_repo_by_default(fx):
         need(os.path.isfile(fx.ws('Acme-Dev2', r, 'app.txt')), r + ' not cloned for a session with Repos all')
 
 
+PLANNER = ('Acme-Planner', 'Planning', '—', 'planner', '—')
+PSESSIONS = SESSIONS + [PLANNER]
+PCFG = {'sessions': PSESSIONS, 'brain_hook': True}
+
+
+def pcreated(fx, *extra):
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create', '--apply', *extra)
+    need(code == 0, 'planner create exit %s: %s %s' % (code, out, err))
+    return out
+
+
+def pbrain(fx):
+    return fx.ws('Acme-Planner', 'ai')
+
+
+def pbrain_path(fx):
+    return os.path.join(fx.ws('Acme-Planner'), os.path.basename(fx.brain))
+
+
+def push_from(path, name, text):
+    with open(os.path.join(path, name), 'w') as fh:
+        fh.write(text)
+    sh(path, 'git', 'add', '-A')
+    sh(path, 'git', 'commit', '-q', '-m', 'add ' + name)
+    sh(path, 'git', 'push', '-q')
+
+
+@case
+def planner_dry_run_prints_the_plan_and_writes_nothing(fx):
+    before = fx.snapshot()
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create')
+    need(code == 0 and 'would clone' in out and 'plan only' in out and 'ai-brain clone' in out, 'planner dry run: %s %s' % (out, err))
+    need('.env' not in out.replace('.env* files', '').replace('drop any', ''), 'a planner plan must not mention .env files: %s' % out)
+    need(fx.snapshot() == before and not os.path.exists(fx.ws('Acme-Planner')), 'dry run wrote something')
+
+
+@case
+def planner_create_builds_clean_clones_and_an_own_brain_clone(fx):
+    out = pcreated(fx)
+    b = pbrain_path(fx)
+    need(os.path.isdir(os.path.join(b, '.git')) and not os.path.islink(b) and not os.path.isfile(os.path.join(b, '.git')),
+         'brain clone must have its own .git directory')
+    need(sh(b, 'git', 'remote', 'get-url', 'origin') == os.path.join(fx.tmp, 'remotes', 'brain.git'), 'origin is the main brain remote')
+    need(sh(b, 'git', 'config', 'user.name') == 'Acme Dev' and os.access(os.path.join(b, '.git', 'hooks', 'pre-push'), os.X_OK),
+         'identity and pre-push in the brain clone')
+    need(sh(b, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == 'main', 'brain clone branch')
+    for r in REPOS:
+        d = fx.ws('Acme-Planner', r)
+        need(os.path.isfile(os.path.join(d, 'app.txt')) and os.access(os.path.join(d, '.git', 'hooks', 'pre-push'), os.X_OK), r)
+        lnk = os.path.join(d, 'ai-brain')
+        need(os.path.realpath(lnk) == os.path.realpath(b), 'ai-brain must resolve to the planner brain clone: %s' % os.readlink(lnk))
+        need(not os.path.lexists(os.path.join(d, '.env.local')), 'a planner gets no .env files')
+        need(os.path.isfile(os.path.join(d, '.claude', 'settings.local.json')), 'settings copied')
+    need(not os.path.lexists(fx.ws('Acme-Planner', '.session-env')) and not os.path.lexists(fx.ws('Acme-Planner', 'SESSION-ENV.md')), 'no env files')
+    key = json.load(open(fx.ws('Acme-Planner', '.claude', 'settings.local.json'))).get('autoMemoryDirectory')
+    need(key == fx.memory_dir(fx.proj), 'memory link: %s' % key)
+    need('| projects/Acme-Planner/ |' in sh(os.path.join(fx.tmp, 'remotes', 'brain.git'), 'git', 'show', 'HEAD:README.md'), 'README row committed')
+    before = fx.snapshot()
+    pcreated(fx)
+    need(fx.snapshot() == before, 'second create changed the tree')
+
+
+@case
+def planner_create_refuses_without_a_brain_remote_or_hook(fx):
+    sh(fx.brain, 'git', 'remote', 'remove', 'origin')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create', '--apply')
+    need(code == 1 and 'no remote origin' in out and not os.path.exists(fx.ws('Acme-Planner')), 'no remote: %s %s' % (out, err))
+
+
+@case
+def planner_create_refuses_until_the_planner_row_is_pushed(fx):
+    ex = os.path.join(fx.brain, 'execute.md')
+    row = [l for l in open(ex, encoding='utf-8').read().split('\n') if l.startswith('| Acme-Planner |')][0]
+    text = open(ex, encoding='utf-8').read()
+    open(ex, 'w', encoding='utf-8').write(text.replace(row + '\n', ''))
+    sh(fx.brain, 'git', 'commit', '-q', '-am', 'drop the planner row')
+    sh(fx.brain, 'git', 'push', '-q')
+    open(ex, 'w', encoding='utf-8').write(text)  # the row is back in the working tree, not committed
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create')
+    need(code == 1 and 'would refuse' in out and 'planner row' in out and 'brain-lock' in out and '--push' in out, 'dry run: %s %s %s' % (code, out, err))
+    sh(fx.brain, 'git', 'commit', '-q', '-am', 'planner row')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create', '--apply')
+    need(code == 1 and 'planner row' in out and not os.path.exists(fx.ws('Acme-Planner')), 'committed but not pushed still refuses: %s %s' % (out, err))
+    sh(fx.brain, 'git', 'push', '-q')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create', '--apply')
+    need(code == 0 and os.path.isdir(fx.ws('Acme-Planner')), 'created once the row is upstream: %s %s' % (out, err))
+
+
+@case
+def planner_create_refuses_a_brain_without_pre_push(fx):
+    os.unlink(os.path.join(fx.brain, '.git', 'hooks', 'pre-push'))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create', '--apply')
+    need(code == 1 and 'no pre-push' in out and not os.path.exists(fx.ws('Acme-Planner')), 'no hook: %s %s' % (out, err))
+
+
+@case
+def planner_refresh_pulls_clean_skips_dirty_and_other_branch_and_syncs_the_brain(fx):
+    pcreated(fx)
+    for r in REPOS:  # a new upstream commit for each repo, through the main clone
+        push_from(os.path.join(fx.projects, r), 'new.txt', 'n\n')
+    push_from(fx.brain, 'extra.md', 'x\n')
+    with open(fx.ws('Acme-Planner', 'acme-web', 'app.txt'), 'a') as fh:
+        fh.write('local edit\n')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    need(code == 0, 'refresh exit %s: %s %s' % (code, out, err))
+    need(os.path.isfile(fx.ws('Acme-Planner', 'acme-api', 'new.txt')) and 'acme-api: pulled 1 commit(s)' in out, 'clean pulled: %s' % out)
+    need(not os.path.exists(fx.ws('Acme-Planner', 'acme-web', 'new.txt')) and 'acme-web: skipped: dirty' in out, 'dirty skipped: %s' % out)
+    need(os.path.isfile(os.path.join(pbrain_path(fx), 'extra.md')) and 'ai-brain clone: synced' in out, 'brain synced: %s' % out)
+    sh(fx.ws('Acme-Planner', 'acme-api'), 'git', 'checkout', '-q', '-b', 'feature')
+    push_from(os.path.join(fx.projects, 'acme-api'), 'more.txt', 'm\n')
+    out = fx.run('--session', 'Acme-Planner', '--refresh')[1]
+    need('acme-api: skipped: on branch feature' in out, 'other branch skipped: %s' % out)
+    need(not os.path.exists(fx.ws('Acme-Planner', 'acme-api', 'more.txt')), 'a skipped repo must not move')
+
+
+@case
+def refresh_is_refused_for_a_dev_and_a_missing_workspace_or_planner_errors(fx):
+    code, out, err = fx.run('--session', 'Acme-Dev2', '--refresh')
+    need(code == 1 and 'REBASE' in out, 'dev refresh: %s %s' % (code, out))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    need(code == 1 and 'does not exist' in out, 'missing workspace: %s' % out)
+
+
+@case
+def no_planner_declared_is_an_error(fx):
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create')
+    need(code == 1 and 'no planner declared' in out, 'no planner: %s %s' % (code, out))
+
+
+@case
+def planner_status_lists_the_brain_clone(fx):
+    pcreated(fx)
+    code, out, err = fx.run('--session', 'Acme-Planner', '--status')
+    need(code == 0 and 'ai-brain clone: branch main · clean' in out and 'unpushed 0' in out and out.count('symlink ok') == 2, out)
+    need('env:' not in out, 'planner status has no env line')
+
+
+@case
+def planner_remove_refuses_an_unpushed_brain_commit_then_removes(fx):
+    pcreated(fx)
+    b = pbrain_path(fx)
+    with open(os.path.join(b, 'plan.md'), 'w') as fh:
+        fh.write('p\n')
+    sh(b, 'git', 'add', '-A')
+    sh(b, 'git', 'commit', '-q', '-m', 'draft')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    need(code == 1 and 'ai-brain clone' in out and 'refused' in out and os.path.isdir(b), 'unpushed brain commit refused: %s' % out)
+    sh(b, 'git', 'pull', '-q', '--rebase')
+    sh(b, 'git', 'push', '-q')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    need(code == 0 and not os.path.exists(fx.ws('Acme-Planner')), 'remove: %s %s' % (out, err))
+    need('| projects/Acme-Planner/ |' not in open(os.path.join(fx.brain, 'README.md'), encoding='utf-8').read(), 'row dropped')
+
+
+@case
+def planner_repair_fixes_a_broken_symlink_and_the_brain_identity(fx):
+    pcreated(fx)
+    lnk = fx.ws('Acme-Planner', 'acme-api', 'ai-brain')
+    os.unlink(lnk)
+    os.symlink('../../../nowhere', lnk)
+    sh(pbrain_path(fx), 'git', 'config', '--unset', 'user.email')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    need(code == 0, out + err)
+    need(os.path.realpath(lnk) == os.path.realpath(pbrain_path(fx)), 'symlink not repaired')
+    need(sh(pbrain_path(fx), 'git', 'config', 'user.email') == 'dev@acme.example', 'brain identity not restored')
+
+
+def stored(path, key):
+    p = subprocess.run(['git', '-C', path, 'config', '--local', '--get', key], capture_output=True, text=True, env=GIT_ENV)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+@case
+def planner_settings_lose_the_env_block(fx):
+    pcreated(fx)
+    for r in REPOS:
+        data = json.load(open(fx.ws('Acme-Planner', r, '.claude', 'settings.local.json')))
+        need('env' not in data, 'a planner never runs the stack: its settings carry no env block (%s)' % data)
+    need(json.load(open(os.path.join(fx.projects, 'acme-api', '.claude', 'settings.local.json')))['env']['TOKEN'] == SECRET, 'the main clone keeps its own')
+    code, out, err = fx.run('--session', 'Acme-Dev2', '--create', '--apply')
+    need(json.load(open(fx.ws('Acme-Dev2', 'acme-api', '.claude', 'settings.local.json')))['env']['TOKEN'] == SECRET, 'a dev keeps the env block')
+
+
+@case
+def planner_create_and_repair_store_the_roots_in_the_brain_clone(fx):
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create')
+    need(code == 0 and 'adcm.root' in out and not os.path.exists(fx.ws('Acme-Planner')), 'the dry run names the keys and writes nothing: %s' % out)
+    pcreated(fx)
+    b = pbrain_path(fx)
+    need(stored(b, 'adcm.root') == fx.projects and stored(b, 'adcm.projectRoot') == fx.proj,
+         'absolute root and project root, from the main brain: %s %s' % (stored(b, 'adcm.root'), stored(b, 'adcm.projectRoot')))
+    before = fx.snapshot()
+    out = pcreated(fx)
+    need(fx.snapshot() == before and 'would' not in out, 'second create changes nothing')
+    sh(b, 'git', 'config', '--unset', 'adcm.root')
+    sh(b, 'git', 'config', 'adcm.projectRoot', '/wrong')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair')
+    need(code == 0 and stored(b, 'adcm.root') is None, 'the repair dry run writes nothing: %s' % out)
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    need(code == 0 and stored(b, 'adcm.root') == fx.projects and stored(b, 'adcm.projectRoot') == fx.proj, 'repair restores both: %s %s' % (out, err))
+
+
+@case
+def the_planner_clone_resolves_its_root_with_only_brain(fx):
+    ex = os.path.join(fx.brain, 'execute.md')
+    text = open(ex, encoding='utf-8').read()
+    with open(ex, 'w', encoding='utf-8') as fh:  # a Root line relative to the MAIN brain, as every real brain has
+        fh.write(text.replace('\n> **Max sessions:**', '\n> **Root:** ../../projects\n> **Max sessions:**', 1))
+    sh(fx.brain, 'git', 'commit', '-q', '-am', 'root line')
+    sh(fx.brain, 'git', 'push', '-q')
+    pcreated(fx)
+    b = pbrain_path(fx)
+    env = {'PATH': os.environ.get('PATH', ''), 'HOME': fx.home, 'CLAUDE_CONFIG_DIR': fx.cfg, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}
+
+    def run(script, *args):
+        p = subprocess.run([sys.executable, '-B', os.path.join(HERE, script), '--brain', b] + list(args), capture_output=True, text=True, env=env)
+        fx.output.append(p.stdout + p.stderr)
+        return p
+    p = run('session_plan.py', '--json')
+    plan = json.loads(p.stdout)
+    need(p.returncode == 0 and plan['root'] == fx.projects and plan['project_root'] == fx.proj and plan['planner']['brain'] == b,
+         'session-plan --json from the clone: %d %s %s' % (p.returncode, p.stdout[:200], p.stderr))
+    p = run('status_digest.py', '--session', 'Acme-Planner')
+    need('PLANNER [Acme-Planner]' in p.stdout, 'status-digest prints the PLANNER line: %s %s' % (p.stdout, p.stderr))
+    out = os.path.join(fx.tmp, 'prompts.html')
+    p = subprocess.run([sys.executable, '-B', os.path.join(HERE, 'prompts-regen.py'), 'W1', out, '--brain', b, '--init'],
+                       capture_output=True, text=True, env=env)
+    need(p.returncode == 0 and os.path.isfile(out), 'prompts-regen --init from the clone: %d %s %s' % (p.returncode, p.stdout, p.stderr))
+    sh(b, 'git', 'config', '--unset', 'adcm.root')
+    need(run('session_plan.py', '--json').returncode == 1, 'without the key the relative Root line misses from the clone (the bug the key fixes)')
+
+
+@case
+def a_brain_that_is_a_folder_of_its_repo_gets_a_whole_repo_clone(fx):
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create')
+    need(code == 0 and os.path.join('Acme-Planner', 'ai') in out, 'the dry run plans the repo clone: %s %s' % (out, err))
+    pcreated(fx)
+    repo = fx.ws('Acme-Planner', 'ai')
+    b = os.path.join(repo, 'ai-brain')
+    need(os.path.isdir(os.path.join(repo, '.git')) and os.path.isfile(os.path.join(b, 'task.md')) and not os.path.exists(fx.ws('Acme-Planner', 'ai-brain')),
+         'a clone of the whole repo, the brain is the folder inside it')
+    need(sh(repo, 'git', 'remote', 'get-url', 'origin') == os.path.join(fx.tmp, 'remotes', 'brain.git'), 'origin is the main brain remote')
+    need(stored(repo, 'adcm.root') == fx.projects, 'the keys sit in the repo clone')
+    for r in REPOS:
+        lnk = fx.ws('Acme-Planner', r, 'ai-brain')
+        need(os.path.realpath(lnk) == os.path.realpath(b), 'ai-brain resolves to the brain folder inside the clone: %s' % os.readlink(lnk))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--status')
+    need(code == 0 and 'ai-brain clone: branch main · clean' in out and out.count('symlink ok') == 2, 'status: %s %s' % (out, err))
+    push_from(fx.top, 'extra.md', 'x\n')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    need(code == 0 and 'ai-brain clone: synced' in out and os.path.isfile(os.path.join(repo, 'extra.md')), 'refresh: %s %s' % (out, err))
+    need(fx.run('--session', 'Acme-Planner', '--create', '--apply')[0] == 0, 'second create passes')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    need(code == 0, 'repair: %s %s' % (out, err))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    need(code == 0 and not os.path.exists(fx.ws('Acme-Planner')), 'remove: %s %s' % (out, err))
+
+
 CONFIG = {
+    'planner_dry_run_prints_the_plan_and_writes_nothing': PCFG, 'planner_create_builds_clean_clones_and_an_own_brain_clone': PCFG,
+    'planner_create_refuses_without_a_brain_remote_or_hook': PCFG, 'planner_create_refuses_until_the_planner_row_is_pushed': PCFG, 'planner_create_refuses_a_brain_without_pre_push': PCFG,
+    'planner_refresh_pulls_clean_skips_dirty_and_other_branch_and_syncs_the_brain': PCFG,
+    'refresh_is_refused_for_a_dev_and_a_missing_workspace_or_planner_errors': PCFG, 'no_planner_declared_is_an_error': {},
+    'planner_status_lists_the_brain_clone': PCFG, 'planner_remove_refuses_an_unpushed_brain_commit_then_removes': PCFG,
+    'planner_repair_fixes_a_broken_symlink_and_the_brain_identity': PCFG,
+    'planner_settings_lose_the_env_block': PCFG, 'planner_create_and_repair_store_the_roots_in_the_brain_clone': PCFG,
+    'the_planner_clone_resolves_its_root_with_only_brain': PCFG,
+    'a_brain_that_is_a_folder_of_its_repo_gets_a_whole_repo_clone': dict(PCFG, sub_repo=True),
     'create_writes_the_session_env': {'env_rows': ENV_ROWS},
     'unsafe_project_id_or_preview_refuses_and_writes_no_env': {'env_rows': ENV_ROWS},
     'create_clones_every_project_repo_by_default': {'sessions': [('Acme-Dev2', 'Quoter engine', 'all', 'own', 'acme-quoter')]

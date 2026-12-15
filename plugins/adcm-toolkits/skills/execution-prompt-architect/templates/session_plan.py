@@ -14,6 +14,9 @@ take no place in their session's order and block nobody. A started wave (🔄) w
 
 Usage:
   session_plan.py --brain DIR [--module M] [--root DIR] (--check | --json | --stamp | --add-columns)
+  session_plan.py --brain DIR [--module M] [--root DIR] --claim WAVE [--plan FP] [--session S]
+  session_plan.py --brain DIR [--module M] [--root DIR] --publish (-m MSG | -F FILE) -- PATHS
+  session_plan.py --brain DIR [--module M] [--root DIR] --planner-prompt
 
   --check  print errors and warnings; exit 0 clean, 1 with errors
   --json   print the layout (sorted keys, no timestamps); exit 1 when it carries errors
@@ -29,20 +32,48 @@ Usage:
            paths <root>/<repo> <-> <root>/<Session>/<repo> (also relative `<root name>/<repo>`) to the wave's
            session; idempotent; runs under the brain lock; refuses on errors or in implicit mode;
            never touches closed waves.
+           then `PLAN: <Wave> · <fp>` as the last line of the block (every explicit brain): fp = first 12 hex of the sha256 of the
+           wave's pending fence bodies with every stamp-managed line (SESSION, ENV, REBASE, PLAN) removed.
+  --claim  phase a's first act (a conflict, exit 3, repeats the whole cycle once; a brain with no upstream commits locally and exits 0
+           with a note): under the brain lock, sync, check (wave exists and is pending, its Session is the caller's
+           (--session, else inferred as status-digest does), its waits are closed, --plan equals the current fp: required in an
+           explicit brain), flip ☐ -> 🔄 in the Status cell of task.md and execute.md section 5 and commit + push those two files;
+           brain_lock re-runs the checks on the synced tree before the push (a re-plan in between fails the claim). Already 🔄
+           and the caller's: exit 0 `already claimed`. A failed claim leaves nothing flipped (the inverse edit, never a checkout).
   --add-columns  insert `Session` and `Milestone` before `Depends on` in the wave-map tables of task.md and
            execute.md section 5 that lack them, a `—` in every regular row (a malformed row is skipped with a
            warning naming its line); idempotent; runs under the brain lock.
-Root order: --root (a parent that holds a `projects/` folder resolves to it), else the `> **Root:** <path>`
-line of execute.md (relative to the brain), else the nearest ancestor of the brain with a `projects/` folder.
+  --publish  the PLANNER only (the `Workspace planner` row of the Sessions table; run from its own clone of the brain):
+           --check clean, no stale PLAN line, a CLAIM step in every pending phase-a prompt, plan-audit sealed and current, no changed or
+           untracked file under the docs dir left out of PATHS (all 1), then the wave-level diff of the working tree against HEAD (+ added ~ changed: wave-map
+           row, prompt fp or detailed-plan section · - removed); a changed or removed wave that is not ☐ at HEAD is refused (7) before
+           any edit (a wave with a handoff, plan_audit.started_waves, counts as taken even while it is ☐); one row is appended to plan-changes.md beside task.md (time · planner · `+W21 ~W14 -W16` · message) and
+           PATHS + plan-changes.md are committed and pushed under the brain lock, the synced tree re-checked before the push
+           (brain-lock --verify): a touched wave claimed or closed upstream fails it. 3 conflict · 4 a touched wave was claimed or
+           closed or handed off upstream: the row is removed by the inverse edit, the working edits stay, ONE line gives the recovery.
+  --planner-prompt  print the planner's standing prompt (deterministic).
+Planner: a Sessions row with Workspace `planner` (default name <Project>-Planner): at most one, owns no wave, its name does not end
+in Dev<N>, no environment row, no Preview, never counted in Max sessions; needs explicit sessions and one dev session at least.
+--json carries `planner: {name, cwd, brain, brain_repo}` (null without one; brain_repo = the planner's clone of the git repo, brain =
+the same folder, or the brain's subfolder inside the clone when the brain is a folder of its repo); `sessions`, `waves` and every per-session list stay dev-only.
+Root order: --root (a parent that holds a `projects/` folder resolves to it), else the `adcm.root` git config of the brain's repo
+(session-workspace stores it, with `adcm.projectRoot`, in the planner's clone), else the `> **Root:** <path>` line of execute.md
+(relative to the brain), else the nearest ancestor of the brain with a `projects/` folder.
 Exit codes: 0 ok · 1 errors/refused (an unclosed prompt fence refuses --stamp and names its line) · 64 usage ·
-75 brain lock timeout.
+75 brain lock timeout. --claim adds 3 conflict · 4 verify failed (plan changed meanwhile) · 5 stale prompt · 6 not yours / not ready /
+not pending, each with ONE stderr line naming the reason and the fix. --publish: 0 · 1 errors/offline · 3 conflict · 4 touched wave claimed
+upstream · 6 not the planner · 7 touched wave not ☐ at HEAD · 64 usage · 75 lock timeout.
 """
 import argparse
 import contextlib
+import datetime
+import hashlib
 import json
 import math
 import os
 import re
+import shlex
+import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -58,6 +89,10 @@ try:
 except ImportError:
     brain_lock = None
 LOCK_TIMEOUT = brain_lock.LockTimeout if brain_lock else ()
+try:
+    import plan_audit  # noqa: E402
+except ImportError:
+    plan_audit = None
 
 GLYPHS = '✅🔄⛔⏸☐🔀'
 NAME_RX = re.compile(r'^[A-Z][A-Za-z0-9]+-[A-Z][A-Za-z0-9]+$')
@@ -68,6 +103,8 @@ SESSION_LINE = re.compile(r'^SESSION: (\S+) · cwd (.+?) · waits (.+)$')
 ENV_LINE = re.compile(r'^ENV: (\S+) · dev (-?\d+) · dev shift (-?\d+) · stack shift (-?\d+)$')
 REBASE_LINE = ("REBASE: fetch and rebase onto origin/%s when another session's MR merges, at phase start and before "
                "opening or updating the MR; then repeat the DoD (execute.md section 5)")
+PLAN_LINE = re.compile(r'^PLAN: (\S+) · ([0-9a-f]{12})$')
+EXIT_STALE, EXIT_REFUSED = 5, 6  # --claim: stale prompt · not yours / not ready / not pending (3 and 4 are brain_lock's)
 REBASE_RX = re.compile('^' + re.escape(REBASE_LINE).replace('%s', r'\S+') + '$')
 SUPERSEDED = re.compile(r'supersed|superad|sustitu|reemplaz')  # renovate_check.SUPERSEDED keeps the same words
 CENSUS_RX = re.compile(r'^(\d+)\s*hits?\s*·\s*(\d+)\s*files?\s*·\s*stack\s+(supabase|compose|none)\s*·\s*(\d{4}-\d{2}-\d{2})$')
@@ -137,8 +174,8 @@ def is_relative(m):
 
 
 def stamped(line):
-    """The SESSION, ENV and REBASE lines are stamped output, never evidence or rewrite targets."""
-    return bool(SESSION_LINE.match(line) or ENV_LINE.match(line) or REBASE_RX.match(line))
+    """The SESSION, ENV, REBASE and PLAN lines are stamped output, never evidence or rewrite targets."""
+    return bool(SESSION_LINE.match(line) or ENV_LINE.match(line) or REBASE_RX.match(line) or PLAN_LINE.match(line))
 
 
 def is_closed(glyph, tag):
@@ -178,7 +215,8 @@ def parse_meta(text):
 def project_root(brain, root):
     """The PROJECT ROOT: the nearest folder that holds both the brain and the workspace root; the brain's parent
     when root is empty, the two share no folder (other drive), or the shared one is the filesystem root, the home
-    directory or a folder above it, or the brain or the root itself. A brain given as a symlink is resolved first."""
+    directory or a folder above it, or the brain or the root itself. A brain given as a symlink is resolved first.
+    (A planner's clone sits inside the root: its project root comes from the `adcm.projectRoot` git config, see clone_config.)"""
     b = os.path.abspath(brain)
     if os.path.islink(b):
         b = os.path.realpath(b)
@@ -194,6 +232,14 @@ def project_root(brain, root):
     if common in (os.path.abspath(os.sep), home, b, r) or home.startswith(common + os.sep):
         return fallback
     return common
+
+
+def clone_config(brain, key):
+    """The local git config value of `key` in the repo of `brain` ('' when unset or not a repo): session-workspace stores the
+    absolute `adcm.root` and `adcm.projectRoot` in the planner's clone, whose own path says nothing about the main brain's."""
+    p = subprocess.run(['git', '-C', brain, 'config', '--local', '--get', key], capture_output=True, text=True,
+                       env=brain_lock.GIT_ENV if brain_lock else None)
+    return p.stdout.strip() if p.returncode == 0 else ''
 
 
 def find_root(brain, override, declared=None):
@@ -313,7 +359,7 @@ def parse_sessions(lines):
                 ws = sd.norm(get(wi) or '')
                 brain_only = not get(ri) and not get(wi)  # the previous release's brain-only session
                 out.append({'id': sid, 'goal': get(gi) or '', 'repos': repos, 'preview': get(pi),
-                            'workspace': 'main' if ws == 'main' else 'own', 'brain_only': brain_only,
+                            'workspace': ws if ws in ('main', 'planner') else 'own', 'brain_only': brain_only,
                             'all': not brain_only and (not repos or [sd.norm(r) for r in repos] in (['all'], ['todos']))})
         return out
     return []
@@ -515,9 +561,11 @@ def build(brain, module, root_override):
     rows, order = (task_rows, task_order) if task_order else (exec_rows, exec_order)
     explicit = task_ses or exec_ses
     meta = parse_meta(exec_text)
-    root, root_exists = find_root(brain, root_override, meta['root'])
+    cfg_root, cfg_project = clone_config(brain, 'adcm.root'), clone_config(brain, 'adcm.projectRoot')
+    root, root_exists = find_root(brain, root_override or cfg_root, meta['root'])  # --root > adcm.root > the Root line
+    proj = os.path.abspath(os.path.expanduser(cfg_project)) if cfg_project else project_root(brain, root)
     plan = {'implicit': not explicit, 'max_sessions': None, 'root': tilde(root),
-            'project_root': tilde(project_root(brain, root)), 'errors': errors,
+            'project_root': tilde(proj), 'planner': None, 'errors': errors,
             'warnings': warnings, 'total': 0, 'sessions': [], 'milestones': [], 'waves': [], 'edges': [],
             'env_census': meta['census'], 'env_wave': meta['env_wave']}
     if not order:
@@ -548,6 +596,8 @@ def build(brain, module, root_override):
         errors.append('dependency cycle: ' + ' -> '.join(cyc))
     sec5 = section5(exec_text)
     sessions, milestones = parse_sessions(sec5), parse_milestones(sec5)
+    planners = [x for x in sessions if x['workspace'] == 'planner']
+    sessions = [x for x in sessions if x['workspace'] != 'planner']  # a planner is not a dev: every list below is dev-only
     plan['max_sessions'] = parse_max(exec_text)
     ses_of = {w: rows[w]['session'] for w in order}
     ms_of = {w: rows[w]['milestone'] for w in order}
@@ -568,6 +618,10 @@ def build(brain, module, root_override):
     title = wave_titles(base, order)
     for w in order:
         title[w] = title[w] or rows[w]['title']
+    env_rows, env_table = parse_env(sec5)
+    check_planner(plan, brain, root, planners, sessions, env_rows, ses_of, order, explicit)
+    pids = {x['id'] for x in planners}
+    env_rows = [r for r in env_rows if r['session'] not in pids]
     if not explicit:
         return implicit_plan(plan, brain, base, order, deps, glyph, closed, title, dur), {}
     for s in sessions:  # a session is one developer: `all` / empty / — = every clone under the root
@@ -578,13 +632,61 @@ def build(brain, module, root_override):
         warnings.append('session%s %s: Repos — and Workspace — is the old brain-only session (no repos, cwd = the '
                         'brain); brain-only sessions ended: re-plan the brain with "planifica sesiones"'
                         % ('s' if len(legacy) > 1 else '', ', '.join(legacy)))
-    env_rows, env_table = parse_env(sec5)
     ctx = {'order': order, 'deps': deps, 'glyph': glyph, 'closed': closed, 'malformed': malformed, 'title': title,
-           'dur': dur, 'ses_of': ses_of, 'ms_of': ms_of, 'sessions': sessions, 'milestones': milestones,
-           'root': root, 'root_exists': root_exists, 'env_rows': env_rows, 'env_table': env_table, 'meta': meta,
+           'dur': dur, 'ses_of': ses_of, 'ms_of': ms_of, 'sessions': sessions, 'milestones': milestones, 'planner_ids': pids,
+           'exec_text': exec_text, 'root': root, 'root_exists': root_exists, 'env_rows': env_rows, 'env_table': env_table, 'meta': meta,
            'blocks': s7_blocks(exec_text)}
     explicit_plan(plan, brain, ctx)
     return plan, {s['id']: s['workspace'] for s in sessions}
+
+
+def planner_brain_paths(brain, cwd):
+    """(the planner's clone of the brain's git repo, the brain folder inside it) under the planner's folder `cwd`: the same
+    folder when the brain is a repo of its own, the subfolder inside the clone of the whole repo when it is a folder of one."""
+    top = subprocess.run(['git', '-C', brain, 'rev-parse', '--show-toplevel'], capture_output=True, text=True,
+                         env=brain_lock.GIT_ENV if brain_lock else None).stdout.strip()
+    rel = os.path.relpath(os.path.realpath(brain), os.path.realpath(top)) if top else '.'
+    if rel == '.':
+        repo = os.path.join(cwd, os.path.basename(brain))
+        return repo, repo
+    repo = os.path.join(cwd, os.path.basename(os.path.realpath(top)))
+    return repo, os.path.join(repo, rel)
+
+
+def check_planner(plan, brain, root, planners, devs, env_rows, ses_of, order, explicit):
+    """The `Workspace planner` row: at most one, owns no wave, a name that is no `Dev<N>`, no environment row, no Preview,
+    never a dev (every dev list stays without it), explicit sessions with at least one dev. Sets plan['planner']."""
+    errors = plan['errors']
+    if not planners:
+        return
+    names = ', '.join(x['id'] for x in planners)
+    if len(planners) > 1:
+        errors.append('more than one planner session: %s' % names)
+    pl = planners[0]
+    n = pl['id']
+    if not NAME_RX.match(n):
+        errors.append('planner name %s does not match <Project>-<Name>, default <Project>-Planner' % n)
+    if re.search(r'Dev\d+$', n):
+        errors.append('planner name %s ends in Dev<N>: a planner is not a dev (default <Project>-Planner)' % n)
+    if n in {x['id'] for x in devs}:
+        errors.append('session %s is duplicated in the Sessions table' % n)
+    if os.path.isdir(os.path.join(root, n, '.git')):
+        errors.append('planner name %s is already a main clone folder in %s' % (n, tilde(root)))
+    for w in order:
+        if ses_of.get(w) == n:
+            errors.append('planner %s owns wave %s: a planner owns no wave' % (n, w))
+    for r in env_rows:
+        if r['session'] == n:
+            errors.append('Session environment: planner %s has no environment: remove its row' % n)
+    if pl['preview']:
+        errors.append('planner %s has no Preview: it runs no environment' % n)
+    if not explicit:
+        errors.append('planner %s needs explicit sessions (a Session column in the wave map)' % n)
+    elif not devs:
+        errors.append('planner %s needs at least one dev session in the Sessions table' % n)
+    cwd = os.path.join(root, n)
+    repo, inner = planner_brain_paths(brain, cwd)
+    plan['planner'] = {'name': n, 'cwd': tilde(cwd), 'brain': tilde(inner), 'brain_repo': tilde(repo)}
 
 
 def in_order(deps_w, order):
@@ -664,7 +766,7 @@ def validate(plan, c):
         if not ses_of[w]:
             if w not in c['malformed']:
                 errors.append('wave %s has no Session' % w)
-        elif ses_of[w] not in sdict:
+        elif ses_of[w] not in sdict and ses_of[w] not in c['planner_ids']:  # a planner-owned wave has its own error
             errors.append('wave %s: session %s is not in the Sessions table' % (w, ses_of[w]))
         if not ms_of[w]:
             if w not in c['malformed']:
@@ -707,11 +809,6 @@ def validate(plan, c):
             for r in ([] if s['all'] else s['repos']):
                 if not os.path.isdir(os.path.join(root, r)):
                     warnings.append('session %s: repo %s has no main clone in %s' % (s['id'], r, tilde(root)))
-    for w in order:
-        s = sdict.get(ses_of[w])
-        if s and glyph[w] == '🔄' and s['workspace'] == 'own':
-            warnings.append('wave %s is in progress (🔄) but session %s uses its own workspace; the started clone is the '
-                            'main one' % (w, s['id']))
     return sdict, stage
 
 
@@ -868,6 +965,14 @@ def explicit_plan(plan, brain, c):
                     plan['warnings'].append('wave %s: the SESSION line is stamped with cwd %s, the plan says %s: run --stamp'
                                             % (w, m.group(2), waves[w]['cwd']))
                 break
+    old = outdated_plans(c['exec_text'], {'waves': [waves[w] for w in order]})
+    if old:
+        plan['warnings'].append('PLAN line out of date: %s — run --stamp' % ', '.join(old))
+    if plan['planner']:
+        bare = claimless_waves(c['exec_text'], {'waves': [waves[w] for w in order]})
+        if bare:
+            plan['warnings'].append('%s: %s (prompts older than 0.28.0): renovate the brain, then re-render execute.md §7 (sessions.md §7)'
+                                    % (NOCLAIM, ', '.join(bare)))
     env = validate_env(plan, c, sdict, stage, waves)
     for i, s in enumerate(sessions):
         e = env.get(s['id'])
@@ -898,6 +1003,27 @@ def finish(plan, order, waves, deps, total):
 def closes_fence(line, ticks):
     s = line.strip()
     return s == '```' if ticks == 3 else re.match(r'^`{%d,}\s*$' % ticks, s) is not None
+
+
+NOCLAIM = 'pending phase-a prompts carry no CLAIM step'
+
+
+def claimless_waves(exec_text, plan):
+    """☐ waves whose pending phase-a prompts (or phase-less ones) never name `--claim`: prompts older than 0.28.0."""
+    lines = (exec_text or '').split('\n')
+    start = s7_start(lines)
+    if start is None:
+        return []
+    wave = {w['id']: w for w in plan['waves']}
+    seen, has = set(), set()
+    for o, c, wid in pending_fences(lines, start, wave)[0]:
+        head = next((S7_HEAD.match(lines[k]) for k in range(o, start, -1) if S7_HEAD.match(lines[k])), None)
+        if head and head.group(2) not in (None, 'a'):
+            continue
+        seen.add(wid)
+        if any('--claim' in l for l in lines[o + 1:c]):
+            has.add(wid)
+    return [w['id'] for w in plan['waves'] if w['status'] == '☐' and w['id'] in seen and w['id'] not in has]
 
 
 def pending_fences(lines, start, wave, closed=False):
@@ -972,7 +1098,14 @@ def restamp(body, w, s, own, ses, repos, path_rx, warns, line3=None, rebase=None
     while j < len(new) and stamped(new[j]):  # the old stamp block: SESSION, ENV, REBASE
         j += 1
     new[1:j] = [line2] + ([line3] if line3 else []) + ([rebase] if rebase else [])
-    return new
+    return new  # the PLAN line is added by stamp(): it needs the fingerprint of every fence of the wave
+
+
+def fence_fp(bodies):
+    """Short hash of a wave's prompt text (its pending fence bodies) with every stamp-managed line removed: stamping
+    never changes it, so the PLAN line it writes is itself stable."""
+    text = '\n--\n'.join('\n'.join(l for l in b if not stamped(l)) for b in bodies)
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()[:12]
 
 
 def stamp(plan, workspace, brain, module, root_path):
@@ -1003,15 +1136,20 @@ def stamp(plan, workspace, brain, module, root_path):
     bases = wave_bases(module_dir(brain, module))
     if unclosed:
         return None, None, ['unclosed prompt fence at line %s of execute.md' % ', '.join(map(str, unclosed))]
-    warns, changed = [], 0
-    for o, c, wid in reversed(spans):
+    warns, changed, news = [], 0, []
+    for o, c, wid in spans:
         w = wave[wid]
         s = ses[w['session']]
-        body = lines[o + 1:c]
         own = workspace.get(s['id']) != 'main'
-        new = restamp(body, w, s, own, ses, repos, path_rx, warns, env_line(s, root_path) if own else None,
-                      REBASE_LINE % bases.get(wid, 'main') if len(plan['sessions']) >= 2 else None)
-        if new != body:
+        news.append(restamp(lines[o + 1:c], w, s, own, ses, repos, path_rx, warns, env_line(s, root_path) if own else None,
+                            REBASE_LINE % bases.get(wid, 'main') if len(plan['sessions']) >= 2 else None))
+    fps = {wid: fence_fp([n for (_, _, x), n in zip(spans, news) if x == wid]) for _, _, wid in spans}
+    for (o, c, wid), new in reversed(list(zip(spans, news))):
+        j = 1
+        while j < len(new) and stamped(new[j]):
+            j += 1
+        new = new[:j] + ['PLAN: %s · %s' % (wid, fps[wid])] + new[j:]
+        if new != lines[o + 1:c]:
             changed += 1
             lines[o + 1:c] = new
     out = '\n'.join(lines)
@@ -1054,6 +1192,461 @@ def run_stamp(brain, module, root_override):
             print('warning: ' + n)
         return 0
     return locked(brain, 'stamping', go)
+
+
+# ---------------------------------------------------------------- claim
+def wave_fps(exec_text, plan):
+    """{wave: fp} of every wave with a pending prompt fence in execute.md section 7: the fp --stamp writes on its PLAN line."""
+    lines = (exec_text or '').split('\n')
+    start = s7_start(lines)
+    if start is None:
+        return {}
+    wave = {w['id']: w for w in plan['waves']}
+    bodies = {}
+    for o, c, wid in pending_fences(lines, start, wave)[0]:
+        bodies.setdefault(wid, []).append(lines[o + 1:c])
+    return {wid: fence_fp(b) for wid, b in bodies.items()}
+
+
+def outdated_plans(exec_text, plan):
+    """Waves (map order) whose pending fences carry a PLAN line with an fp other than the recomputed one: the prompt text
+    was edited after the last --stamp."""
+    fps = wave_fps(exec_text, plan)
+    lines = (exec_text or '').split('\n')
+    start = s7_start(lines)
+    if start is None:
+        return []
+    wave = {w['id']: w for w in plan['waves']}
+    bad = set()
+    for o, c, wid in pending_fences(lines, start, wave)[0]:
+        for ln in lines[o + 1:c]:
+            m = PLAN_LINE.match(ln)
+            if m and m.group(2) != fps[wid]:
+                bad.add(wid)
+    return [w['id'] for w in plan['waves'] if w['id'] in bad]
+
+
+def flip_status(text, wid, old, new):
+    """text with the Status glyph of wave `wid` turned from `old` to `new` in the first wave-map row that carries it
+    (only that cell of that line changes), or None when no row has it."""
+    raw = text.split('\n')
+    for ix, body, n, _ in wave_tables(text):
+        for c, line in body:
+            r = sd.wave_row(c, ix, n)
+            if not r or r['id'] != wid or len(c) != n:
+                continue
+            tokens = re.split(r'(?<!\\)\|', raw[line - 1])
+            if len(tokens) - 2 != n:
+                continue
+            for k in ([ix['status']] if ix['status'] is not None else [0, 1]):
+                if old in tokens[k + 1]:
+                    tokens[k + 1] = tokens[k + 1].replace(old, new, 1)
+                    raw[line - 1] = '|'.join(tokens)
+                    return '\n'.join(raw)
+    return None
+
+
+def claim_check(plan, wid, session, fp_arg, fps, brain, started, outdated=()):
+    """(exit code, ONE line naming the reason and the fix) of the claim checks; (0, 'claim ok'|'already claimed')
+    when they pass. `started`: the verify run on the synced tree, where the flip is already in (status 🔄)."""
+    w = next((x for x in plan['waves'] if x['id'] == wid), None)
+    fix = 'run `status-digest --brain %s --session %s` for the waves ready' % (tilde(brain), session)
+    if not w:
+        return EXIT_REFUSED, 'wave %s is not in the wave map: %s' % (wid, fix)
+    if w['status'] not in ('☐', '🔄') or (started and w['status'] != '🔄'):
+        return EXIT_REFUSED, 'wave %s is %s, not pending: %s' % (wid, w['status'], fix)
+    if w['session'] != session:
+        return EXIT_REFUSED, 'wave %s belongs to session %s, you are %s: open that session, or %s' % (wid, w['session'], session, fix)
+    closed = {x['id'] for x in plan['waves'] if x['closed']}
+    unmet = [u for u in w['waits'] if u not in closed]
+    if unmet:
+        return EXIT_REFUSED, 'wave %s waits for %s (not closed): wait for the merge, then %s' % (wid, ', '.join(unmet), fix)
+    if wid in outdated:
+        return EXIT_REFUSED, ('the PLAN line of wave %s is out of date in the brain (its prompt was edited after the last stamp): '
+                              'the planner runs `session-plan --stamp` and publishes, then %s' % (wid, fix))
+    if fp_arg is None and not plan['implicit']:
+        return 64, '--plan <fp> is required: copy it from the PLAN line of your prompt (the fp after the dot)'
+    if fp_arg is not None and fp_arg != fps.get(wid):
+        return EXIT_STALE, ('stale prompt for wave %s: its PLAN fp %s is not the brain\'s %s: run `status-digest --brain %s '
+                            '--prompt %s:a` for the fresh prompt' % (wid, fp_arg, fps.get(wid) or 'none', tilde(brain), wid))
+    return 0, 'already claimed' if w['status'] == '🔄' and not started else 'claim ok'
+
+
+def claim_session(plan, arg):
+    """(session id, error line|None): --session, else the one the cwd names (status-digest's rule), else the only one."""
+    ids = [x['id'] for x in plan['sessions']]
+    if arg:
+        return (arg, None) if arg in ids else (None, 'unknown session %s (known: %s)' % (arg, ', '.join(ids)))
+    scope, _ = sd.session_scope({'ids': ids, 'root': plan['root']}, None)
+    if len(scope) == 1:
+        return scope[0], None
+    try:  # the main session sits at the project root (not under <root>/<Session>): the session whose stamped cwd is the cwd
+        here = os.path.realpath(os.getcwd())
+        same = [x['id'] for x in plan['sessions'] if os.path.realpath(os.path.expanduser(x['cwd'])) == here]
+    except OSError:
+        same = []
+    if len(same) == 1:
+        return same[0], None
+    return None, 'cannot tell your session from the cwd: open it in <root>/<Session> or pass --session (one of %s)' % ', '.join(ids)
+
+
+def claim_files(base):
+    return [n for n in ('task.md', 'execute.md') if os.path.isfile(os.path.join(base, n))]
+
+
+def undo_flips(base, wid, files):
+    """The inverse edit of the claim flip, on the CURRENT content of each file: another session's uncommitted hunk in the
+    same file stays byte for byte (never a checkout or a discard)."""
+    for name in files:
+        path = os.path.join(base, name)
+        new = flip_status(read(path) or '', wid, '🔄', '☐')
+        if new is not None:
+            with open(path, 'w', encoding='utf-8') as fh:
+                fh.write(new)
+
+
+def verify_command(brain, module, root, wid, session, fp_arg):
+    """The claim checks re-run against the synced tree (brain_lock runs it with cwd and ADCM_BRAIN_SYNCED_TREE = that tree)."""
+    top = subprocess.run(['git', '-C', brain, 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+    rel = os.path.relpath(os.path.realpath(brain), os.path.realpath(top)) if top else '.'
+    where = '"$ADCM_BRAIN_SYNCED_TREE"' + ('' if rel == '.' else '/' + shlex.quote(rel))
+    args = ['--module', module] if module else []
+    args += ['--claim', wid, '--verify-claim', '--session', session, '--root', os.path.expanduser(root)]
+    args += ['--plan', fp_arg] if fp_arg else []
+    return ' '.join([shlex.quote(sys.executable), shlex.quote(os.path.abspath(__file__)), '--brain', where] + [shlex.quote(a) for a in args])
+
+
+def held_behind(brain, base, files):
+    """The sentence naming the claim files another session's uncommitted edit holds behind the upstream (the `behind:` of the
+    sync), or '': that edit must be committed or dropped before the claim can converge."""
+    up = brain_lock.upstream(brain)
+    if not up:
+        return ''
+    top = brain_lock.repo_paths(brain)[0]
+    mine = {os.path.relpath(os.path.join(os.path.realpath(base), n), os.path.realpath(top)): n for n in files}
+    moved = set(subprocess.run(['git', '-C', top, 'diff', '--name-only', 'HEAD', up[2]], capture_output=True, text=True).stdout.split())
+    held = [mine[p] for p in mine if p in moved and p in brain_lock.dirty_paths(brain)]
+    return '' if not held else ('; %s has an uncommitted edit that blocked the sync (behind:): commit or drop that edit first, then re-run'
+                                % ', '.join(held))
+
+
+RETRY = object()  # run_claim: the cycle hit a conflict and starts once more
+
+
+def run_claim(brain, module, root_override, wid, fp_arg, session_arg, verify_only=False):
+    def decide():
+        plan, _ = build(brain, module, root_override)
+        session, err = claim_session(plan, session_arg)
+        if err:
+            return plan, None, EXIT_REFUSED, err
+        fps = wave_fps(read(os.path.join(module_dir(brain, module), 'execute.md')), plan)
+        code, msg = claim_check(plan, wid, session, fp_arg, fps, brain, verify_only,
+                                outdated_plans(read(os.path.join(module_dir(brain, module), 'execute.md')), plan))
+        return plan, session, code, msg
+
+    def say(code, msg):
+        print('session-plan: ' + msg, file=sys.stderr if code else sys.stdout)
+        return code
+    if verify_only:  # run by brain_lock on the synced tree: no lock, no sync, no edit
+        code, msg = decide()[2:]
+        return code if not code else say(code, msg)  # a verify that passes prints nothing: the claim's own line is the one
+    if brain_lock is None:
+        return say(1, 'brain_lock.py not found next to this script: renovate the brain')
+
+    def cycle(last):
+        """One sync, check, flip, commit; RETRY after a conflict (exit 3) that left nothing behind, unless `last`."""
+        base = module_dir(brain, module)
+        rc = brain_lock.do_sync(brain)
+        if rc:
+            return say(rc, 'cannot claim wave %s: the brain is not in sync with its upstream (see above)' % wid)
+        plan, session, code, msg = decide()
+        if code:
+            return say(code, msg)
+        files = claim_files(base)
+        head = brain_lock.rev(brain, 'HEAD')
+        flipped = []
+        if msg != 'already claimed':
+            for name in files:
+                text = read(os.path.join(base, name)) or ''
+                new = flip_status(text, wid, '☐', '🔄')
+                if new is not None:
+                    with open(os.path.join(base, name), 'w', encoding='utf-8') as fh:
+                        fh.write(new)
+                    flipped.append(name)
+            if not flipped:
+                return say(EXIT_REFUSED, 'wave %s has no Status cell to flip in task.md or execute.md section 5' % wid)
+        paths = [os.path.relpath(os.path.join(base, n), brain) for n in files]
+        pushed = brain_lock.upstream(brain) is not None
+        nonce = os.urandom(6).hex()  # tells our own commit from an identical claim another clone pushed first
+        rc = brain_lock.do_commit(brain, ['-m', 'claim wave %s (%s)' % (wid, session), '-m', 'claim-id: ' + nonce], pushed, paths,
+                                  verify=verify_command(brain, module, plan['root'], wid, session, fp_arg))
+        if rc and brain_lock.rev(brain, 'HEAD') == head:  # nothing committed: the flip goes back, the rest of the file stays
+            undo_flips(base, wid, flipped)
+            if rc == brain_lock.EXIT_CONFLICT:  # a neighbouring row changed upstream between the sync and the push
+                if not last:
+                    return RETRY
+                held = held_behind(brain, base, files)
+                return say(rc, 'claim of wave %s conflicted with the upstream twice: nothing stays flipped, nothing is pushed; '
+                               're-run the same --claim command (same --plan), the prompt is still the right one%s' % (wid, held))
+            return say(rc, 'claim of wave %s refused (exit %d): nothing stays flipped; if the plan changed, run `status-digest '
+                           '--brain %s --prompt %s:a` for the fresh prompt' % (wid, rc, tilde(brain), wid))
+        if rc:
+            return say(rc, 'claim of wave %s committed but not pushed (offline?): run the same --claim again to push it' % wid)
+        if flipped and pushed and not subprocess.run(['git', '-C', brain, 'log', '--format=%H', '--grep=claim-id: ' + nonce, head + '..HEAD'],
+                                                     capture_output=True, text=True).stdout.strip():
+            msg = 'already claimed'  # our commit was dropped as already upstream
+        return say(0, '%s: wave %s · %s%s' % (msg, wid, session, '' if pushed else ' (no upstream: committed locally, nothing pushed)'))
+
+    def go():
+        rc = cycle(False)
+        return cycle(True) if rc is RETRY else rc
+    return locked(brain, 'claiming', go)
+
+
+# ---------------------------------------------------------------- planner: publish and standing prompt
+EXIT_PUBLISH = 7  # --publish: a changed or removed wave is not ☐ at HEAD (refused before any edit)
+CHANGES = 'plan-changes.md'
+CHANGES_HEAD = ('# Plan changes\n\nOne row per `session-plan --publish` (the planner appends it): time · planner · waves '
+                '(+ added, ~ changed, - removed) · message.\n\n| Time | Planner | Waves | Message |\n|---|---|---|---|\n')
+PLAN_FILES = ('task.md', 'execute.md') + DETAILED + TIMEFRAMES
+LAUNCH = 'LAUNCH: /model fable · /effort max'
+PLANNER_PROMPT = """SESSION: {name} · cwd {cwd} · waits —
+BRAIN: {brain}
+The planner of {name}'s project: ONE planner keeps planning while the devs execute. It owns no wave, has no environment and is not a dev: it works only in this folder, with clean clones and its own clone of the brain. It may add waves and re-plan ☐ waves nobody has claimed; a 🔄 or ✅ wave is untouchable. It publishes with one atomic push.
+0. SESSION line: `pwd` is not {cwd} (or inside it) → ⛔ STOP and report.
+1. WORKSPACE: `session-workspace --brain {main}{mod} --session {name} --refresh` (no plugin: `python3 <skill_dir>/templates/session_workspace.py …`): clean clones and the brain clone at {brain}.
+2. STATUS: `status-digest --brain {brain}{mod} --mrs`; read its answer, never the task docs. A STALE line is said, never investigated in silence.
+3. ASK the owner what to plan, unless they already said.
+4. PLAN with the skill's roles: the main session orchestrates; researchers and executors do the reading and the writing. Rules: add waves and re-plan only ☐ waves nobody claimed; a change that affects a 🔄 or ✅ wave becomes a NEW follow-up wave; new ids continue the sequence; assign each new wave to a session by continuity (the wave it builds on) and by load (the sessions' sums of Duration balanced), never by repo or type of work.
+5. CHECK → STAMP → AUDIT → SEAL: `session-plan --brain {brain}{mod} --check` clean → `--stamp` → the plan auditor (its report is qa/plan-audit.md) → `plan-audit --brain {brain}{mod} --seal`.
+6. PUBLISH: `session-plan --brain {brain}{mod} --publish -m "<what changed>" -- <PATHS>` (one atomic push; it appends a row to plan-changes.md). PATHS = EVERY file you changed or created under the brain folder, relative to it, including `qa/plan-audit.md` (the seal) and the ones the plan auditor or the researchers wrote: a changed or untracked file left out refuses the publish; so does an audit that is not sealed and current. Exit 0 → done · 3 conflict or 4 a wave was claimed meanwhile → the one line it prints gives the recovery (save the diff, `brain-lock sync --discard -- <paths>`, re-apply every hunk except the named waves, then step 5 again) · 7 a wave you touched is not ☐: stop touching it, make a follow-up wave.
+7. CLOSE: the courier delivers the plan changes (`adcm-toolkits:courier`); paste its links once, at the end.
+8. HANDOFF: write it, end with `HANDOFF: <path>` and the owner runs /clear."""
+
+
+def planner_prompt(plan, brain, module=None):
+    pl = plan['planner']
+    return LAUNCH + '\n\n```text\n' + PLANNER_PROMPT.format(name=pl['name'], cwd=pl['cwd'], brain=pl['brain'], main=tilde(brain),
+                                                           mod=' --module ' + shlex.quote(module) if module else '') + '\n```'
+
+
+def prompts_naming(exec_text, plan, needles):
+    """Waves (map order) whose pending fences in execute.md section 7 contain one of `needles` (paths)."""
+    lines = (exec_text or '').split('\n')
+    start = s7_start(lines)
+    if start is None:
+        return []
+    wave = {w['id']: w for w in plan['waves']}
+    hit = {wid for o, c, wid in pending_fences(lines, start, wave)[0] if any(n in ln for ln in lines[o + 1:c] for n in needles)}
+    return [w['id'] for w in plan['waves'] if w['id'] in hit]
+
+
+def row_lines(text):
+    """{wave: raw line} of the wave-map rows of a document."""
+    raw, out = (text or '').split('\n'), {}
+    for ix, body, n, _ in wave_tables(text or ''):
+        for c, line in body:
+            r = sd.wave_row(c, ix, n)
+            if r:
+                out.setdefault(r['id'], raw[line - 1])
+    return out
+
+
+def wave_facts(brain, module, root):
+    """{wave: {status, session, sig}} of a brain folder; sig = what a re-plan of the wave changes: its two wave-map rows,
+    its prompt fp, and the plan-audit fingerprints of its detailed-plan and execute.md blocks."""
+    plan, _ = build(brain, module, root)
+    base = module_dir(brain, module)
+    task, exe = read(os.path.join(base, 'task.md')), read(os.path.join(base, 'execute.md'))
+    rows_t, rows_e, fps = row_lines(task), row_lines(exe), wave_fps(exe, plan)
+    fp_ad = plan_audit.fingerprints(base)[0] if plan_audit else {}
+    started = plan_audit.started_waves(base) if plan_audit else set()
+    return {w['id']: {'status': w['status'], 'session': w['session'], 'started': w['id'] in started,
+                      'sig': (rows_t.get(w['id']), rows_e.get(w['id']), fps.get(w['id']), fp_ad.get(w['id']))}
+            for w in plan['waves']}
+
+
+def taken_label(*facts):
+    """Why a wave can no longer be changed: its status when it is not ☐, a handoff on file (started under an old prompt), else None."""
+    for f in facts:
+        if f and f['status'] != '☐':
+            return f['status']
+    if any(f and f['started'] for f in facts):
+        return '☐ with a handoff on file, started under an old prompt'
+    return None
+
+
+def ref_facts(brain, module, root, ref):
+    """wave_facts of the plan files as they are at git ref `ref` (a copy in a temp folder)."""
+    import tempfile
+    top = subprocess.run(['git', '-C', brain, 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+    rel = os.path.relpath(os.path.realpath(brain), os.path.realpath(top))
+    mod = (module or '').strip('/')
+    with tempfile.TemporaryDirectory(prefix='session-plan-ref-') as tmp:
+        dest = os.path.join(tmp, os.path.basename(brain) or 'brain')
+        os.makedirs(os.path.join(dest, mod) if mod else dest)
+        for name in PLAN_FILES:
+            path = '/'.join(x for x in (rel if rel != '.' else '', mod, name) if x)
+            p = subprocess.run(['git', '-C', brain, 'show', '%s:%s' % (ref, path)], capture_output=True)
+            if p.returncode == 0:
+                with open(os.path.join(dest, mod, name), 'wb') as fh:
+                    fh.write(p.stdout)
+        hdir = '/'.join(x for x in (rel if rel != '.' else '', mod, 'handoffs') if x)  # the handoffs say which waves were started
+        for path in subprocess.run(['git', '-C', brain, 'ls-tree', '-r', '--name-only', '--full-tree', ref, '--', hdir],
+                                   capture_output=True, text=True).stdout.split('\n'):
+            p = subprocess.run(['git', '-C', brain, 'show', '%s:%s' % (ref, path)], capture_output=True) if path else None
+            if p is not None and p.returncode == 0:
+                target = os.path.join(dest, mod, 'handoffs', os.path.basename(path))
+                os.makedirs(os.path.dirname(target), exist_ok=True)
+                with open(target, 'wb') as fh:
+                    fh.write(p.stdout)
+        return wave_facts(dest, module, root)
+
+
+def publish_verify_command(brain, module, root, touched):
+    """The re-check run by brain_lock on the synced tree: no error in the plan and every touched wave still ☐ upstream."""
+    top = subprocess.run(['git', '-C', brain, 'rev-parse', '--show-toplevel'], capture_output=True, text=True).stdout.strip()
+    rel = os.path.relpath(os.path.realpath(brain), os.path.realpath(top)) if top else '.'
+    where = '"$ADCM_BRAIN_SYNCED_TREE"' + ('' if rel == '.' else '/' + shlex.quote(rel))
+    args = ['--module', module] if module else []
+    args += ['--verify-publish', ','.join(touched), '--root', os.path.expanduser(root)]
+    return ' '.join([shlex.quote(sys.executable), shlex.quote(os.path.abspath(__file__)), '--brain', where] + [shlex.quote(a) for a in args])
+
+
+def claimed_upstream(brain, module, root, touched, ref):
+    """[(wave, status or handoff label, owner)] of the touched waves that are no longer ☐, or have a handoff, at `ref`."""
+    facts = ref_facts(brain, module, root, ref)
+    return [(w, taken_label(facts[w]), facts[w]['session']) for w in touched if w in facts and taken_label(facts[w])]
+
+
+def run_verify_publish(brain, module, root, touched):
+    plan, _ = build(brain, module, root)
+    for e in plan['errors']:
+        print('session-plan: error: ' + e, file=sys.stderr)
+    if plan['errors']:
+        return 1
+    up = os.environ.get(brain_lock.ENV_UPSTREAM) if brain_lock else None
+    facts = None if up else wave_facts(brain, module, root)
+    hit = claimed_upstream(brain, module, root, touched, up) if up else \
+        [(w, taken_label(facts[w]), facts[w]['session']) for w in touched if w in facts and taken_label(facts[w])]
+    for w, st, owner in hit:
+        print('session-plan: wave %s was claimed or closed upstream (%s, %s)' % (w, st, owner or 'no session'), file=sys.stderr)
+    return 1 if hit else 0
+
+
+def add_row(path, row):
+    """Append `row` to plan-changes.md (header first when the file is missing); returns whether the file was created."""
+    new = not os.path.isfile(path)
+    text = CHANGES_HEAD if new else read(path)
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(text + ('' if text.endswith('\n') else '\n') + row + '\n')
+    return new
+
+
+def drop_row(path, row, created):
+    """The inverse edit of add_row, on the CURRENT content: the row goes, the rest of the file stays; a file add_row created
+    that holds nothing else goes too."""
+    text = read(path)
+    if text is None:
+        return
+    lines = text.split('\n')
+    if row in lines:
+        del lines[len(lines) - 1 - lines[::-1].index(row)]
+    new = '\n'.join(lines)
+    if created and new == CHANGES_HEAD:
+        os.remove(path)
+    else:
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(new)
+
+
+def run_publish(brain, module, root_override, msg, msg_file, paths):
+    def say(code, line):
+        print('session-plan: ' + line, file=sys.stderr if code else sys.stdout)
+        return code
+    if brain_lock is None:
+        return say(1, 'brain_lock.py not found next to this script: renovate the brain')
+    if (msg is None) == (msg_file is None) or not paths:
+        return say(64, 'usage: --publish (-m MSG | -F FILE) -- PATHS')
+    text = msg if msg is not None else read(msg_file)
+    if not (text or '').strip():
+        return say(64, 'the commit message is empty or %s is unreadable' % msg_file)
+
+    def go():
+        plan, _ = build(brain, module, root_override)
+        pl = plan['planner']
+        if not pl or os.path.realpath(brain) != os.path.realpath(os.path.expanduser(pl['brain'])):
+            return say(EXIT_REFUSED, 'only the planner publishes, from its own clone of the brain%s: open the planner session '
+                       'and run it there' % (' (%s)' % pl['brain'] if pl else ', and this brain declares no planner'))
+        bad = plan['errors'] or [w for w in plan['warnings'] if w.startswith(('PLAN line out of date', NOCLAIM))]
+        if bad:
+            for e in bad:
+                print('session-plan: ' + e, file=sys.stderr)
+            return say(1, 'refusing to publish: --check has errors, a stale PLAN line or prompts without a CLAIM step (run --check, then --stamp)')
+        clone = sorted({x for p in (pl['brain'], pl['brain_repo']) if p for x in (p, os.path.expanduser(p), os.path.realpath(os.path.expanduser(p)))})
+        own = prompts_naming(read(os.path.join(module_dir(brain, module), 'execute.md')), plan, clone)
+        if own:
+            return say(1, "refusing to publish: the pending prompt of wave %s names the planner clone (%s): new prompts carry the devs' brain "
+                       "path (the one `BRAIN:` of the other prompts), never this clone's; fix the path, then --stamp, re-seal and publish"
+                       % (', '.join(own), pl['brain']))
+        root = os.path.expanduser(plan['root'])
+        head, work = ref_facts(brain, module, root, 'HEAD'), wave_facts(brain, module, root)
+        added = [w for w in work if w not in head]
+        changed = [w for w in work if w in head and work[w]['sig'] != head[w]['sig']]
+        removed = [w for w in head if w not in work]
+        taken = [(w, taken_label(head[w], work.get(w)), head[w]['session']) for w in changed + removed if taken_label(head[w], work.get(w))]
+        if taken:
+            return say(EXIT_PUBLISH, 'refused: %s — only ☐ waves can be changed or removed; make a NEW follow-up wave instead'
+                       % ', '.join('wave %s is %s (%s)' % t for t in taken))
+        base = module_dir(brain, module)
+        chg = os.path.join(base, CHANGES)
+        top, folder, named = brain_lock.repo_paths(brain, paths)
+        dirty = brain_lock.dirty_paths(brain)
+        if not any(p == n or p.startswith(n.rstrip('/') + '/') for p in dirty for n in named) and not brain_lock.unpushed(top):
+            return say(0, 'nothing to publish: none of the PATHS has a change and nothing is waiting to be pushed')
+        if plan_audit is None:
+            return say(1, 'plan_audit.py not found next to this script: renovate the brain')
+        fps, ids = plan_audit.fingerprints(base)
+        sealed, why = plan_audit.do_check(base, None, fps, ids)[:2]
+        if sealed != 'ok':
+            return say(1, 'refusing to publish: plan-audit is not sealed and current for this tree (%s): run the plan auditor, then '
+                       '`plan-audit --brain %s --seal`, and list qa/plan-audit.md in PATHS' % ('; '.join(why), tilde(brain)))
+        scope = '' if folder == '.' else folder.rstrip('/') + '/'
+        left = sorted(p[len(scope):] for p in brain_lock.dirty_paths(brain) if p.startswith(scope) and p[len(scope):] != CHANGES
+                      and not any(p == n or p.startswith(n.rstrip('/') + '/') for n in named))
+        if left:
+            return say(1, 'refusing to publish: changed or untracked files under the docs dir are not in PATHS: %s: PATHS must hold every '
+                       'file you changed or created (plan-audit writes qa/plan-audit.md, the seal); add them or discard them'
+                       % ', '.join(left))
+        summary = ' '.join(['+' + w for w in added] + ['~' + w for w in changed] + ['-' + w for w in removed]) or '—'
+        first = text.strip().split('\n')[0].replace('|', '/')
+        row = '| %s | %s | %s | %s |' % (datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+                                         pl['name'], summary, first)
+        log = summary != '—'  # a publish that adds, changes or removes no wave leaves no row
+        created = add_row(chg, row) if log else False
+        files = list(dict.fromkeys(list(paths) + ([os.path.relpath(chg, brain)] if log else [])))
+        touched = changed + removed
+        before = brain_lock.rev(brain, 'HEAD')
+        margs = ['-m', text] if msg is not None else ['-F', msg_file]
+        rc = brain_lock.do_commit(brain, margs, True, files, verify=publish_verify_command(brain, module, plan['root'], touched))
+        if rc and brain_lock.rev(brain, 'HEAD') != before:
+            return say(rc, 'publish committed but not pushed (offline?): run `brain-lock --brain %s sync` to push it' % tilde(brain))
+        if rc:
+            if log:
+                drop_row(chg, row, created)
+            if rc in (3, 4):
+                why = 'a conflict with the upstream (files above)'
+                if rc == 4:
+                    up = brain_lock.upstream(brain)
+                    hit = claimed_upstream(brain, module, root, touched, up[2]) if up else []
+                    why = ', '.join('wave %s was claimed or closed upstream (%s, %s)' % (w, st, o or 'no session') for w, st, o in hit) \
+                        or 'the plan changed upstream'
+                return say(rc, 'publish refused (exit %d: %s), plan-changes row removed, your edits intact: save the diff, '
+                           '`brain-lock --brain %s sync --discard -- %s`, re-apply every hunk except the named waves, then '
+                           '--check → --stamp → the plan auditor → plan-audit --seal → --publish' % (rc, why, tilde(brain), ' '.join(files)))
+            return say(rc, 'publish failed (exit %d): nothing pushed, plan-changes row removed' % rc)
+        return say(0, 'published %s · %s' % (summary if log else 'files only', pl['name']))
+    return locked(brain, 'publishing', go)
 
 
 # ---------------------------------------------------------------- add columns
@@ -1140,6 +1733,16 @@ def main(argv=None):
     mode.add_argument('--json', action='store_true')
     mode.add_argument('--stamp', action='store_true')
     mode.add_argument('--add-columns', action='store_true')
+    mode.add_argument('--claim', metavar='WAVE')
+    mode.add_argument('--publish', action='store_true')
+    mode.add_argument('--planner-prompt', action='store_true')
+    mode.add_argument('--verify-publish', metavar='WAVES', help=argparse.SUPPRESS)
+    ap.add_argument('-m', dest='message')
+    ap.add_argument('-F', dest='message_file')
+    ap.add_argument('paths', nargs='*')
+    ap.add_argument('--plan', metavar='FP')
+    ap.add_argument('--session')
+    ap.add_argument('--verify-claim', action='store_true', help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
     if args.module and '..' in re.split(r'[\\/]+', args.module):
         ap.error('--module must not contain ".."')
@@ -1148,11 +1751,26 @@ def main(argv=None):
         ap.error('brain dir not found: %s' % brain)
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
+    if args.paths and not args.publish:
+        ap.error('unexpected arguments: ' + ' '.join(args.paths))
+    if args.publish:
+        return run_publish(brain, args.module, args.root, args.message, args.message_file, args.paths)
+    if args.verify_publish is not None:
+        return run_verify_publish(brain, args.module, args.root or '', [w for w in args.verify_publish.split(',') if w])
+    if args.claim:
+        return run_claim(brain, args.module, args.root, args.claim, args.plan, args.session, args.verify_claim)
     if args.stamp:
         return run_stamp(brain, args.module, args.root)
     if args.add_columns:
         return run_add_columns(brain, args.module)
     plan, _ = build(brain, args.module, args.root)
+    if args.planner_prompt:
+        if not plan['planner'] or plan['errors']:
+            print('session-plan: %s' % ('the plan has errors (run --check)' if plan['errors'] else 'no planner declared in the Sessions table (Workspace planner)'),
+                  file=sys.stderr)
+            return 1
+        print(planner_prompt(plan, brain, args.module))
+        return 0
     if args.json:
         print(json.dumps(plan, sort_keys=True, ensure_ascii=False))
         return 1 if plan['errors'] else 0
