@@ -2076,6 +2076,90 @@ def t_publish_refuses_when_a_handoff_lands_between_fetch_and_push(env):
     need('\nolder ' not in read_text(other, 'execute.md'), 'only the handoff reached the remote')
 
 
+def replan_edit(root, wid):
+    """(old, new) of a re-plan of a pending wave's prompt."""
+    return ('work in %s/acme-web/src' % root, 'work elsewhere') if wid == 'W2' else ('\nold ', '\nolder ')
+
+
+def earlier_unpushed_replan(env, pb, root, wid):
+    """A publish of a re-plan of `wid` that committed and then failed to push (offline, exit 1): the commit stays local."""
+    edit_text(pb, 'execute.md', *replan_edit(root, wid))
+    restamp_planner(env, pb, root)
+    good = git(pb, 'remote', 'get-url', 'origin')
+    git(pb, 'remote', 'set-url', 'origin', os.path.join(env.root, 'gone.git'))
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'replan ' + wid, '--', AUDIT, 'execute.md')
+    git(pb, 'remote', 'set-url', 'origin', good)
+    need(code == 1 and 'committed but not pushed' in err and 'ahead 1' in git(pb, 'status', '-sb'), 'setup: %d %s %s' % (code, out, err))
+    return git(pb, 'rev-parse', 'HEAD')
+
+
+def claim_upstream(other, wid):
+    """A dev claims `wid` (☐ → 🔄 in task.md) and pushes."""
+    git(other, 'pull', '-q')
+    edit_text(other, 'task.md', next(l for l in read_text(other, 'task.md').split('\n') if '**%s**' % wid in l),
+              next(l for l in read_text(other, 'task.md').split('\n') if '**%s**' % wid in l).replace('☐', '🔄', 1))
+    git(other, 'commit', '-q', '-am', 'claim ' + wid)
+    git(other, 'push', '-q')
+    return git(other, 'rev-parse', 'HEAD')
+
+
+@case
+def t_publish_refuses_a_wave_an_earlier_unpushed_commit_replanned_and_a_dev_claimed(env):
+    brain, other, pb, root = planner_setup(env)
+    earlier = earlier_unpushed_replan(env, pb, root, 'W2')
+    tip = claim_upstream(other, 'W2')
+    claimed = ([l for l in read_text(other, 'task.md').split('\n') if '**W2**' in l], fence_lines(read_text(other, 'execute.md'), 'W2'))
+    add_wave_text(pb, root, 'W7')  # a later publish of an unrelated change
+    restamp_planner(env, pb, root)
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'add W7', '--', AUDIT, 'task.md', 'execute.md')
+    need(code == 4 and 'wave W2 was claimed or closed upstream' in err, 'exit 4 naming W2: %d %s %s' % (code, out, err))
+    line = [l for l in err.split('\n') if l.startswith('session-plan: publish refused')]
+    need(len(line) == 1 and 'earlier unpushed commit' in line[0] and earlier[:7] in line[0] and 'restore W2 to its upstream text' in line[0]
+         and '--check → --stamp → the plan auditor → plan-audit --seal → --publish' in line[0], 'one recovery line for the earlier commit: %s' % err)
+    need(subprocess.run(['git', '-C', other, 'ls-remote', 'origin', 'main'], capture_output=True, text=True).stdout.split()[0] == tip,
+         'nothing pushed')
+    need(git(pb, 'rev-parse', 'HEAD') == earlier, 'the earlier commit stays, this call\'s commit undone')
+    # the recovery: W2 back to its upstream text in a new edit (no history rewrite), then check → stamp → audit → seal → publish
+    old, new = replan_edit(root, 'W2')
+    edit_text(pb, 'execute.md', new, old)
+    row = next(l for l in read_text(pb, 'task.md').split('\n') if '**W2**' in l)
+    edit_text(pb, 'task.md', row, row.replace('☐', '🔄', 1))
+    restamp_planner(env, pb, root)
+    need(pub(env, pb, root, '--check')[0] == 0, 'check clean')
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'add W7, W2 as upstream', '--', AUDIT, 'task.md', 'execute.md')
+    need(code == 0 and 'published' in out and '+W7' in out, 'after the restore: %d %s %s' % (code, out, err))
+    git(other, 'pull', '-q')
+    now = ([l for l in read_text(other, 'task.md').split('\n') if '**W2**' in l], fence_lines(read_text(other, 'execute.md'), 'W2'))
+    need(now == claimed, 'W2 upstream text touched:\n%r\n%r' % (claimed, now))
+    need(glyph_of_wave(other, 'W2') == '🔄' and '**W7**' in read_text(other, 'task.md'), 'claim kept, W7 published')
+
+
+@case
+def t_publish_pushes_an_earlier_unpushed_commit_nobody_conflicts_with(env):
+    brain, other, pb, root = planner_setup(env)
+    earlier_unpushed_replan(env, pb, root, 'W3')
+    claim_upstream(other, 'W2')
+    add_wave_text(pb, root, 'W7')
+    restamp_planner(env, pb, root)
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'add W7', '--', AUDIT, 'task.md', 'execute.md')
+    need(code == 0 and 'published +W7' in out, 'publish: %d %s %s' % (code, out, err))
+    git(other, 'pull', '-q')
+    need('\nolder ' in read_text(other, 'execute.md') and '**W7**' in read_text(other, 'task.md') and glyph_of_wave(other, 'W2') == '🔄',
+         'the earlier commit, W7 and the claim on the remote')
+    need(git(pb, 'rev-parse', 'HEAD') == git(pb, 'rev-parse', 'origin/main'), 'in sync')
+
+
+@case
+def t_publish_with_only_a_commit_waiting_still_verifies(env):
+    brain, other, pb, root = planner_setup(env)
+    earlier = earlier_unpushed_replan(env, pb, root, 'W2')
+    tip = claim_upstream(other, 'W2')
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'retry', '--', AUDIT, 'execute.md')
+    need(code == 4 and 'wave W2 was claimed or closed upstream' in err and 'earlier unpushed commit' in err, 'exit 4: %d %s %s' % (code, out, err))
+    need(subprocess.run(['git', '-C', other, 'ls-remote', 'origin', 'main'], capture_output=True, text=True).stdout.split()[0] == tip
+         and git(pb, 'rev-parse', 'HEAD') == earlier, 'nothing pushed, the earlier commit kept')
+
+
 @case
 def t_publish_and_check_name_prompts_without_a_claim_step(env):
     brain, other, pb, root = planner_setup(env, claim=False)

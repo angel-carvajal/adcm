@@ -300,8 +300,8 @@ continuity and load) → `session-plan --check` clean (with a planner it also wa
 
 **Publish.** `session-plan --brain <planner brain> --publish -m "<what changed>" -- <edited files, relative to the brain>`: `--check` clean and no
 stale PLAN line, then the wave-level diff of the working tree against HEAD (`+` added · `~` changed: wave-map row, prompt fp or detailed-plan section · `-`
-removed); a changed or removed wave that is not ☐ at HEAD is refused before any edit; one row is appended to `plan-changes.md` (none when no wave was added, changed or removed; with no change in PATHS at all it prints `nothing to publish` and exits 0); the paths plus that file are
-committed and pushed under the brain lock (`brain-lock commit --push --verify`), the synced tree re-checked before the push. `--publish` also refuses when plan-audit is not sealed and current, when a changed file under the docs dir is left out of PATHS, when a touched wave already has handoffs (started under an old prompt), and when pending phase-a prompts carry no CLAIM step (prompts older than 0.28.0), or name the planner clone's path (new prompts carry the devs' brain path).
+removed); a changed or removed wave that is not ☐ at HEAD (at the merge-base with the upstream when there is one: an earlier unpushed commit is pushed too) is refused before any edit; one row is appended to `plan-changes.md` (none when no wave was added, changed or removed; with no change in PATHS at all it prints `nothing to publish` and exits 0); the paths plus that file are
+committed and pushed under the brain lock (`brain-lock commit --push --verify`), the synced tree re-checked before the push (every wave it changes or removes against the upstream). `--publish` also refuses when plan-audit is not sealed and current, when a changed file under the docs dir is left out of PATHS, when a touched wave already has handoffs (started under an old prompt), and when pending phase-a prompts carry no CLAIM step (prompts older than 0.28.0), or name the planner clone's path (new prompts carry the devs' brain path).
 
 | Exit | Meaning |
 |---|---|
@@ -310,12 +310,12 @@ committed and pushed under the brain lock (`brain-lock commit --push --verify`),
 | 3 | conflict with the upstream (files named) |
 | 4 | a touched wave was claimed or closed upstream while planning, or ☐ with a handoff on file |
 | 6 | not the planner (the row is missing, or this is not its brain clone) |
-| 7 | a wave you changed or removed is not ☐ at HEAD, or ☐ with a handoff on file: stop touching it, make a follow-up wave |
+| 7 | a wave you changed or removed is not ☐ at HEAD (or at the merge-base with the upstream), or ☐ with a handoff on file: stop touching it, make a follow-up wave |
 | 64 · 75 | usage · brain lock timeout |
 
 Recovery for 3 and 4 (the one line `--publish` prints): the `plan-changes.md` row was removed by the inverse edit and your edits are intact → save the
 diff → `brain-lock --brain <brain> sync --discard -- <the files>` → re-apply every hunk except the named waves → `--check` → `--stamp` → audit → `--seal`
-→ `--publish` again.
+→ `--publish` again. A named wave changed by an earlier unpushed commit (the line names the commit) is instead restored to its upstream text in a new edit, then `--check` → `--stamp` → audit → `--seal` → `--publish`: no history rewrite.
 
 **`plan-changes.md`** (beside `task.md`, written only by `--publish`): `| <ISO time> | <planner> | +W21 ~W14 -W16 | <message> |`, one row per publish, header
 created with the first row. `status-digest` shows the latest row to EVERY session as `PLAN: changed <time> by <planner> · <waves>` (it sheds first when

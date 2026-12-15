@@ -48,9 +48,9 @@ MAX_ATTEMPTS = 3
 EXIT_CONFLICT = 3
 EXIT_VERIFY = 4
 SYNC_PREFIX = 'brain-lock-sync-'  # + <pid>-: the temporary worktree of one run
-GIT_ENV = {k: v for k, v in os.environ.items() if k not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR')}
+GIT_ENV = {k: v for k, v in os.environ.items()  # no GIT_LITERAL_PATHSPECS: the brain's hooks run with stock pathspecs
+           if k not in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_LITERAL_PATHSPECS')}
 GIT_ENV.update(GIT_TERMINAL_PROMPT='0', LC_ALL='C')
-LITERAL_ENV = dict(GIT_ENV, GIT_LITERAL_PATHSPECS='1')  # brain-lock's own git calls: a PATH is never a glob or magic
 _warned = [False]
 
 
@@ -105,8 +105,13 @@ def held(brain, timeout=DEFAULT_TIMEOUT):
 
 
 def git(brain, *args):
-    """git in `brain`; every pathspec is literal (a PATH with `*`, `[` or a leading `:` names that one file)."""
-    return subprocess.run(['git', '-C', brain] + list(args), capture_output=True, text=True, env=LITERAL_ENV)
+    """git in `brain`, env GIT_ENV: every hook it runs sees the caller's pathspec rules, never GIT_LITERAL_PATHSPECS."""
+    return subprocess.run(['git', '-C', brain] + list(args), capture_output=True, text=True, env=GIT_ENV)
+
+
+def literal(paths):
+    """Each path as a `:(literal)` pathspec: a PATH with `*`, `[` or a leading `:` names that one file."""
+    return [':(literal)' + p for p in paths]
 
 
 def repo_paths(brain, paths=()):
@@ -159,7 +164,7 @@ def upstream(brain):
 
 def status_entries(top, *paths):
     """[(XY, path, rename/copy source or None)] of `status --porcelain -z` at the repo root (all paths, or `paths`)."""
-    fields = git(top, 'status', '--porcelain', '-z', '--untracked-files=all', *(('--',) + paths if paths else ())).stdout.split('\0')
+    fields = git(top, 'status', '--porcelain', '-z', '--untracked-files=all', *(['--'] + literal(paths) if paths else ())).stdout.split('\0')
     entries, i = [], 0
     while i < len(fields):
         entry, i = fields[i], i + 1
@@ -184,7 +189,7 @@ INTENT_TO_ADD = None  # the index_entries value of an intent-to-add path (`git a
 
 
 def index_entries(top, paths):
-    out = git(top, 'ls-files', '-s', '-z', '--', *paths).stdout
+    out = git(top, 'ls-files', '-s', '-z', '--', *literal(paths)).stdout
     saved = {e.split('\t', 1)[1]: e for e in out.split('\0') if '\t' in e}
     for xy, path, _ in status_entries(top, *paths):
         if path in saved and xy[0] == ' ' and xy[1] in 'AR':  # ` A` new, ` R` renamed in the working tree: intent-to-add
@@ -203,7 +208,7 @@ def set_index(top, saved, paths):
     ita = sorted(p for p, e in saved.items() if e is INTENT_TO_ADD)
     if ita:
         git(top, 'update-index', '--force-remove', '--', *ita)
-        git(top, 'add', '-f', '-N', '--', *ita)
+        git(top, 'add', '-f', '-N', '--', *literal(ita))
 
 
 def restore(top, base, own, saved_index, paths):
@@ -396,12 +401,12 @@ def discard(brain, paths):
     if not paths:  # an empty pathspec would match the whole tree
         return
     top, folder, named = repo_paths(brain, paths)
-    listed = set(git(top, 'ls-files', '-z', '--others', '--cached', '--', *named).stdout.split('\0')) - {''}
+    listed = set(git(top, 'ls-files', '-z', '--others', '--cached', '--', *literal(named)).stdout.split('\0')) - {''}
     for path in sorted(dirty_paths(top) & listed):
         if git(top, 'cat-file', '-e', 'HEAD:' + path).returncode == 0:
-            git(top, 'restore', '--source=HEAD', '--staged', '--worktree', '--', path)
+            git(top, 'restore', '--source=HEAD', '--staged', '--worktree', '--', *literal([path]))
         else:
-            git(top, 'rm', '-q', '--cached', '--ignore-unmatch', '--', path)
+            git(top, 'rm', '-q', '--cached', '--ignore-unmatch', '--', *literal([path]))
             with contextlib.suppress(OSError):
                 os.remove(os.path.join(top, path))
         print('brain-lock: discarded: ' + os.path.relpath(path, folder))
@@ -418,10 +423,10 @@ def do_commit(brain, message_args, push, paths, verify=None):
     """0 ok (also nothing to commit) · 1 a git step failed or offline (the commit stays local) · EXIT_CONFLICT · EXIT_VERIFY."""
     top, _, named = repo_paths(brain, paths)
     base, saved = rev(top, 'HEAD'), index_entries(top, named)
-    add = git(top, 'add', '--', *named)
+    add = git(top, 'add', '--', *literal(named))
     if add.returncode:
         return failed('add', add)
-    staged = git(top, 'diff', '--cached', '--quiet', '--', *named)
+    staged = git(top, 'diff', '--cached', '--quiet', '--', *literal(named))
     own = None
     if staged.returncode == 0:
         print('brain-lock: nothing to commit')
@@ -431,7 +436,7 @@ def do_commit(brain, message_args, push, paths, verify=None):
         print('brain-lock: git diff failed: ' + staged.stderr.strip(), file=sys.stderr)
         return 1
     else:
-        com = git(top, 'commit', *message_args, '--', *named)
+        com = git(top, 'commit', *message_args, '--', *literal(named))
         if com.returncode:
             return failed('commit', com)
         own = rev(top, 'HEAD')

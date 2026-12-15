@@ -1513,13 +1513,26 @@ def publish_verify_command(brain, module, root, touched):
     return ' '.join([shlex.quote(sys.executable), shlex.quote(os.path.abspath(__file__)), '--brain', where] + [shlex.quote(a) for a in args])
 
 
-def claimed_upstream(brain, module, root, touched, ref):
+def claimed_upstream(brain, module, root, touched, ref, facts=None):
     """[(wave, status or handoff label, owner)] of the touched waves that are no longer ☐, or have a handoff, at `ref`."""
-    facts = ref_facts(brain, module, root, ref)
+    facts = facts or ref_facts(brain, module, root, ref)
     return [(w, taken_label(facts[w]), facts[w]['session']) for w in touched if w in facts and taken_label(facts[w])]
 
 
+def delta(old, new, upf=None):
+    """The waves changed or removed from facts `old` to facts `new` (map order), less those `new` leaves as they are in `upf`."""
+    same = lambda w: upf and w in new and w in upf and new[w]['sig'] == upf[w]['sig']
+    return [w for w in new if w in old and new[w]['sig'] != old[w]['sig'] and not same(w)] + [w for w in old if w not in new]
+
+
+def merge_base(brain, ref):
+    p = subprocess.run(['git', '-C', brain, 'merge-base', 'HEAD', ref], capture_output=True, text=True, env=brain_lock.GIT_ENV)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
 def run_verify_publish(brain, module, root, touched):
+    """In the synced tree: every wave it changes or removes against the upstream (all the unpushed commits, not only this
+    call's) must be ☐ with no handoff there; `touched` is checked only without an upstream."""
     plan, _ = build(brain, module, root)
     for e in plan['errors']:
         print('session-plan: error: ' + e, file=sys.stderr)
@@ -1527,11 +1540,28 @@ def run_verify_publish(brain, module, root, touched):
         return 1
     up = os.environ.get(brain_lock.ENV_UPSTREAM) if brain_lock else None
     facts = None if up else wave_facts(brain, module, root)
-    hit = claimed_upstream(brain, module, root, touched, up) if up else \
-        [(w, taken_label(facts[w]), facts[w]['session']) for w in touched if w in facts and taken_label(facts[w])]
+    if up:
+        upf = ref_facts(brain, module, root, up)
+        hit = claimed_upstream(brain, module, root, delta(upf, wave_facts(brain, module, root)), up, upf)
+    else:
+        hit = [(w, taken_label(facts[w]), facts[w]['session']) for w in touched if w in facts and taken_label(facts[w])]
     for w, st, owner in hit:
         print('session-plan: wave %s was claimed or closed upstream (%s, %s)' % (w, st, owner or 'no session'), file=sys.stderr)
     return 1 if hit else 0
+
+
+def from_earlier(waves, earlier, fork, up, brain):
+    """The refusal tail for `waves` that an earlier unpushed commit (fork..HEAD) changed: a recovery with no history rewrite."""
+    hit = [w for w in waves if w in earlier]
+    if not hit:
+        return ''
+    span = subprocess.run(['git', '-C', brain, 'rev-list', '--reverse', '--abbrev-commit', '%s..HEAD' % fork], capture_output=True,
+                          text=True, env=brain_lock.GIT_ENV).stdout.split()
+    ws = ', '.join(hit)
+    return ('; %s %s %s changed in the earlier unpushed commit%s %s, which stay%s in place: restore %s to its upstream text (`git -C %s '
+            'show %s:<file>`) in a new edit, then --check → --stamp → the plan auditor → plan-audit --seal → --publish'
+            % ('wave' if len(hit) == 1 else 'waves', ws, 'was' if len(hit) == 1 else 'were', '' if len(span) == 1 else 's',
+               ', '.join(span), 's' if len(span) == 1 else '', ws, tilde(brain), up[2]))
 
 
 def add_row(path, row):
@@ -1594,10 +1624,16 @@ def run_publish(brain, module, root_override, msg, msg_file, paths):
         added = [w for w in work if w not in head]
         changed = [w for w in work if w in head and work[w]['sig'] != head[w]['sig']]
         removed = [w for w in head if w not in work]
-        taken = [(w, taken_label(head[w], work.get(w)), head[w]['session']) for w in changed + removed if taken_label(head[w], work.get(w))]
+        up = brain_lock.upstream(brain)
+        fork = merge_base(brain, up[2]) if up else None  # an earlier unpushed commit is pushed too: its waves are checked as well
+        forked = ref_facts(brain, module, root, fork) if fork and fork != brain_lock.rev(brain, 'HEAD') else head
+        upf = ref_facts(brain, module, root, up[2]) if up else {}
+        earlier = delta(forked, head) if forked is not head else []
+        taken = [(w, taken_label(forked[w], work.get(w)), forked[w]['session']) for w in delta(forked, work, upf)
+                 if taken_label(forked[w], work.get(w))]  # a wave left as it is upstream is not pushed: never refused
         if taken:
-            return say(EXIT_PUBLISH, 'refused: %s — only ☐ waves can be changed or removed; make a NEW follow-up wave instead'
-                       % ', '.join('wave %s is %s (%s)' % t for t in taken))
+            return say(EXIT_PUBLISH, 'refused: %s — only ☐ waves can be changed or removed; make a NEW follow-up wave instead%s'
+                       % (', '.join('wave %s is %s (%s)' % t for t in taken), from_earlier([t[0] for t in taken], earlier, fork, up, brain)))
         base = module_dir(brain, module)
         chg = os.path.join(base, CHANGES)
         top, folder, named = brain_lock.repo_paths(brain, paths)
@@ -1635,15 +1671,18 @@ def run_publish(brain, module, root_override, msg, msg_file, paths):
             if log:
                 drop_row(chg, row, created)
             if rc in (3, 4):
-                why = 'a conflict with the upstream (files above)'
+                why, hit = 'a conflict with the upstream (files above)', []
                 if rc == 4:
-                    up = brain_lock.upstream(brain)
-                    hit = claimed_upstream(brain, module, root, touched, up[2]) if up else []
+                    upf = ref_facts(brain, module, root, up[2]) if up else {}
+                    hit = claimed_upstream(brain, module, root, delta(forked, wave_facts(brain, module, root), upf), up[2], upf) if up else []
                     why = ', '.join('wave %s was claimed or closed upstream (%s, %s)' % (w, st, o or 'no session') for w, st, o in hit) \
                         or 'the plan changed upstream'
-                return say(rc, 'publish refused (exit %d: %s), plan-changes row removed, your edits intact: save the diff, '
-                           '`brain-lock --brain %s sync --discard -- %s`, re-apply every hunk except the named waves, then '
-                           '--check → --stamp → the plan auditor → plan-audit --seal → --publish' % (rc, why, tilde(brain), ' '.join(files)))
+                older = [w for w, _, _ in hit if w in earlier]
+                redo = '' if hit and len(older) == len(hit) else (
+                    ': save the diff, `brain-lock --brain %s sync --discard -- %s`, re-apply every hunk except the named waves, then '
+                    '--check → --stamp → the plan auditor → plan-audit --seal → --publish' % (tilde(brain), ' '.join(files)))
+                return say(rc, 'publish refused (exit %d: %s), plan-changes row removed, your edits intact%s%s'
+                           % (rc, why, redo, from_earlier(older, earlier, fork, up, brain)))
             return say(rc, 'publish failed (exit %d): nothing pushed, plan-changes row removed' % rc)
         return say(0, 'published %s · %s' % (summary if log else 'files only', pl['name']))
     return locked(brain, 'publishing', go)

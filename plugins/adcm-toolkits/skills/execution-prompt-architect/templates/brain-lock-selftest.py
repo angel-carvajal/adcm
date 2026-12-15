@@ -632,6 +632,41 @@ def t_paths_are_literal(env):
     env.clean()
 
 
+HOOKS = ('pre-commit', 'commit-msg', 'post-commit', 'pre-push', 'pre-rebase', 'post-checkout', 'post-rewrite', 'reference-transaction')
+
+
+@case
+def t_hooks_never_see_literal_pathspecs(env):
+    """The brain's own hooks (identity and privacy gates that filter with a glob pathspec) run with stock pathspec rules,
+    even when the caller exported GIT_LITERAL_PATHSPECS: a commit with a replay and a push, a sync, a sync --discard."""
+    seen = os.path.join(env.root, 'hook-env')
+    for name in HOOKS:
+        path = os.path.join(env.git_dir(), 'hooks', name)
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write('#!/bin/sh\necho "%s ${GIT_LITERAL_PATHSPECS:-unset}" >> "%s"\ncat > /dev/null 2>&1 || true\nexit 0\n' % (name, seen))
+        os.chmod(path, 0o755)
+    literal = dict(ENV, GIT_LITERAL_PATHSPECS='1')
+    env.remote_commit('r.md', 'remote\n')
+    env.write('a.md', 'a\n')
+    p = subprocess.run(env.cmd('commit', '-m', 'add a', '--push', '--', 'a.md'), capture_output=True, text=True, env=literal)
+    need(p.returncode == 0 and 'pushed' in p.stdout and env.head() == env.remote_head(), 'commit: %s %s %s' % (p.returncode, p.stdout, p.stderr))
+    env.write('l.md', 'local\n')
+    env.git('add', 'l.md')
+    env.git('commit', '-q', '-m', 'unpushed')
+    env.remote_commit('r2.md', 'remote 2\n')
+    code, out, err = env.run('sync')
+    need(code == 0 and 'replayed' in out, 'sync: %s %s %s' % (code, out, err))
+    env.write('seed.md', 'dropped\n')
+    code, out, err = env.run('sync', '--discard', '--', 'seed.md')
+    need(code == 0 and 'discarded: seed.md' in out, 'sync --discard: %s %s %s' % (code, out, err))
+    lines = [l.split() for l in open(seen, encoding='utf-8').read().splitlines()]
+    ran = set(l[0] for l in lines)
+    need(ran == set(HOOKS), 'hooks that never ran: %r' % sorted(set(HOOKS) - ran))
+    leaked = sorted(set(' '.join(l) for l in lines if l[1:] != ['unset']))
+    need(not leaked, 'a hook saw GIT_LITERAL_PATHSPECS: %r' % leaked)
+    env.clean()
+
+
 @case
 def t_usage_64(env):
     for args in (['run'], ['commit', '--', 'a.md'], ['commit', '-m', 'x'], ['commit', '-m', 'x', '-F', 'y', '--', 'a'],

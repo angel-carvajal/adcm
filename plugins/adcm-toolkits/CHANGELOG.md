@@ -1,5 +1,10 @@
 # Changelog — adcm-toolkits
 
+## 0.28.1 — 2026-12-15
+
+- **Security: the brain's hooks ran with literal pathspecs.** `brain-lock` ran every git call with `GIT_LITERAL_PATHSPECS=1`, so the brain's own hooks (pre-commit, pre-push identity and privacy gates, post-checkout, reference-transaction) inherited it, and a hook that filters with a glob pathspec silently inspected nothing. Now no git call `brain-lock` makes carries the variable, an inherited one included; each caller PATH is passed as a `:(literal)` pathspec, so a PATH is still never a glob or pathspec magic. New selftest case: eight hooks record the variable through a commit with a replay and a push, a `sync` and a `sync --discard`.
+- **Security: `--publish` checked the wrong baseline.** The waves were diffed against local HEAD, so an earlier commit that a publish made but could not push was pushed by the next publish without its waves being checked, and a wave a dev claimed in between was re-planned. Now the verify step derives the changed and removed waves itself, from the synced tree against the upstream, and refuses (exit 4) any that is not ☐ or has a handoff there; the early refusal (exit 7) uses the merge-base with the upstream as its baseline. A refused wave that comes from an earlier unpushed commit is named with the commit and a recovery that rewrites no history: restore the wave to its upstream text in a new edit, then `--check` → `--stamp` → the plan auditor → `--seal` → `--publish`. The version markers read 0.28.1; `script-releases.json` regenerated.
+
 ## 0.28.0 — 2026-12-15
 
 Minor bump: every brain commit syncs with its upstream, a dev claims its wave, and a planner session keeps planning while the devs execute.
