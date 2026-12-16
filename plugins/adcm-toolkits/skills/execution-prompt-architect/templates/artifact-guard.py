@@ -39,7 +39,7 @@ Garantiza dos cosas cada vez que un turno intenta cerrar:
      en el primer Stop tras volver todos. Señal en el transcript: cada tool_use Agent/Task abre un id; el tool_result
      "Async agent launched ... agentId: X" es solo el acuse (sigue abierto: casi todos los Agent son asíncronos);
      lo cierra una `task-notification` (<tool-use-id>/<task-id>, cualquier <status>), un mensaje `peer` de ese agentId,
-     o un tool_result que no sea el acuse (agente síncrono). Un RETURN sin id reconocible descuenta uno.
+     o un tool_result que no sea el acuse (agente síncrono). Un RETURN sin ningún id de agente descuenta uno. Cada RETURN llega dos veces (mensaje `peer` y adjunto `queued_command`): el segundo cierra lo mismo y no descuenta nada; un id nunca visto cierra al agente más viejo cuyo acuse no dio agentId.
      Un doc de cierre editado DESPUÉS del último RETURN que entregó (+2 s) cuenta como sin
      entregar. Solo cuenta como RETURN lo que manda un sub-agente: un prompt humano encolado no.
 
@@ -230,6 +230,42 @@ NOTE_TOOL_RE = re.compile(r"<tool-use-id>\s*([^<\s]+)\s*</tool-use-id>")
 NOTE_TASK_RE = re.compile(r"<task-id>\s*([^<\s]+)\s*</task-id>")
 
 
+def entry_origin(e):
+    """El `origin` de la entrada ({} si no es un dict): el de `attachment` si es un adjunto."""
+    att = e.get("attachment") if e.get("type") == "attachment" else None
+    origin = att.get("origin") if isinstance(att, dict) else e.get("origin")
+    return origin if isinstance(origin, dict) else {}
+
+
+def note_text(e):
+    """El texto de la entrada si es una `task-notification` (origin.kind, o el texto abre con la etiqueta), si no ''."""
+    message = e.get("message")
+    if e.get("type") == "attachment":
+        att = e.get("attachment")
+        txt = att.get("prompt") if isinstance(att, dict) else None
+    elif e.get("type") == "user":
+        txt = text_of(message.get("content") if isinstance(message, dict) else None)
+    else:
+        txt = None
+    if not isinstance(txt, str):
+        return ""
+    return txt if entry_origin(e).get("kind") == "task-notification" or txt.lstrip().startswith("<task-notification") else ""
+
+
+def note_ids(txt):
+    """(<tool-use-id>s, <task-id>s) de la cabecera de una notificación: sin el contenido de <result>, donde un id citado no cuenta."""
+    head = re.sub(r"<result>.*?(</result>|$)", "", txt, flags=re.S)
+    return NOTE_TOOL_RE.findall(head), NOTE_TASK_RE.findall(head)
+
+
+def entry_ids(e):
+    """(ids de agente, ids de tool_use) que nombra la entrada: origin.from/senderTaskId (solo str) y <task-id>; <tool-use-id>."""
+    origin = entry_origin(e)
+    tools, tasks = note_ids(note_text(e))
+    aids = [i for i in (origin.get("from"), origin.get("senderTaskId"), *tasks) if isinstance(i, str) and i]
+    return aids, tools
+
+
 def closed_agents(e, open_agents):
     """Ids de `open_agents` (tool_use id -> agentId|None) que esta entrada del transcript cierra (set vacío si ninguno);
     de paso anota en `open_agents` el agentId que enseña un acuse.
@@ -241,16 +277,12 @@ def closed_agents(e, open_agents):
     closed = set()
     message = e.get("message")
     content = message.get("content") if isinstance(message, dict) else None
-    origin = e.get("origin") if isinstance(e.get("origin"), dict) else {}
     by_agent = {v: k for k, v in open_agents.items() if v}
-    if e.get("type") == "attachment":
-        att = e.get("attachment") if isinstance(e.get("attachment"), dict) else {}
-        origin = att.get("origin") if isinstance(att.get("origin"), dict) else {}
-    if origin.get("kind") == "task-notification" and e.get("type") == "user":
-        txt = text_of(content)
-        closed.update(i for i in NOTE_TOOL_RE.findall(txt) if i in open_agents)
-        closed.update(by_agent[i] for i in NOTE_TASK_RE.findall(txt) if i in by_agent)
-    if origin.get("kind") == "peer" and origin.get("from") in by_agent:
+    tools, tasks = note_ids(note_text(e))
+    closed.update(i for i in tools if i in open_agents)
+    closed.update(by_agent[i] for i in tasks if i in by_agent)
+    origin = entry_origin(e)
+    if origin.get("kind") == "peer" and isinstance(origin.get("from"), str) and origin["from"] in by_agent:
         closed.add(by_agent[origin["from"]])
     if e.get("type") == "user" and isinstance(content, list):
         for b in content:
@@ -270,19 +302,7 @@ AGENT_MAX_AGE = 90 * 60  # un lanzamiento de agente más viejo (por el timestamp
 def foreign_note(e, agent_ids):
     """True si la entrada es una `task-notification` que trae <tool-use-id> y ninguno es un lanzamiento de agente
     de esta sesión (p. ej. un comando de shell en segundo plano): no es un RETURN de sub-agente."""
-    origin = e.get("origin") if isinstance(e.get("origin"), dict) else {}
-    message = e.get("message")
-    txt = ""
-    if e.get("type") == "user" and origin.get("kind") == "task-notification":
-        txt = text_of(message.get("content") if isinstance(message, dict) else None)
-    elif e.get("type") == "attachment":
-        att = e.get("attachment") if isinstance(e.get("attachment"), dict) else {}
-        att_origin = att.get("origin") if isinstance(att.get("origin"), dict) else {}
-        prompt = att.get("prompt")
-        if isinstance(prompt, str) and (att_origin.get("kind") == "task-notification"
-                                        or prompt.lstrip().startswith("<task-notification")):
-            txt = prompt
-    ids = NOTE_TOOL_RE.findall(txt) if isinstance(txt, str) else []
+    ids = note_ids(note_text(e))[0]
     return bool(ids) and not any(i in agent_ids for i in ids)
 
 
@@ -302,6 +322,7 @@ def parse_transcript(path):
     agents, couriers, n_returns, n_courier_returns, return_ts = set(), set(), 0, 0, None
     launched = {}  # tool_use id -> epoch del lanzamiento (solo si el transcript trae timestamp)
     open_agents, anon = {}, 0  # toda la sesión: sub-agentes sin RETURN (tool_use id -> agentId) y RETURNs sin id
+    seen = set()  # agentIds vistos (acusados, cerrados o adoptados): un RETURN con uno de ellos es un duplicado
     with open(path, encoding="utf-8") as fh:
         for n, line in enumerate(fh):
             try:
@@ -320,11 +341,18 @@ def parse_transcript(path):
                 agents, couriers, n_returns, n_courier_returns, return_ts = set(), set(), 0, 0, None
                 continue
             gone = closed_agents(e, open_agents) if open_agents else set()
+            seen.update(v for v in open_agents.values() if v)
             for i in gone:
                 open_agents.pop(i, None)
             rets = [] if foreign_note(e, agent_ids) else entry_returns(e, agent_ids)
-            if rets and not gone and open_agents:
-                anon += len(rets)  # un RETURN sin id reconocible: se descuenta de los abiertos (nunca se calla de más)
+            aids, tools = entry_ids(e) if rets else ([], [])
+            blank = [i for i, v in open_agents.items() if not v]
+            for aid in aids:
+                if aid not in seen and not gone and blank and not aid.startswith("uds:"):
+                    open_agents.pop(blank.pop(0))  # RETURN de un agente cuyo acuse no dio agentId: cierra al más viejo
+            seen.update(aids)
+            if rets and not gone and open_agents and not aids and not tools:
+                anon += len(rets)  # un RETURN sin ningún id de agente: se descuenta de los abiertos (nunca se calla de más)
             for ret in rets:
                 n_returns += 1
                 if has_links_block(ret):

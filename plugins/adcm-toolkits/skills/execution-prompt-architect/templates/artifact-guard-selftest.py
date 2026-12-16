@@ -191,7 +191,41 @@ def agent_entries(i, subagent_type, returned, ts, mode="background"):
                 "message": {"id": f"msg_launch_agent_{i}", "role": "assistant", "content": [use]}},
                {"type": "user", "timestamp": iso(ts - 29), "message": {"role": "user", "content": [
                    {"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text":
-                       "Async agent launched successfully. (This tool result is internal metadata.)\nagentId: " + aid}]}]}}]
+                       "Async agent launched successfully. (This tool result is internal metadata.)"
+                       + ("" if "noid" in mode else "\nagentId: " + aid)}]}]}}]
+    if returned and mode.startswith("dual"):
+        # The same report twice, as the harness writes it: a `peer` message (origin.from = agentId) and a
+        # `queued_command` attachment whose origin is a task-notification (<task-id>, sometimes <tool-use-id>).
+        # dual: peer then attachment · dual_task: the notice names only <task-id> · dual_rev: attachment first ·
+        # dual_x2: the agent was resumed by SendMessage and reports a second time. Flags: noid = the launch ack gave no
+        # agentId · noorigin / strorigin = only the attachment, its origin missing / a string · quote = the result quotes
+        # another agent's ids · listfrom = a peer attachment whose origin.from is a list arrives first.
+        peer = {"kind": "peer", "from": aid, "senderTaskId": aid, "name": "general-purpose", "handback": True}
+        notice = (f"<task-notification>\n<task-id>{aid}</task-id>\n"
+                  + ("" if "task" in mode else f"<tool-use-id>{tid}</tool-use-id>\n")
+                  + "<status>completed</status>\n<result>EXECUTOR done · 3 files changed"
+                  + ("; see <tool-use-id>toolu_agent_10</tool-use-id> <task-id>e5f6a7b8c9d0e1f210</task-id>" if "quote" in mode else "")
+                  + "</result>\n</task-notification>")
+
+        def report(t):
+            msg = {"type": "user", "isMeta": True, "timestamp": iso(t), "origin": peer, "promptSource": "system",
+                   "turnOrigin": "peer", "message": {"role": "user", "content": "Another Claude session sent a message:\n"
+                                                     f'<agent-message from="{aid}">\nEXECUTOR done · 3 files changed\n</agent-message>'}}
+            att = {"type": "attachment", "timestamp": iso(t + 1), "attachment": {
+                "type": "queued_command", "prompt": notice, "commandMode": "prompt", "isMeta": True,
+                "origin": {"kind": "task-notification", "producer": "session-task"}}}
+            if "noorigin" in mode or "strorigin" in mode:
+                att["attachment"]["origin"] = "task-notification"
+                if "noorigin" in mode:
+                    del att["attachment"]["origin"]
+                return [att]
+            return [att, msg] if "rev" in mode else [msg, att]
+        if "listfrom" in mode:
+            entries.append({"type": "attachment", "timestamp": iso(ts - 5), "attachment": {
+                "type": "queued_command", "prompt": "<agent-message>\nnote\n</agent-message>", "commandMode": "prompt",
+                "origin": {"kind": "peer", "from": [aid]}}})
+        entries += report(ts) + (report(ts + 5) if "x2" in mode else [])
+        return entries
     if returned:
         entries.append({"type": "user", "timestamp": iso(ts), "origin": {"kind": "task-notification", "producer": "session-task"},
                         "message": {"role": "user", "content":
@@ -280,6 +314,11 @@ def build(now, case):
                             "message": {"role": "user", "content":
                                 f"<task-notification>\n<task-id>bsh{tool_id[-4:]}</task-id>\n<tool-use-id>{tool_id}</tool-use-id>\n"
                                 "<status>completed</status>\n<summary>Background command finished</summary>\n</task-notification>"}})
+        for _ in range(case.get("anon_returns", 0)):
+            # A sub-agent RETURN that names no agent at all: no <task-id>, no <tool-use-id>, no origin.from.
+            entries.append({"type": "attachment", "timestamp": iso(now - 41), "attachment": {
+                "type": "queued_command", "prompt": "<agent-message>\nEXECUTOR done\n</agent-message>",
+                "commandMode": "prompt", "origin": {"kind": "peer"}}})
         for shape, c_arts, c_ts, via in courier_specs(case.get("courier")):
             entries += courier_entries(shape, c_arts, now - 45 if c_ts is None else c_ts, via)
         for prompt, origin in case.get("queued_human", []):
@@ -625,6 +664,55 @@ def make_cases(now):
            expect_silent),
           (dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", False)], agent_ts=now - 100 * 60, agent_no_ts=True,
                 text="Executor running."), expect_silent)]),
+        # A RETURN reaches the transcript twice: a `peer` message and later a task-notification attachment. The
+        # second one closes nothing and must not be taken for a return without an id (that count is subtracted
+        # from the agents still open). The agent in flight is launched first, so it is still open when the others report:
+        # three agents, one back in an earlier turn and one this turn: one in flight.
+        ("duplicate_return_keeps_agent_inflight",
+         dict(mtimes=fresh_file, prev_agents=[("general-purpose", False), ("adcm-toolkits:executor", True, "dual")],
+              agents=[("adcm-toolkits:executor", True, "dual")], text="One agent still running."),
+         expect_silent,
+         [(dict(mtimes=fresh_file, prev_agents=[("general-purpose", False)],
+                agents=[("adcm-toolkits:executor", True, "dual_task")], text="One agent still running."), expect_silent),
+          (dict(mtimes=fresh_file, prev_agents=[("general-purpose", False)],
+                agents=[("adcm-toolkits:executor", True, "dual_rev")], text="One agent still running."), expect_silent),
+          (dict(mtimes=fresh_file, prev_agents=[("general-purpose", False)],
+                agents=[("adcm-toolkits:executor", True, "dual_x2")], text="One agent still running."), expect_silent)]),
+        # Controls: every agent back in both forms and a closing doc changed with no courier -> blocks; a RETURN with
+        # no id at all still counts against the open agents.
+        ("duplicate_returns_all_back_blocks",
+         dict(mtimes=task_touched, prev_agents=[("adcm-toolkits:executor", True, "dual")],
+              agents=[("adcm-toolkits:executor", True, "dual_rev"), ("general-purpose", True, "dual_task")], text=closing_text),
+         delega,
+         [(dict(mtimes=task_touched, agents=[("adcm-toolkits:executor", True, "dual_x2")], text=closing_text), delega),
+          (dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", False)], anon_returns=1, text=closing_text),
+           lambda rc, out: expect_block(rc, out, "DESACTUALIZADOS", "plans.html")),
+          (dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", False), ("general-purpose", False)], anon_returns=1,
+                text="One agent still running."), expect_silent)]),
+        # A notice is a notice by origin.kind OR by its opening tag; one with its origin missing or a string closes its
+        # agent like any other (sole RETURN -> everything back -> blocks). origin.from as a list never raises.
+        ("notice_without_origin_closes_agent",
+         dict(mtimes=task_touched, agents=[("adcm-toolkits:executor", True, "dual_noorigin")], text=closing_text),
+         delega,
+         [(dict(mtimes=task_touched, agents=[("adcm-toolkits:executor", True, "dual_strorigin")], text=closing_text), delega),
+          (dict(mtimes=task_touched, agents=[("adcm-toolkits:executor", True, "dual_listfrom")], text=closing_text), delega)]),
+        # An id quoted inside <result> closes nobody: agent A's report cites B, which is still running -> silent.
+        ("quoted_id_in_result_closes_nobody",
+         dict(mtimes=task_touched, prev_agents=[("general-purpose", False)],
+              agents=[("adcm-toolkits:executor", True, "dual_quote")], text="One agent still running."),
+         expect_silent,
+         [(dict(mtimes=task_touched, prev_agents=[("general-purpose", False)],
+                agents=[("adcm-toolkits:executor", True, "dual_quote_task")], text="One agent still running."), expect_silent)]),
+        # Launch ack without agentId: its RETURN names an id the guard never saw. It closes the oldest such agent and
+        # the second form (notice with <task-id> only, or with <tool-use-id>) does nothing more.
+        ("ack_without_agent_id_return_closes",
+         dict(mtimes=task_touched, agents=[("adcm-toolkits:executor", True, "dual_noid_task")], text=closing_text),
+         delega,
+         [(dict(mtimes=task_touched, agents=[("adcm-toolkits:executor", True, "dual_noid_task_x2")], text=closing_text), delega),
+          (dict(mtimes=task_touched, prev_agents=[("general-purpose", False)],
+                agents=[("adcm-toolkits:executor", True, "dual_noid")], text="One agent still running."), expect_silent),
+          (dict(mtimes=task_touched, prev_agents=[("general-purpose", False)],
+                agents=[("adcm-toolkits:executor", True, "dual_noid_task_rev")], text="One agent still running."), expect_silent)]),
         ("agents_all_returned_blocks",
          dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", True)], text=closing_text),
          lambda rc, out: expect_block(rc, out, "DESACTUALIZADOS", "plans.html"),

@@ -1,5 +1,17 @@
 # Changelog — adcm-toolkits
 
+## 0.28.4 — 2026-12-15
+
+- **Fixed: the `artifact-guard` Stop hook blocked while sub-agents were still running.** Each async agent's RETURN reaches the transcript twice: a `peer` message and a `task-notification` attachment (`queued_command`, the notice sits in `attachment.prompt`). The first closed the agent; the second closed nothing and was counted as an id-less RETURN, a count never reset and subtracted from the agents still open, so the in-flight count reached 0 with live agents. Now:
+  - the attachment form closes the agent it names, and a notice is recognised by `origin.kind` or by its opening `<task-notification>` tag, so a notice whose `origin` is missing or a string still closes its agent;
+  - a RETURN counts as id-less only when it names no agent at all (`<tool-use-id>`, `<task-id>`, `origin.from`, `senderTaskId`; for an attachment, in `attachment.origin`);
+  - a RETURN naming an id the hook never saw closes the oldest open agent whose launch ack gave no agentId, and the id is remembered, so the second form does nothing; if every open agent has a known id it closes nobody. A `uds:` sender never closes an agent;
+  - `<task-id>` and `<tool-use-id>` are read from the notice header only, never from inside `<result>`, so a report that quotes another agent's id no longer closes it;
+  - a list or dict in `origin.from` no longer raises.
+  Known limit: a background-shell notice with only a `<task-id>` is indistinguishable from an agent's, so it can close an agent whose ack gave no agentId.
+- **Tested:** the guard selftest runs the whole hook on a Stop JSON: RETURNs in both forms in four orders (agents still running stay silent), a notice with no or a string `origin`, a quoted id in `<result>`, a `list` in `origin.from`, and launch acks without agentId (alone, with another agent running, notice first), plus controls that still block. The notice-without-origin, quoted-id and ack-without-agentId cases fail on the earlier 0.28.4 draft.
+- **Version constants.** The version markers read 0.28.4; `script-releases.json` regenerated.
+
 ## 0.28.3 — 2026-12-15
 
 - **Fixed: a wave in progress blocked every publish.** The planner's `--stamp` still moved the prompt of a 🔄 wave nobody had re-planned, so `--publish` ended with exit 7: a claim drops the previous wave from `waits`, a second session adds a REBASE line, a repo added to the session rewrites the paths. Now `--stamp` leaves the prompt text (every line it does not manage itself) of a 🔄 wave whose PLAN line is current as it is, in any brain. In the planner's clone that wave also keeps its REBASE line, and its SESSION line when the id and the cwd are the current ones and the waits are its deps, in any order, plus at most one other wave of its own session. A new cwd, new deps or a new environment is stamped and refused as before; the gate code is untouched.
