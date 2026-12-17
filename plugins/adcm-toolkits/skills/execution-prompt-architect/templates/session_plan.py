@@ -62,6 +62,13 @@ Planner: a Sessions row with Workspace `planner` (default name <Project>-Planner
 in Dev<N>, no environment row, no Preview, never counted in Max sessions; needs explicit sessions and one dev session at least.
 --json carries `planner: {name, cwd, brain, brain_repo}` (null without one; brain_repo = the planner's clone of the git repo, brain =
 the same folder, or the brain's subfolder inside the clone when the brain is a folder of its repo); `sessions`, `waves` and every per-session list stay dev-only.
+Session model (explicit plan, no dev is Workspace `main`; `is_legacy` tells): the planner is the main session, its cwd is the project root and
+`planner.folder` = `<root>/<Planner>` holds its clone (every "where its clone lives" reads `folder`); the Env wave may belong to any dev.
+In it a 🔄 wave whose SESSION line is stamped at the project root started in the original clones: --stamp leaves its SESSION, ENV and body as
+they are (its PLAN fp and its claim stay valid), --check says once that it stays there until its dev is moved, and --claim never infers a dev
+from the project root (the planner's folder: it asks for --session); --check also warns when the pending Env wave's prompt runs
+`--expect-zero` without `--root <root>/<Session>` of its own session.
+A dev on Workspace `main` is the 0.28 model: read as before (planner cwd = its folder, no `folder` key) plus one warning to move it to its own folder.
 Root order: --root (a parent that holds a `projects/` folder resolves to it), else the `adcm.root` git config of the brain's repo
 (session-workspace stores it, with `adcm.projectRoot`, in the planner's clone), else the `> **Root:** <path>` line of execute.md
 (relative to the brain), else the nearest ancestor of the brain with a `projects/` folder.
@@ -72,7 +79,9 @@ upstream · 6 not the planner · 7 touched wave not ☐ at HEAD · 64 usage · 7
 """
 import argparse
 import contextlib
+import copy
 import datetime
+import difflib
 import hashlib
 import json
 import math
@@ -217,6 +226,13 @@ def parse_meta(text):
         elif out['root'] is None and val and val.lower() not in DASH:
             out['root'] = val
     return out
+
+
+def is_legacy(workspaces):
+    """True when one dev of an explicit plan works in the main clones (Workspace `main`): the 0.28 model, read as it was, plus a
+    warning. An explicit plan with no `main` dev is the session model (planner at the project root, every dev in its own folder).
+    `workspaces`: the Workspace values of the devs ({id: workspace}.values() of build(), or the parsed rows' `workspace`)."""
+    return any(w == 'main' for w in workspaces)
 
 
 def project_root(brain, root):
@@ -626,7 +642,8 @@ def build(brain, module, root_override):
     for w in order:
         title[w] = title[w] or rows[w]['title']
     env_rows, env_table = parse_env(sec5)
-    check_planner(plan, brain, root, planners, sessions, env_rows, ses_of, order, explicit)
+    new_model = explicit and not is_legacy(x['workspace'] for x in sessions)
+    check_planner(plan, brain, root, planners, sessions, env_rows, ses_of, order, explicit, new_model)
     pids = {x['id'] for x in planners}
     env_rows = [r for r in env_rows if r['session'] not in pids]
     if not explicit:
@@ -639,7 +656,15 @@ def build(brain, module, root_override):
         warnings.append('session%s %s: Repos — and Workspace — is the old brain-only session (no repos, cwd = the '
                         'brain); brain-only sessions ended: re-plan the brain with "planifica sesiones"'
                         % ('s' if len(legacy) > 1 else '', ', '.join(legacy)))
-    ctx = {'order': order, 'deps': deps, 'glyph': glyph, 'closed': closed, 'malformed': malformed, 'title': title,
+    mains = [x['id'] for x in sessions if x['workspace'] == 'main']
+    if mains:
+        warnings.append('session%s %s: Workspace main is the 0.28 model: move %s to its own folder (Workspace own, own environment '
+                        'row) and open the planner at the project root' % ('s' if len(mains) > 1 else '', ', '.join(mains),
+                                                                           'them' if len(mains) > 1 else 'it'))
+    elif sessions and not planners:
+        warnings.append('no planner row in the Sessions table: the main session at the project root has no declared planner '
+                        '(add `| <Project>-Planner | Planning | — | planner | — |`)')
+    ctx = {'order': order, 'new_model': new_model, 'deps': deps, 'glyph': glyph, 'closed': closed, 'malformed': malformed, 'title': title,
            'dur': dur, 'ses_of': ses_of, 'ms_of': ms_of, 'sessions': sessions, 'milestones': milestones, 'planner_ids': pids,
            'exec_text': exec_text, 'root': root, 'root_exists': root_exists, 'env_rows': env_rows, 'env_table': env_table, 'meta': meta,
            'blocks': s7_blocks(exec_text)}
@@ -660,9 +685,11 @@ def planner_brain_paths(brain, cwd):
     return repo, os.path.join(repo, rel)
 
 
-def check_planner(plan, brain, root, planners, devs, env_rows, ses_of, order, explicit):
+def check_planner(plan, brain, root, planners, devs, env_rows, ses_of, order, explicit, new_model=False):
     """The `Workspace planner` row: at most one, owns no wave, a name that is no `Dev<N>`, no environment row, no Preview,
-    never a dev (every dev list stays without it), explicit sessions with at least one dev. Sets plan['planner']."""
+    never a dev (every dev list stays without it), explicit sessions with at least one dev. Sets plan['planner']: its `folder`
+    `<root>/<Planner>` holds its brain clone; in the session model (`new_model`) its cwd is the project root and `folder` is
+    a key of the block, in the 0.28 model the cwd is that folder and there is no `folder` key."""
     errors = plan['errors']
     if not planners:
         return
@@ -691,9 +718,12 @@ def check_planner(plan, brain, root, planners, devs, env_rows, ses_of, order, ex
         errors.append('planner %s needs explicit sessions (a Session column in the wave map)' % n)
     elif not devs:
         errors.append('planner %s needs at least one dev session in the Sessions table' % n)
-    cwd = os.path.join(root, n)
-    repo, inner = planner_brain_paths(brain, cwd)
-    plan['planner'] = {'name': n, 'cwd': tilde(cwd), 'brain': tilde(inner), 'brain_repo': tilde(repo)}
+    folder = os.path.join(root, n)
+    repo, inner = planner_brain_paths(brain, folder)
+    plan['planner'] = {'name': n, 'cwd': plan['project_root'] if new_model else tilde(folder), 'brain': tilde(inner),
+                       'brain_repo': tilde(repo)}
+    if new_model:
+        plan['planner']['folder'] = tilde(folder)
 
 
 def in_order(deps_w, order):
@@ -889,10 +919,23 @@ def validate_env(plan, c, sdict, stage, waves):
     if c['closed'][ew]:  # a done, merged or superseded Env wave has no placement duty
         return by
     s = sdict.get(c['ses_of'][ew])
-    if not s or s['workspace'] != 'main':
+    if c['new_model']:
+        if not s:
+            errors.append('Env wave %s must belong to a dev session (it is in %s)' % (ew, c['ses_of'][ew] or 'no session'))
+    elif not s or s['workspace'] != 'main':
         mains = [x['id'] for x in sessions if x['workspace'] == 'main']
         errors.append('Env wave %s must belong to the main session%s (it is in %s)'
                       % (ew, ' ' + mains[0] if mains else '', c['ses_of'][ew] or 'no session'))
+    if c['new_model'] and s:
+        want = os.path.join(c['root'], s['id'])
+        cmds = re.sub(r'\\\n', ' ', '\n'.join(c['blocks'].get(ew, [])))
+        for ln in re.split(r'&&|\|\||;|\||\n', cmds):  # per command: a --root of another command does not count
+            if '--expect-zero' in ln and 'census' in ln and not any(
+                    os.path.abspath(os.path.expanduser(m.strip('`\'"').rstrip('/'))) == os.path.abspath(want)
+                    for m in re.findall(r'--root[=\s]+(\S+)', ln)):
+                warnings.append('Env wave %s: its prompt runs --expect-zero without --root %s (the folder of its own session %s): it would '
+                                'measure the original clones' % (ew, tilde(want), s['id']))
+                break
     first = next((k for k in range(len(c['milestones'])) if any(stage[w] == k and not c['closed'][w] for w in order)), None)
     if first is not None and stage[ew] != first:
         errors.append('Env wave %s must sit in %s, the first milestone with pending waves (it is in %s)'
@@ -940,6 +983,11 @@ def lay_out(order, deps, dur, stage, ses_of, sessions, milestones):
     return slots, bounds, t0
 
 
+def at_project_root(cwd, plan):
+    """True when a SESSION line's cwd is the project root: a wave stamped there started in the original clones."""
+    return os.path.realpath(os.path.expanduser(cwd)) == os.path.realpath(os.path.expanduser(plan['project_root']))
+
+
 def explicit_plan(plan, brain, c):
     sdict, stage = validate(plan, c)
     order, deps, glyph, ses_of, ms_of = c['order'], c['deps'], c['glyph'], c['ses_of'], c['ms_of']
@@ -968,7 +1016,10 @@ def explicit_plan(plan, brain, c):
         for line in c['blocks'].get(w, []):
             m = SESSION_LINE.match(line)
             if m:
-                if m.group(2) != waves[w]['cwd']:
+                if c['new_model'] and glyph[w] == '🔄' and at_project_root(m.group(2), plan):
+                    plan['warnings'].append('wave %s: still in the original clones (its SESSION line is stamped at the project root) and stays '
+                                            'there until its dev is moved to its own folder' % w)
+                elif m.group(2) != waves[w]['cwd']:
                     plan['warnings'].append('wave %s: the SESSION line is stamped with cwd %s, the plan says %s: run --stamp'
                                             % (w, m.group(2), waves[w]['cwd']))
                 break
@@ -1138,10 +1189,28 @@ def kept_session_line(body, w, s, wave):
     return None
 
 
-def stamp(plan, workspace, brain, module, root_path):
-    """(path, new text or None when unchanged, notes) for execute.md's section 7; path None = failure (notes[0])."""
+def started_at_root(lines, spans, wave, plan):
+    """Waves in progress (🔄) with a pending fence whose SESSION line is stamped at the project root: they started in the original clones."""
+    return {wid for o, c, wid in spans if wave[wid]['status'] == '🔄' and any(
+        (m := SESSION_LINE.match(ln)) and at_project_root(m.group(2), plan) for ln in lines[o + 1:c])}
+
+
+def waves_at_root(brain, module, plan):
+    """{wave id} of the waves in progress that are still stamped at the project root (execute.md as it is on disk)."""
+    lines = (read(os.path.join(module_dir(brain, module), 'execute.md')) or '').split('\n')
+    start = s7_start(lines)
+    if start is None:
+        return set()
+    wave = {w['id']: w for w in plan['waves']}
+    return started_at_root(lines, pending_fences(lines, start, wave)[0], wave, plan)
+
+
+def stamp(plan, workspace, brain, module, root_path, move=None, text=None):
+    """(path, new text or None when unchanged, notes) for execute.md's section 7; path None = failure (notes[0]).
+    `move`: a dev that has just left the original clones (session-workspace --migrate): its 🔄 waves are stamped like its ☐ ones (new
+    SESSION and ENV lines, repo paths pointing at its folder) instead of being left as they are. `text`: the text to stamp (HEAD's)."""
     path = os.path.join(module_dir(brain, module), 'execute.md')
-    text = read(path)
+    text = read(path) if text is None else text
     if text is None:
         return None, None, ['execute.md not found']
     lines = text.split('\n')
@@ -1168,6 +1237,9 @@ def stamp(plan, workspace, brain, module, root_path):
         return None, None, ['unclosed prompt fence at line %s of execute.md' % ', '.join(map(str, unclosed))]
     warns, changed, news = [], 0, []
     held, noted = held_waves(lines, spans, wave), set()
+    at_root = set() if is_legacy(workspace.values()) else started_at_root(lines, spans, wave, plan)  # started in the original clones
+    moving = {wid for _, _, wid in spans if move and wave[wid]['session'] == move and wave[wid]['status'] == '🔄'}
+    at_root, held = at_root - moving, held - moving
     pl = plan.get('planner')
     mine = bool(pl and os.path.realpath(brain) == os.path.realpath(os.path.expanduser(pl['brain'])))
     for o, c, wid in spans:
@@ -1176,6 +1248,9 @@ def stamp(plan, workspace, brain, module, root_path):
         own = workspace.get(s['id']) != 'main'
         rebase = REBASE_LINE % bases.get(wid, 'main') if len(plan['sessions']) >= 2 else None
         keep = None
+        if wid in at_root:  # SESSION, ENV and body stay as they are until its dev is moved (the PLAN line is rewritten, its fp is the same)
+            news.append([ln for ln in lines[o + 1:c] if not PLAN_LINE.match(ln)])
+            continue
         if wid in held:
             probe = restamp(lines[o + 1:c], w, s, own, ses, repos, path_rx, [])
             if wid not in noted and [x for x in probe if not stamped(x)] != [x for x in lines[o + 1:c] if not stamped(x)]:
@@ -1235,6 +1310,150 @@ def run_stamp(brain, module, root_override):
             print('warning: ' + n)
         return 0
     return locked(brain, 'stamping', go)
+
+
+# ---------------------------------------------------------------- move a dev out of the original clones (session-workspace --migrate)
+def table_span(lines, names):
+    """(first, end) line indexes of the first table under the first `###` heading that starts with one of `names`, or None."""
+    on, first = False, None
+    for i, ln in enumerate(lines):
+        m = re.match(r'#{3,}\s+(.*)$', ln)
+        if m or re.match(r'#{1,2}\s', ln):
+            if first is not None:
+                return first, i
+            on = bool(m) and sd.norm(sd.plain(m.group(1))).startswith(names)
+        elif on and ln.lstrip().startswith('|'):
+            first = i if first is None else first
+        elif first is not None:
+            return first, i
+    return (first, len(lines)) if first is not None else None
+
+
+def set_cell(line, k, value):
+    p = pipes(line)
+    return line[:p[k] + 1] + ' %s ' % value + line[p[k + 1]:] if len(p) > k + 1 else line
+
+
+def move_edit(text, sid, env):
+    """text with the Sessions row of `sid` turned from Workspace main to own and its Session environment row set to `env` ({dev,
+    dev_shift, stack_shift, project_id}; added at the end of the table when it has none; None leaves that table alone). Only those cells
+    change. None when nothing changes (run twice = once) or when the Sessions table is missing."""
+    raw = text.split('\n')
+    lines = sd.strip_comments(text)
+    secs = [x for x in sd.sections(lines) if x['kind'] == 'waves']
+    lo, hi = (secs[0]['start'], secs[0]['end']) if secs else (0, len(raw))
+    out = list(raw)
+    span = table_span(lines[lo:hi], ('sessions', 'sesiones'))
+    if span is None:
+        return None
+    first, end = lo + span[0], lo + span[1]
+    h = norm_header(sd.cells(raw[first]))
+    ci, wi = sd.col(h, r'(?:session|sesion)'), sd.col(h, r'(?:workspace|espacio)')
+    for i in range(first + 2, end):
+        cs = sd.cells(raw[i])
+        if ci is not None and wi is not None and max(ci, wi) < len(cs) and cell(cs[ci]) == sid and sd.norm(cs[wi]) == 'main':
+            out[i] = set_cell(raw[i], wi, 'own')
+    span = table_span(lines[lo:hi], ('session environment', 'entorno de sesion'))
+    if env is not None and span is not None:
+        first, end = lo + span[0], lo + span[1]
+        h = norm_header(sd.cells(raw[first]))
+        cols = [sd.col(h, r'(?:session|sesion)'), sd.col(h, r'dev$'), sd.col(h, r'dev\s*shift'), sd.col(h, r'stack\s*shift'),
+                sd.col(h, r'(?:project|proyecto)')]
+        vals = [sid, env['dev'], env['dev_shift'], env['stack_shift'], env['project_id']]
+        rows = [(i, sd.cells(raw[i])) for i in range(first + 2, end)]
+        row = next((i for i, cs in rows if None not in cols and cols[0] < len(cs) and cell(cs[cols[0]]) == sid), None)
+        if None not in cols and row is None:
+            cells = [''] * len(h)
+            for k, v in zip(cols, vals):
+                cells[k] = str(v)
+            out.insert(end, '| ' + ' | '.join(cells) + ' |')
+        elif row is not None:
+            for k, v in zip(cols[1:], vals[1:]):
+                if k < len(sd.cells(out[row])) and sd.cells(out[row])[k] != str(v):
+                    out[row] = set_cell(out[row], k, v)
+    new = '\n'.join(out)
+    return None if new == text else new
+
+
+def moved_view(plan, workspace, dev, env):
+    """(plan, workspace) as they read once `dev` is own: its waves and session carry its folder `<root>/<dev>` and its environment row.
+    A copy: the dry run of --migrate stamps against it before anything is written."""
+    p, ws = copy.deepcopy(plan), dict(workspace)
+    ws[dev] = 'own'
+    folder = tilde(os.path.join(os.path.expanduser(p['root']), dev))
+    for w in p['waves']:
+        if w['session'] == dev:
+            w['cwd'] = folder
+    for x in p['sessions']:
+        if x['id'] == dev:
+            x['cwd'], x['env'] = folder, env
+    return p, ws
+
+
+def stamp_diff(brain, module, root_override, dev, env):
+    """The lines `stamp(move=dev)` would change in execute.md once `dev` is own, as unified-diff lines (hunks without context), or None
+    when the plan has errors or no section 7."""
+    plan, workspace = build(brain, module, root_override)
+    if plan['errors'] or plan['implicit']:
+        return None
+    if workspace.get(dev) == 'main':
+        plan, workspace = moved_view(plan, workspace, dev, env)
+    path, new, _notes = stamp(plan, workspace, brain, module, os.path.expanduser(plan['root']), dev)
+    if path is None:
+        return None
+    old = read(path) or ''
+    return [l for l in difflib.unified_diff(old.split('\n'), (new if new is not None else old).split('\n'), lineterm='', n=0)
+            if not l.startswith(('---', '+++'))]
+
+
+def run_move(brain, module, root_override, dev, env, part, message):
+    """session-workspace --migrate, steps 4 (part `plan`: the dev's Sessions and environment rows) and 5 (part `stamp`: its prompts):
+    execute.md is written the way --claim writes it, under the brain lock: sync, edit the working copy, commit HEAD's text plus the edit
+    (an uncommitted draft in the same file stays out of the commit and in the working tree), push. 0 or the brain-lock exit code."""
+    def cycle(last):
+        path = os.path.join(module_dir(brain, module), 'execute.md')
+        rc = brain_lock.do_sync(brain)
+        if rc:
+            print('session-plan: cannot write the brain: it is not in sync with its upstream (see above)', file=sys.stderr)
+            return rc
+        plan, workspace = build(brain, module, root_override)
+        if plan['errors'] or plan['implicit']:
+            print('session-plan: refusing to write, the plan has errors (run --check)', file=sys.stderr)
+            return 1
+        root = os.path.expanduser(plan['root'])
+        if part == 'plan':
+            def edit(_p, t):
+                return move_edit(t, dev, env)
+        else:
+            probe = stamp(plan, workspace, brain, module, root, dev)
+            if probe[0] is None:
+                print('session-plan: cannot stamp: ' + probe[2][0], file=sys.stderr)
+                return 1
+
+            def edit(_p, t):
+                return stamp(plan, workspace, brain, module, root, dev, t)[1]
+        before = read_keep(path)
+        new = edit(path, before)
+        if new is not None:
+            with open(path, 'w', encoding='utf-8', newline='') as fh:
+                fh.write(new)
+        head = brain_lock.rev(brain, 'HEAD')
+        rc = brain_lock.do_commit(brain, ['-m', message], brain_lock.upstream(brain) is not None, [os.path.relpath(path, brain)], edit=edit)
+        if rc and brain_lock.rev(brain, 'HEAD') == head:  # nothing committed: the working copy goes back to what it was
+            if new is not None and read_keep(path) == new:
+                with open(path, 'w', encoding='utf-8', newline='') as fh:
+                    fh.write(before)
+            if rc == brain_lock.EXIT_CONFLICT and not last:
+                return RETRY
+        return rc
+
+    def go():
+        rc = cycle(False)
+        return cycle(True) if rc is RETRY else rc
+    if brain_lock is None:
+        print('session-plan: brain_lock.py not found next to this script: renovate the brain', file=sys.stderr)
+        return 1
+    return locked(brain, 'moving a dev', go)
 
 
 # ---------------------------------------------------------------- claim
@@ -1315,11 +1534,19 @@ def claim_check(plan, wid, session, fp_arg, fps, brain, started, outdated=()):
     return 0, 'already claimed' if w['status'] == '🔄' and not started else 'claim ok'
 
 
-def claim_session(plan, arg):
-    """(session id, error line|None): --session, else the one the cwd names (status-digest's rule), else the only one."""
+def claim_session(plan, arg, new_model=False):
+    """(session id, error line|None): --session, else the one the cwd names (status-digest's rule), else the only one; in the session
+    model a cwd under the project root names a dev only inside `<root>/<Dev>`: the root (where the planner sits), projects/, an
+    original clone, the brain and the planner folder infer no dev, not even the only one."""
     ids = [x['id'] for x in plan['sessions']]
     if arg:
         return (arg, None) if arg in ids else (None, 'unknown session %s (known: %s)' % (arg, ', '.join(ids)))
+    if new_model:
+        cwd, proj = os.path.realpath(os.getcwd()), os.path.realpath(os.path.expanduser(plan['project_root']))
+        rel = os.path.relpath(cwd, os.path.realpath(os.path.expanduser(plan['root'])))
+        if (cwd == proj or cwd.startswith(proj + os.sep)) and rel.split(os.sep)[0] not in ids:
+            return None, ('the cwd is under the project root but not inside <root>/<Dev>, no dev is inferred from it: '
+                          'pass --session (one of %s)' % ', '.join(ids))
     scope, _ = sd.session_scope({'ids': ids, 'root': plan['root']}, None)
     if len(scope) == 1:
         return scope[0], None
@@ -1399,8 +1626,8 @@ RETRY = object()  # run_claim: the cycle hit a conflict and starts once more
 
 def run_claim(brain, module, root_override, wid, fp_arg, session_arg, verify_only=False):
     def decide():
-        plan, _ = build(brain, module, root_override)
-        session, err = claim_session(plan, session_arg)
+        plan, workspace = build(brain, module, root_override)
+        session, err = claim_session(plan, session_arg, not plan['implicit'] and not is_legacy(workspace.values()))
         if err:
             return plan, None, EXIT_REFUSED, err
         fps = wave_fps(read(os.path.join(module_dir(brain, module), 'execute.md')), plan)
@@ -1491,7 +1718,7 @@ CHANGES_HEAD = ('# Plan changes\n\nOne row per `session-plan --publish` (the pla
                 '(+ added, ~ changed, - removed) · message.\n\n| Time | Planner | Waves | Message |\n|---|---|---|---|\n')
 PLAN_FILES = ('task.md', 'execute.md') + DETAILED + TIMEFRAMES
 LAUNCH = 'LAUNCH: /model fable · /effort max'
-PLANNER_PROMPT = """SESSION: {name} · cwd {cwd} · waits —
+PLANNER_PROMPT_LEGACY = """SESSION: {name} · cwd {cwd} · waits —
 BRAIN: {brain}
 The planner of {name}'s project: ONE planner keeps planning while the devs execute. It owns no wave, has no environment and is not a dev: it works only in this folder, with clean clones and its own clone of the brain. It may add waves and re-plan ☐ waves nobody has claimed; a 🔄 or ✅ wave is untouchable. It publishes with one atomic push.
 0. SESSION line: `pwd` is not {cwd} (or inside it) → ⛔ STOP and report.
@@ -1504,11 +1731,25 @@ The planner of {name}'s project: ONE planner keeps planning while the devs execu
 7. CLOSE: the courier delivers the plan changes (`adcm-toolkits:courier`); paste its links once, at the end.
 8. HANDOFF: write it, end with `HANDOFF: <path>` and the owner runs /clear."""
 
+PLANNER_PROMPT = """SESSION: {name} · cwd {cwd} · waits —
+BRAIN: {brain}
+The planner of {name}'s project: the main session, at the project root, ONE planner keeps planning while the devs execute. It owns no wave, has no environment and is not a dev: it reads the project from here (the shared brain at {main}, the devs' folders, the original clones) and edits and publishes the plan only from its own clone of the brain at {brain}. It may add waves and re-plan ☐ waves nobody has claimed; a 🔄 or ✅ wave is untouchable. It publishes with one atomic push.
+0. SESSION line: `pwd` is not {cwd}, the project root (or inside it) → ⛔ STOP and report.
+1. WORKSPACE: `session-workspace --brain {main}{mod} --session {name} --refresh` (no plugin: `python3 <skill_dir>/templates/session_workspace.py …`): it fast-forwards the original clones under the project root that are clean and on their default branch (any other one is left as it is, with its reason) and syncs the brain clone at {brain}.
+2. STATUS: `status-digest --brain {main}{mod} --mrs` (the shared brain: the devs' handoffs land there; one PHASE line per dev); read its answer, never the task docs. A STALE line is said, never investigated in silence.
+3. ASK the owner what to plan, unless they already said.
+4. PLAN with the skill's roles: the main session orchestrates; researchers and executors do the reading and the writing. Rules: add waves and re-plan only ☐ waves nobody claimed; a change that affects a 🔄 or ✅ wave becomes a NEW follow-up wave; new ids continue the sequence; assign each new wave to a session by continuity (the wave it builds on) and by load (the sessions' sums of Duration balanced), never by repo or type of work.
+5. CHECK → STAMP → AUDIT → SEAL: `session-plan --brain {brain}{mod} --check` clean → `--stamp` → the plan auditor (its report is qa/plan-audit.md) → `plan-audit --brain {brain}{mod} --seal`.
+6. PUBLISH: `session-plan --brain {brain}{mod} --publish -m "<what changed>" -- <PATHS>` (one atomic push; it appends a row to plan-changes.md). PATHS = EVERY file you changed or created under the brain folder, relative to it, including `qa/plan-audit.md` (the seal) and the ones the plan auditor or the researchers wrote: a changed or untracked file left out refuses the publish; so does an audit that is not sealed and current. Exit 0 → done · 3 conflict or 4 a wave was claimed meanwhile → the one line it prints gives the recovery (save the diff, `brain-lock sync --discard -- <paths>`, re-apply every hunk except the named waves, then step 5 again) · 7 a wave you touched is not ☐: stop touching it, make a follow-up wave.
+7. CLOSE: the courier delivers the plan changes (`adcm-toolkits:courier`); paste its links once, at the end.
+8. HANDOFF: write it, end with `HANDOFF: <path>` and the owner runs /clear."""
+
 
 def planner_prompt(plan, brain, module=None):
     pl = plan['planner']
-    return LAUNCH + '\n\n```text\n' + PLANNER_PROMPT.format(name=pl['name'], cwd=pl['cwd'], brain=pl['brain'], main=tilde(brain),
-                                                           mod=' --module ' + shlex.quote(module) if module else '') + '\n```'
+    tmpl = PLANNER_PROMPT if pl.get('folder') else PLANNER_PROMPT_LEGACY  # `folder` is the session model's key
+    return LAUNCH + '\n\n```text\n' + tmpl.format(name=pl['name'], cwd=pl['cwd'], folder=pl.get('folder'), brain=pl['brain'],
+                                                  main=tilde(brain), mod=' --module ' + shlex.quote(module) if module else '') + '\n```'
 
 
 def prompts_naming(exec_text, plan, needles):

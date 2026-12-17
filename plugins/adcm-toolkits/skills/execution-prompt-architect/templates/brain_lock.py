@@ -321,6 +321,10 @@ def move_shared_tree(top, local, tip, up_name):
     dirty = dirty_paths(top)
     tracked = set(git(top, 'ls-files', '-z').stdout.split('\0'))
     ignored = set(p for p in changed - dirty - tracked if os.path.lexists(os.path.join(top, p)))  # reset would overwrite them
+    for p in changed:  # an untracked file or symlink where the new tree needs a directory is replaced just the same
+        parts = p.split('/')
+        ignored |= set(q for q in ('/'.join(parts[:i]) for i in range(1, len(parts)))
+                       if q not in tracked and (os.path.isfile(os.path.join(top, q)) or os.path.islink(os.path.join(top, q))))
     overlap = sorted((changed & dirty) | ignored)
     if not overlap:
         kept = sorted(dirty)

@@ -26,17 +26,23 @@ in its first 5 lines, and the globs of the `> **Env census ignore:**` line of ex
 
   (default)      table `File · Hits · Values · Kind`, then the `> **Env census:**` line
   --json         the census as JSON (also carries `table` and `wave`)
-  --expect-zero  exit 1 when hits remain
+  --expect-zero  exit 1 when hits remain, and with one `error:` line on stderr when the root is missing or no repo was scanned; when
+                 --root is a session folder (`<root>/<Session>`) also when a repo of that session's `Repos` cell is missing from it
+                 (`all` or empty = every original clone), naming the missing ones: a census that scanned nothing proves nothing
   --prompts      the fixed values of the main clone (localhost ports, declared ports and container names, `<root>/<repo>`
                  paths) in the execute.md section 7 fences of the open waves of own sessions: table
                  `Wave · Phase · Line · Value`, last line `ENV PROMPTS: N fixed values in M waves` (SESSION_ lines and the
                  SESSION/ENV/REBASE stamp lines are not counted); with --json the rows; --expect-zero exits 1 on any
-  --table        the default `### Session environment` table for the sessions of section 5
+  --table        the default `### Session environment` table for the sessions of section 5; with no Workspace main dev (session model)
+                 a row that exists is kept as it is and a new dev takes the next free shift pair (100/1000, 200/2000, ...): the base
+                 values belong to the original clones, never to a dev, and nothing is renumbered; a row with a 0 shift is not kept (it takes
+                 the next free pair and keeps its Dev number and Project id)
   --wave         the "environment per session" infrastructure wave (id `WENV-<n>`, first free n; `--id X` overrides), only
                  when a stack exists, hits > 0 and section 5 declares no `Env wave` yet: the task.md and execute.md section 5
                  map rows, the timeframe row, the section 5 lines and the content of its section 7 prompt, each with a
-                 label that says where to paste it
-Exit codes: 0 · 1 only with --expect-zero and hits · 64 usage.
+                 label that says where to paste it; in the session model the wave goes to the first dev and its DoD command carries
+                 `--root <root>/<Session>` (the scan reads that folder's working tree, never the original clones)
+Exit codes: 0 · 1 only with --expect-zero and hits or a census that scanned nothing · 64 usage.
 """
 import argparse
 import datetime
@@ -376,12 +382,58 @@ def main_session(plan, workspace):
                       and (s.get('env') or {}).get('stack_shift') == 0), None)
 
 
+def first_dev(plan):
+    """The dev the environment wave goes to in the session model (no Workspace main): the first one of the Sessions table that has
+    repos (a dev folder with no clones has nothing to census), else the first one, else None."""
+    return next((s['id'] for s in plan['sessions'] if s['repos']), plan['sessions'][0]['id'] if plan['sessions'] else None)
+
+
+def session_table(plan, base):
+    """The session model's default table: a session whose row already exists keeps it as it is (never renumbered); a new one
+    takes the smallest free shift pair (Dev 100/1000, 200/2000, ...) and the next free Dev number. The base values stay with the
+    original clones, so no session has shift 0."""
+    rows, have, zero = [], {}, {}
+    for s in plan['sessions']:
+        e = s.get('env')
+        whole = e if e and None not in (e['dev'], e['dev_shift'], e['stack_shift']) and e['project_id'] else None
+        if whole and 0 in (whole['dev_shift'], whole['stack_shift']):  # a 0 shift is the base values: the original clones' (not kept)
+            zero[s['id']], whole = whole, None
+        have[s['id']] = whole
+    kept = [e for e in have.values() if e]
+    devs, shifts, stacks = {e['dev'] for e in kept + list(zero.values())}, {e['dev_shift'] for e in kept}, {e['stack_shift'] for e in kept}
+    free = max(devs | {int(m.group(1)) for m in (re.search(r'Dev(\d+)$', s['id']) for s in plan['sessions']) if m} | {0})
+    for s in plan['sessions']:
+        e = have[s['id']]
+        if e:
+            rows.append({'session': s['id'], 'dev': e['dev'], 'dev_shift': e['dev_shift'], 'stack_shift': e['stack_shift'],
+                         'project_id': e['project_id']})
+            continue
+        m = re.search(r'Dev(\d+)$', s['id'])
+        z = zero.get(s['id'])
+        if z:  # its Dev number and Project id stay, only the shift pair is new
+            dev = z['dev']
+        elif m and int(m.group(1)) not in devs:
+            dev = int(m.group(1))
+        else:
+            free += 1
+            dev = free
+        n = 1
+        while 100 * n in shifts or 1000 * n in stacks:
+            n += 1
+        devs.add(dev), shifts.add(100 * n), stacks.add(1000 * n)
+        rows.append({'session': s['id'], 'dev': dev, 'dev_shift': 100 * n, 'stack_shift': 1000 * n,
+                     'project_id': z['project_id'] if z and z['project_id'].lower() != base.lower() else '%s-dev%d' % (base, dev)})
+    return rows
+
+
 def env_table(c):
     """[{session, dev, dev_shift, stack_shift, project_id}] by the default rule, or [] in implicit mode."""
     plan, ws = c['_plan'], c['_workspace']
     if plan['implicit']:
         return []
     base = c['base_id'] or session_plan.project_name(session_plan.module_dir(c['_brain'], c['_module']), c['_brain']).lower()
+    if not session_plan.is_legacy(ws.values()):
+        return session_table(plan, base)
     main = main_session(plan, ws)
     rows, n = [], 0
     devs = [int(m.group(1)) for m in (re.search(r'Dev(\d+)$', s['id']) for s in plan['sessions']) if m]
@@ -468,10 +520,11 @@ def env_wave(c, wid=None):
     tid = 'T-%s-1' % wid.replace('-', '')
     title = 'environment per session'
     ms = next((m['id'] for m in plan['milestones'] if m['waves'] and not m['reached']), None)
-    ses = main_session(plan, c['_workspace'])
+    legacy = session_plan.is_legacy(c['_workspace'].values())
+    ses = main_session(plan, c['_workspace']) if legacy or plan['implicit'] else first_dev(plan)
     notes = []
     if not plan['implicit'] and not ses:
-        notes.append('no Workspace main session: set the Session cell by hand')
+        notes.append('no Workspace main session: set the Session cell by hand' if legacy else 'no dev session: set the Session cell by hand')
     if not plan['implicit'] and not ms:
         notes.append('every milestone is reached: add a milestone and set the Milestone cell')
     base = session_plan.module_dir(c['_brain'], c['_module'])
@@ -497,7 +550,7 @@ def env_wave(c, wid=None):
                      'row': row_for(task_h, wid, title, tid, ses, ms), 'row_execute': row_for(exec_h, wid, title, tid, ses, ms),
                      'row_timeframe': row_for(time_h, wid, title, tid, ses, ms, True), 'timeframe_file': tf_file,
                      'goal': GOAL, 'task_lines': TASK_LINES % tid, 'scope': [f['file'] for f in c['files']],
-                     'dod': ['env-census --brain <docs_dir> --expect-zero', DOD_HUMAN],
+                     'dod': ['env-census --brain <docs_dir> --expect-zero' + (' --root %s/%s' % (plan['root'], ses) if ses and not legacy and not plan['implicit'] else ''), DOD_HUMAN],
                      'line': '> **Env wave:** %s' % wid, 'notes': notes}, 'reason': None}
 
 
@@ -599,6 +652,28 @@ def prompts_line(rows):
     return 'ENV PROMPTS: %d fixed values in %d waves' % (len(rows), len({r['wave'] for r in rows}))
 
 
+def expect_zero_problem(c, module):
+    """Why a zero-hit answer would be false, or None: the root is missing, no repo was scanned, or the root is a session folder
+    that lacks a repo of its session (`Repos` of the Sessions table; `all` or empty = every original clone under the project root)."""
+    root = os.path.abspath(os.path.expanduser(c['root']))
+    if not os.path.isdir(root):
+        return 'root folder not found: %s' % c['root']
+    if not c['repos']:
+        return 'no repo was scanned under %s' % c['root']
+    path = os.path.join(session_plan.module_dir(c['_brain'], module), 'execute.md')
+    rows = session_plan.parse_sessions(session_plan.section5(session_plan.read(path) or ''))
+    ses = next((r for r in rows if r['id'].lower() == os.path.basename(root).lower() and r['workspace'] == 'own'), None)
+    if not ses:
+        return None
+    ids = [r['id'] for r in rows]
+    want = session_plan.clones_under(os.path.dirname(root), ids) if ses['all'] else [r for r in ses['repos'] if r]
+    lost = [r for r in want if r not in c['repos']]
+    if lost:
+        return 'session folder %s lacks %s (Repos of %s: %s): its clones are not all there, run session-workspace --create --apply' % (
+            c['root'], ', '.join(lost), ses['id'], ', '.join(want))
+    return None
+
+
 def main(argv=None):
     ap = Parser(description='Census of fixed local-environment values (ports, stack ids, localhost URLs) in the repos.')
     ap.add_argument('--brain', required=True)
@@ -621,7 +696,12 @@ def main(argv=None):
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
     c = census(brain, args.module, args.root)
-    if not os.path.isdir(os.path.expanduser(c['root'])):
+    if args.expect_zero:  # a census that scanned nothing proves nothing
+        bad = expect_zero_problem(c, args.module)
+        if bad:
+            print('error: --expect-zero: ' + bad, file=sys.stderr)
+            return 1
+    elif not os.path.isdir(os.path.expanduser(c['root'])):
         print('warning: root folder not found: %s' % c['root'], file=sys.stderr)
     if args.prompts:
         pr = prompt_values(c)

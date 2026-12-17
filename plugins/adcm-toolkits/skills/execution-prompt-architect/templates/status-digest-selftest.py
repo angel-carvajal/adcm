@@ -19,7 +19,10 @@ The digest under test defaults to the status_digest.py next to this file; pass
 --digest to test an installed copy. --keep leaves the temp trees on disk.
 """
 import argparse
+import calendar
 import contextlib
+import hashlib
+import importlib.util
 import json
 import os
 import re
@@ -27,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ORDERS = ("newest-first", "oldest-first", "mixed", "ambiguous", "single", "none")
@@ -2136,6 +2140,657 @@ def case_planner_hostile_row(ctx, t):
     t.eq(j.get("plan_changes", {}).get("last", {}).get("planner"), "Acme[2K DIGEST: ok", "the JSON field is neutralised too")
 
 
+# ------------------------------------------------------------------ 0.29.0: the planner at the project root
+NM_SESSIONS = [("Acme-Base", "Boilerplate", "acme-api, acme-web", "own", "acme"),
+               ("Acme-Quoter", "Quoter engine", "acme-api", "own", "acme-quoter"),
+               ("Acme-Docs", "Docs lane", "—", "—", "—"), ("Acme-Planner", "Planning", "—", "planner", "—")]
+
+
+def case_session_model_planner_at_the_project_root(ctx, t):
+    """No dev is Workspace main: the planner sits at the project root and gets its PLANNER line AND one PHASE line per dev; a dev's
+    folder still infers that dev; `--prompt` prints the planner prompt with the project root as cwd."""
+    dg = lanes_digest(ctx)
+    b = ms_brain(ctx, "nm1", MS_HANDOFFS, sessions=NM_SESSIONS)
+    ctx.write("nm1/ai/ai-brain/plan-changes.md", PL_CHANGES)
+    want = "PLANNER [Acme-Planner]: 2 plan changes · last 2026-01-09T10:30:00Z"
+    top = ctx.path("nm1")
+    for how, r in (("cwd", ctx.run(b, "--no-git", digest=dg, cwd=top)),
+                   ("--session", ctx.run(b, "--no-git", "--session", "Acme-Planner", digest=dg))):
+        t.eq(r.rc, 0, how + " exit")
+        t.eq([x for x in r.lines if x.startswith("PLANNER")], [want], how + " PLANNER line")
+        t.eq(len([x for x in r.lines if x.startswith("PHASE")]), 3, how + " one PHASE line per dev")
+        t.ok(any(x.startswith("NEXT") for x in r.lines), how + " the ready line stays")
+        t.ok(len(r.lines) <= 40, how + " line cap")
+    dev = ctx.path("nm1/projects/Acme-Quoter/acme-api")
+    os.makedirs(dev)
+    r = ctx.run(b, "--no-git", digest=dg, cwd=dev)
+    t.eq([x[:19] for x in r.lines if x.startswith("PHASE")], ["PHASE [Acme-Quoter]"], "a dev's folder infers that dev")
+    t.ok(not any(x.startswith("PLANNER") for x in r.lines), "a dev digest has no PLANNER line")
+    pf = ctx.path("nm1/projects/Acme-Planner")
+    os.makedirs(pf)
+    r = ctx.run(b, "--no-git", digest=dg, cwd=pf)
+    t.eq(len([x for x in r.lines if x.startswith("PHASE")]), 3, "the planner's own folder is the planner too")
+    j = ctx.run(b, "--no-git", "--json", digest=dg, cwd=top).data or {}
+    t.eq(j.get("planner"), {"name": "Acme-Planner", "changes": 2, "last": "2026-01-09T10:30:00Z"}, "json planner")
+    t.eq(len(j.get("phases") or []), 3, "json phases: one per dev")
+    want_p = subprocess.run([sys.executable, os.path.join(os.path.dirname(dg), "session_plan.py"), "--brain", b, "--planner-prompt"],
+                            capture_output=True, text=True, encoding="utf-8", env=ctx.env)
+    r = ctx.run(b, "--no-git", "--prompt", digest=dg, cwd=top)
+    t.eq((r.rc, r.out), (0, want_p.stdout), "--prompt from the project root == --planner-prompt")
+    t.ok("SESSION: Acme-Planner · cwd ~/nm1 · waits" in r.out and "the project root" in r.out, "the prompt names the project root as cwd")
+
+
+def case_session_model_legacy_planner_unchanged(ctx, t):
+    """A dev on Workspace main (0.28): the project root is that dev's cwd (all lanes), the planner folder is planner-only."""
+    dg = lanes_digest(ctx)
+    b = ms_brain(ctx, "nm2", MS_HANDOFFS, sessions=PL_SESSIONS)
+    r = ctx.run(b, "--no-git", digest=dg, cwd=ctx.path("nm2"))
+    t.ok(not any(x.startswith("PLANNER") for x in r.lines) and len([x for x in r.lines if x.startswith("PHASE")]) == 3,
+         "legacy: the project root is not the planner")
+    pf = ctx.path("nm2/projects/Acme-Planner")
+    os.makedirs(pf)
+    r = ctx.run(b, "--no-git", digest=dg, cwd=pf)
+    t.eq([x for x in r.lines if x.startswith(("PHASE", "SPEND", "NEXT"))], [], "legacy: planner folder, no PHASE / SPEND / NEXT")
+    t.eq(len([x for x in r.lines if x.startswith("PLANNER")]), 1, "legacy: one PLANNER line")
+
+
+# ------------------------------------------------------------------ 0.29.0: the devs panel (--devs)
+DV_DATE = "2026-01-10T10:00:00Z"
+DV_NOW = str(calendar.timegm((2026, 1, 12, 10, 0, 0)))  # two days after every commit of the fixture
+DV_REPOS = ("acme-api", "acme-web", "acme-lib")
+DV_DEVS = (("Acme-Base", ("acme-api", "acme-web")), ("Acme-Quoter", ("acme-api",)))
+
+
+def dv_env(ctx, fakes=None):
+    """A fixed clock, fixed commit dates and a PATH that holds git and the fake forge CLIs only: no test reaches a real forge."""
+    gb = ctx.path("gitbin")
+    os.makedirs(gb, exist_ok=True)
+    if not os.path.exists(gb + "/git"):
+        os.symlink(shutil.which("git"), gb + "/git")
+    ctx.env.update(GIT_AUTHOR_DATE=DV_DATE, GIT_COMMITTER_DATE=DV_DATE, STATUS_DIGEST_NOW=DV_NOW,
+                   PATH=os.pathsep.join(([ctx.path("fake")] if fakes else []) + [gb]))
+
+
+def dv_fake(ctx, name, body):
+    ctx.write("fake/" + name, "#!/bin/sh\n" + body + "\n", mode=0o755)
+    dv_env(ctx, fakes=True)
+
+
+def dv_world(ctx, name, sessions=NM_SESSIONS, devs=DV_DEVS):
+    """<root>/<name>/{ai/ai-brain, remotes/*.git, projects/{acme-api, acme-web, acme-lib, <Dev>/<repo>}}: originals on main, equal to origin."""
+    dv_env(ctx)
+    b = ms_brain(ctx, name, MS_HANDOFFS, sessions=sessions)
+    proj = ctx.path(name + "/projects")
+    for r in DV_REPOS:
+        rem = ctx.path(f"{name}/remotes/{r}.git")
+        os.makedirs(rem)
+        ctx.git(rem, "init", "-q", "--bare", "-b", "main")
+        w = f"{proj}/{r}"
+        os.makedirs(w, exist_ok=True)
+        ctx.git(w, "init", "-q", "-b", "main")
+        ctx.write(f"{name}/projects/{r}/a.txt", "x\n")
+        ctx.git(w, "add", ".")
+        ctx.git(w, "commit", "-q", "-m", "init " + r)
+        ctx.git(w, "remote", "add", "origin", rem)
+        ctx.git(w, "push", "-q", "-u", "origin", "main")
+        ctx.git(w, "remote", "set-head", "origin", "main")
+        dv_host(ctx, w, rem, r)
+    for dev, repos in devs:
+        os.makedirs(f"{proj}/{dev}", exist_ok=True)
+        for r in repos:
+            ctx.git(proj, "clone", "-q", ctx.path(f"{name}/remotes/{r}.git"), f"{proj}/{dev}/{r}")
+            dv_host(ctx, f"{proj}/{dev}/{r}", ctx.path(f"{name}/remotes/{r}.git"), r)
+    return b, proj
+
+
+def dv_host(ctx, repo, path, name):
+    """Give origin a hosted url (the forge CLIs are asked about those) that still reaches the local bare repo: a local-path remote is
+    skipped by the panel."""
+    url = f"https://git.example.com/acme/{name}.git"
+    ctx.git(repo, "config", f"url.{path}.insteadOf", url)
+    ctx.git(repo, "remote", "set-url", "origin", url)
+
+
+def dv_commit(ctx, repo, fname, msg):
+    with open(os.path.join(repo, fname), "a", encoding="utf-8") as fh:
+        fh.write(msg + "\n")
+    ctx.git(repo, "add", fname)
+    ctx.git(repo, "commit", "-q", "-m", msg)
+
+
+def dv_digest(ctx):
+    """lanes_digest plus session_workspace.py and brain_lock.py: the panel needs both beside the script."""
+    dg = lanes_digest(ctx)
+    for f in ("session_workspace.py", "brain_lock.py"):
+        shutil.copy(os.path.join(HERE, f), os.path.dirname(dg))
+    return dg
+
+
+def dv_run(ctx, b, dg, *flags, cwd=None):
+    return ctx.run(b, "--devs", *flags, digest=dg, cwd=cwd)
+
+
+def dv_block(r, dev):
+    """The lines of one dev block: from its `[dev]` header to the next header, ORIGINALS or DIGEST."""
+    out, on = [], False
+    for x in r.lines:
+        if x.startswith("["):
+            on = x.startswith(f"[{dev}]")
+        elif not x.startswith("  "):
+            on = False
+        if on:
+            out.append(x)
+    return out
+
+
+def dv_orig(r, name):
+    return next((x for x in r.lines[r.lines.index("ORIGINALS") + 1:] if x.startswith(f"  {name}:")), "") if "ORIGINALS" in r.lines else ""
+
+
+def case_devs_two_devs_different_states(ctx, t):
+    """Base idle (its next wave, not started), Quoter in W2 phase b with a pushed branch, 2 unpushed commits, 3 dirty files and a stash;
+    plan order, last handoff with its time, a clean world gives no ALERT."""
+    b, proj = dv_world(ctx, "dv1")
+    dg = dv_digest(ctx)
+    r = dv_run(ctx, b, dg)
+    t.eq(r.rc, 0, "exit")
+    t.ok(not any(x.startswith("ALERT") for x in r.lines), "a clean world has no ALERT")
+    t.eq(r.lines[-1], "DIGEST: ok", "last line")
+    t.ok(r.lines[0].startswith("DEVS 3") and r.lines.index(next(x for x in r.lines if x.startswith("[Acme-Base]"))) <
+         r.lines.index(next(x for x in r.lines if x.startswith("[Acme-Quoter]"))), "plan order, header first")
+    t.has(dv_block(r, "Acme-Base")[0], "[Acme-Base] next W4 · not started · handoff W1-01-d 2026-01-03 12:00", "Base header")
+    q = f"{proj}/Acme-Quoter/acme-api"
+    ctx.git(q, "checkout", "-q", "-b", "feat/q")
+    dv_commit(ctx, q, "q.txt", "first")
+    ctx.git(q, "push", "-q", "-u", "origin", "feat/q")
+    dv_commit(ctx, q, "q.txt", "second")
+    dv_commit(ctx, q, "q.txt", "third")
+    ctx.write("dv1/projects/Acme-Quoter/acme-api/a.txt", "stashed\n")
+    ctx.git(q, "stash", "-q")
+    ctx.write("dv1/projects/Acme-Quoter/acme-api/a.txt", "changed\n")
+    ctx.write("dv1/projects/Acme-Quoter/acme-api/u1.txt", "1\n")
+    ctx.write("dv1/projects/Acme-Quoter/acme-api/u2.txt", "2\n")
+    r = dv_run(ctx, b, dg)
+    qb = dv_block(r, "Acme-Quoter")
+    t.has(qb[0], "[Acme-Quoter] W2 🔄 phase b · handoff W3-01-b 2026-01-07 12:00", "Quoter header")
+    t.has(qb[1], "  acme-api: feat/q · 3 uncommitted · 2 unpushed · stash 1 · fetch never · ", "Quoter repo line")
+    t.has(qb[1], ' 2d "third"', "last commit: short hash, age, subject")
+    t.has(dv_block(r, "Acme-Base")[1], "  acme-api: main · 0 uncommitted · 0 unpushed · fetch never · ", "Base repo line")
+    t.eq(len(dv_block(r, "Acme-Base")), 3, "Base: header + 2 repos")
+
+
+def case_devs_no_upstream_counts_every_local_commit(ctx, t):
+    """A branch with no upstream counts all its commits no remote ref has, and says so; a commit another remote ref holds is not counted."""
+    b, proj = dv_world(ctx, "dv2")
+    w = f"{proj}/Acme-Base/acme-web"
+    ctx.git(w, "checkout", "-q", "-b", "feat/lone")
+    for i in range(3):
+        dv_commit(ctx, w, "l.txt", f"c{i}")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.has(dv_block(r, "Acme-Base")[2], "  acme-web: feat/lone · 0 uncommitted · 3 unpushed (no upstream) · ", "3 commits, no upstream")
+    ctx.git(w, "push", "-q", "origin", "feat/lone:feat/other")  # a remote ref now holds all three, but the branch has no upstream
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.has(dv_block(r, "Acme-Base")[2], "0 unpushed (no upstream)", "a commit held by another remote ref is not unpushed")
+
+
+def case_devs_alerts_for_originals(ctx, t):
+    """An original on another branch, one that is dirty and one that is ahead: one ALERT line each, above everything else."""
+    b, proj = dv_world(ctx, "dv3")
+    ctx.git(f"{proj}/acme-api", "checkout", "-q", "-b", "hack")
+    ctx.write("dv3/projects/acme-web/a.txt", "edited\n")
+    dv_commit(ctx, f"{proj}/acme-lib", "a.txt", "local only")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.eq(r.rc, 0, "exit")
+    t.eq(r.lines[:3], ["ALERT acme-api: on hack, default is main",
+                       "ALERT acme-lib: ahead 1 of origin/main",
+                       "ALERT acme-web: dirty 1"], "ALERT lines first, one per original, in folder order")
+    t.ok(r.lines[3].startswith("DEVS"), "then the panel")
+    t.has(dv_orig(r, "acme-lib"), "ahead 1 origin/main", "the row says ahead")
+    # the same facts from one repo: more than one reason on one line
+    ctx.write("dv3/projects/acme-api/a.txt", "edited\n")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.eq(r.lines[0], "ALERT acme-api: on hack, default is main · dirty 1", "reasons joined")
+
+
+def case_devs_behind_is_not_an_alert(ctx, t):
+    """An original behind origin/main (a later fetch brought commits in) is information: no ALERT, the row says behind."""
+    b, proj = dv_world(ctx, "dv4")
+    other = ctx.path("dv4/other")
+    ctx.git(proj, "clone", "-q", ctx.path("dv4/remotes/acme-lib.git"), other)
+    dv_commit(ctx, other, "a.txt", "upstream work")
+    ctx.git(other, "push", "-q", "origin", "main")
+    ctx.git(f"{proj}/acme-lib", "fetch", "-q", "origin")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.ok(not any(x.startswith("ALERT") for x in r.lines), "behind is no ALERT")
+    t.eq(dv_orig(r, "acme-lib").split(" · fetch")[0], "  acme-lib: main · clean · behind 1 origin/main", "row")
+    t.has(dv_orig(r, "acme-api"), "equal to origin/main", "the others are equal")
+
+
+def case_devs_fetch_age(ctx, t):
+    """The age of the last fetch is the mtime of FETCH_HEAD; a clone that never fetched says never."""
+    b, proj = dv_world(ctx, "dv5")
+    fh = f"{proj}/acme-api/.git/FETCH_HEAD"
+    ctx.write("dv5/projects/acme-api/.git/FETCH_HEAD", "x\n")
+    os.utime(fh, (int(DV_NOW) - 3 * 86400, int(DV_NOW) - 3 * 86400))
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.has(dv_orig(r, "acme-api"), "fetch 3d", "fetched 3 days ago")
+    t.has(dv_orig(r, "acme-web"), "fetch never", "never fetched")
+
+
+def case_devs_missing_folder(ctx, t):
+    """A dev whose folder is not created yet is not an error: its wave line and `folder not created`."""
+    b, proj = dv_world(ctx, "dv6")
+    shutil.rmtree(f"{proj}/Acme-Quoter")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.eq(r.rc, 0, "exit")
+    t.eq(dv_block(r, "Acme-Quoter")[1:], ["  folder not created"], "folder not created")
+    t.eq(len(dv_block(r, "Acme-Base")), 3, "the other dev is untouched")
+
+
+def case_devs_missing_repo(ctx, t):
+    """A repo the plan gives to a dev but its folder lacks is said, the other repo still prints."""
+    b, proj = dv_world(ctx, "dv7")
+    shutil.rmtree(f"{proj}/Acme-Base/acme-web")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.eq(r.rc, 0, "exit")
+    blk = dv_block(r, "Acme-Base")
+    t.eq(blk[2], "  acme-web: missing from the folder", "missing repo")
+    t.has(blk[1], "  acme-api: main", "the other repo prints")
+
+
+def case_devs_broken_repo(ctx, t):
+    """A repo that git cannot read is one line; the rest of the panel prints and the exit is 0."""
+    b, proj = dv_world(ctx, "dv8")
+    gd = f"{proj}/Acme-Base/acme-web/.git"
+    shutil.rmtree(gd)
+    ctx.write("dv8/projects/Acme-Base/acme-web/.git", "gitdir: /nonexistent/nowhere\n")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.eq(r.rc, 0, "exit")
+    blk = dv_block(r, "Acme-Base")
+    t.has(blk[2], "  acme-web: unreadable (", "broken .git")
+    t.has(blk[1], "  acme-api: main", "the sibling repo prints")
+    t.ok("ORIGINALS" in r.lines and r.lines[-1] == "DIGEST: ok", "the rest of the panel prints")
+    os.remove(gd)
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.eq(dv_block(r, "Acme-Base")[2], "  acme-web: unreadable (not a git clone)", "no .git at all")
+    shutil.rmtree(f"{proj}/acme-lib/.git")  # a broken original is an alert, not a crash
+    ctx.write("dv8/projects/acme-lib/.git", "gitdir: /nonexistent/nowhere\n")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.has(r.lines[0], "ALERT acme-lib: unreadable: ", "broken original")
+    t.eq(r.rc, 0, "exit with a broken original")
+
+
+def case_devs_mr_found(ctx, t):
+    """The forge of each repo's own remote answers for the current branch: gh for a GitHub remote, glab for the others; none when no MR."""
+    b, proj = dv_world(ctx, "dv9")
+    dv_fake(ctx, "glab", 'case "$*" in *"--source-branch feat/q"*) echo \'[{"iid":4,"state":"opened"}]\';; *) echo \'[]\';; esac')
+    dv_fake(ctx, "gh", 'case "$*" in *"--head feat/g"*) echo \'[{"number":7,"state":"MERGED"}]\';; *) echo \'[]\';; esac')
+    ctx.git(f"{proj}/Acme-Quoter/acme-api", "checkout", "-q", "-b", "feat/q")
+    w = f"{proj}/Acme-Base/acme-web"
+    ctx.git(w, "checkout", "-q", "-b", "feat/g")
+    ctx.git(w, "remote", "set-url", "origin", "https://github.com/acme/acme-web.git")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.ok(not any(x.startswith("MR:") for x in r.lines), "nothing unchecked")
+    t.has(dv_block(r, "Acme-Quoter")[1], "feat/q · 0 uncommitted · 0 unpushed (no upstream) · MR !4 open · ", "glab: !4 open")
+    t.has(dv_block(r, "Acme-Base")[2], "feat/g · 0 uncommitted · 0 unpushed (no upstream) · MR #7 merged · ", "gh: #7 merged")
+    t.ok(" MR " not in dv_block(r, "Acme-Base")[1], "no MR lookup for a repo on its default branch")
+    j = dv_run(ctx, b, dv_digest(ctx), "--json").data or {}
+    t.eq(dig(j, "devs", 1, "repos", 0, "mr"), [4, "open"], "json mr")
+
+
+def case_devs_mr_cli_absent(ctx, t):
+    """No forge CLI on PATH: `MR: not checked (<why>)` once, no MR field, exit 0, the rest prints."""
+    b, proj = dv_world(ctx, "dv10")
+    ctx.git(f"{proj}/Acme-Quoter/acme-api", "checkout", "-q", "-b", "feat/x")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.eq(r.rc, 0, "exit")
+    t.eq([x for x in r.lines if x.startswith("MR:")], ["MR: not checked (glab not found)"], "once, with the reason")
+    t.ok(not any(" MR " in x for x in r.lines), "no MR field on a repo line")
+    t.eq(len(dv_block(r, "Acme-Base")), 3, "the panel still prints")
+
+
+def case_devs_mr_not_logged_in_or_offline(ctx, t):
+    """A CLI that is not logged in, or cannot reach the forge, is `not checked` with that reason, once."""
+    b, proj = dv_world(ctx, "dv11")
+    ctx.git(f"{proj}/Acme-Quoter/acme-api", "checkout", "-q", "-b", "feat/x")
+    dg = dv_digest(ctx)
+    dv_fake(ctx, "glab", 'echo "error: not logged in. Run glab auth login" >&2; exit 1')
+    r = dv_run(ctx, b, dg)
+    t.eq([x for x in r.lines if x.startswith("MR:")], ["MR: not checked (glab: not logged in)"], "not logged in")
+    dv_fake(ctx, "glab", 'echo "dial tcp: lookup gitlab.com: no such host" >&2; exit 1')
+    r = dv_run(ctx, b, dg)
+    t.eq([x for x in r.lines if x.startswith("MR:")], ["MR: not checked (glab: offline)"], "offline")
+    dv_fake(ctx, "glab", "echo 'not json'")
+    r = dv_run(ctx, b, dg)
+    t.eq([x for x in r.lines if x.startswith("MR:")], ["MR: not checked (glab: unreadable answer)"], "garbage answer")
+    t.eq(r.rc, 0, "never fails")
+
+
+def case_devs_mr_cli_hanging(ctx, t):
+    """A CLI that never answers is cut at the total timeout (all lookups in parallel), not waited for, and the panel still prints."""
+    b, proj = dv_world(ctx, "dv12")
+    for dev, repo in (("Acme-Base", "acme-api"), ("Acme-Base", "acme-web"), ("Acme-Quoter", "acme-api")):
+        ctx.git(f"{proj}/{dev}/{repo}", "checkout", "-q", "-b", "feat/x")
+    dv_fake(ctx, "glab", "/bin/sleep 30")
+    dg = dv_digest(ctx)
+    with ctx.env_patch(STATUS_DIGEST_MR_TIMEOUT="2"):
+        t0 = time.time()
+        r = dv_run(ctx, b, dg)
+        took = time.time() - t0
+    t.eq(r.rc, 0, "exit")
+    t.ok(took < 5, f"three hanging lookups end in one timeout (2 s), not in three ({took:.1f}s)")
+    t.eq([x for x in r.lines if x.startswith("MR:")], ["MR: not checked (glab timed out)"], "late")
+    t.eq(len(dv_block(r, "Acme-Base")), 3, "the panel still prints")
+
+
+def case_devs_legacy_plan(ctx, t):
+    """A dev on Workspace main works in the originals: its repos are read at the root and those originals are `in use by` it, no ALERT;
+    an original no dev uses still alerts."""
+    b, proj = dv_world(ctx, "dv13", sessions=PL_SESSIONS, devs=(("Acme-Quoter", ("acme-api",)),))
+    ctx.git(f"{proj}/acme-api", "checkout", "-q", "-b", "work")
+    ctx.write("dv13/projects/acme-web/a.txt", "edited\n")
+    ctx.write("dv13/projects/acme-lib/a.txt", "edited\n")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.eq(r.rc, 0, "exit")
+    t.eq([x for x in r.lines if x.startswith("ALERT")], ["ALERT acme-lib: dirty 1"], "only the original nobody uses alerts")
+    t.has(dv_block(r, "Acme-Base")[1], "  acme-api: work · 0 uncommitted · 0 ", "Base's repos are read at the root")
+    t.has(dv_block(r, "Acme-Base")[2], "  acme-web: main · 1 uncommitted", "the dirty file of the root clone")
+    t.has(dv_orig(r, "acme-api"), "in use by Acme-Base", "api in use")
+    t.has(dv_orig(r, "acme-web"), "dirty 1", "the row keeps the facts")
+    t.has(dv_orig(r, "acme-web"), "in use by Acme-Base", "web in use")
+    t.ok("in use" not in dv_orig(r, "acme-lib"), "lib is not in use")
+
+
+def case_devs_implicit_plan(ctx, t):
+    """No Session column: one session, the same panel, its repos are the originals and nothing alerts."""
+    dv_env(ctx)
+    b = ctx.brain("dv14/ai-brain", simple())
+    rem = ctx.path("dv14/remotes/acme-api.git")
+    os.makedirs(rem)
+    ctx.git(rem, "init", "-q", "--bare", "-b", "main")
+    w = ctx.path("dv14/projects/acme-api")
+    os.makedirs(w)
+    ctx.git(w, "init", "-q", "-b", "main")
+    ctx.write("dv14/projects/acme-api/a.txt", "x\n")
+    ctx.git(w, "add", ".")
+    ctx.git(w, "commit", "-q", "-m", "init")
+    ctx.git(w, "remote", "add", "origin", rem)
+    ctx.git(w, "push", "-q", "-u", "origin", "main")
+    ctx.git(w, "remote", "set-head", "origin", "main")
+    ctx.git(w, "checkout", "-q", "-b", "wip")
+    ctx.write("dv14/projects/acme-api/a.txt", "edited\n")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.eq(r.rc, 0, "exit " + r.err[:80])
+    t.ok(not any(x.startswith("ALERT") for x in r.lines), "no ALERT in an implicit plan")
+    t.eq(r.lines[0], "DEVS 1 · implicit plan", "header")
+    blk = [x for x in r.lines if x.startswith("[") or x.startswith("  acme-api: wip")]
+    t.has(blk[0], "W2 🔄 phase a", "one session block")
+    t.has(blk[1], "  acme-api: wip · 1 uncommitted", "its repo is read at the root")
+    t.has(dv_orig(r, "acme-api"), "in use by", "the original is in use")
+
+
+def case_devs_same_panel_from_any_cwd(ctx, t):
+    """The project root, a dev folder and the planner folder print the same bytes, in text and in JSON."""
+    b, proj = dv_world(ctx, "dv15")
+    os.makedirs(f"{proj}/Acme-Planner")
+    dg = dv_digest(ctx)
+    ctx.git(f"{proj}/acme-api", "checkout", "-q", "-b", "hack")
+    outs = {c: dv_run(ctx, b, dg, cwd=cwd) for c, cwd in (("root", ctx.path("dv15")), ("dev", f"{proj}/Acme-Quoter/acme-api"),
+                                                           ("planner", f"{proj}/Acme-Planner"))}
+    t.eq(outs["root"].rc, 0, "exit")
+    t.ok(len(outs["root"].lines) > 8, "a real panel")
+    t.eq(outs["dev"].out, outs["root"].out, "from a dev folder")
+    t.eq(outs["planner"].out, outs["root"].out, "from the planner folder")
+    j = {c: dv_run(ctx, b, dg, "--json", cwd=cwd).out for c, cwd in (("root", ctx.path("dv15")), ("dev", f"{proj}/Acme-Quoter"))}
+    t.eq(j["dev"], j["root"], "json from a dev folder")
+
+
+def tree_state(root):
+    """{relative path: sha256, or (sha256, mtime_ns) for git index files}: any byte or any file the panel writes shows."""
+    out = {}
+    for d, dirs, files in os.walk(root):
+        for f in files + [x for x in dirs if os.path.islink(os.path.join(d, x))]:
+            p = os.path.join(d, f)
+            try:
+                with open(p, "rb") as fh:
+                    h = hashlib.sha256(fh.read()).hexdigest()
+            except OSError:
+                h = "unreadable"
+            out[os.path.relpath(p, root)] = (h, os.stat(p).st_mtime_ns) if f.startswith("index") else h
+        for x in dirs:
+            out.setdefault(os.path.relpath(os.path.join(d, x), root) + "/", "dir")
+    return out
+
+
+def case_devs_writes_nothing(ctx, t):
+    """The panel changes no byte of the fixture, index files and their mtimes included, and leaves no lock or new file behind, even on
+    clones whose index is stat-stale (the case where a plain `git status` rewrites it)."""
+    b, proj = dv_world(ctx, "dv16")
+    dv_fake(ctx, "glab", "echo '[]'")
+    dg = dv_digest(ctx)
+    stale = [f"{proj}/Acme-Base/acme-api", f"{proj}/Acme-Quoter/acme-api", f"{proj}/acme-api", f"{proj}/acme-lib"]
+    for repo in stale:  # same content, newer mtime: `git status` would refresh and rewrite the index
+        with open(f"{repo}/a.txt", encoding="utf-8") as fh:
+            body = fh.read()
+        os.utime(f"{repo}/a.txt", (int(DV_NOW), int(DV_NOW)))
+        with open(f"{repo}/a.txt", "w", encoding="utf-8") as fh:
+            fh.write(body)
+    ctx.write("dv16/projects/Acme-Quoter/acme-api/new.txt", "untracked\n")
+    spare = f"{proj}/Acme-Base/acme-web"  # the control: a plain git status does rewrite a stale index
+    with open(f"{spare}/a.txt", encoding="utf-8") as fh:
+        body = fh.read()
+    os.utime(f"{spare}/a.txt", (int(DV_NOW), int(DV_NOW)))
+    with open(f"{spare}/a.txt", "w", encoding="utf-8") as fh:
+        fh.write(body)
+    before = tree_state(ctx.root)
+    r = dv_run(ctx, b, dg)
+    r2 = dv_run(ctx, b, dg, "--json")
+    after = tree_state(ctx.root)
+    t.eq((r.rc, r2.rc), (0, 0), "exit")
+    t.eq(sorted(set(after) ^ set(before)), [], "no file or folder added or removed")
+    t.eq([k for k in before if before[k] != after.get(k)], [], "no byte or index mtime changed")
+    idx = os.path.relpath(f"{spare}/.git/index", ctx.root)
+    ctx.git(spare, "status", "--porcelain")
+    t.ok(tree_state(ctx.root)[idx] != before[idx], "control: a plain git status does rewrite a stale index")
+
+
+def case_devs_flags(ctx, t):
+    """--devs refuses --entry and --prompt (64); --no-git reads no repo and skips the forge."""
+    b, proj = dv_world(ctx, "dv17")
+    dg = dv_digest(ctx)
+    t.eq(dv_run(ctx, b, dg, "--entry").rc, 64, "--devs --entry")
+    t.eq(dv_run(ctx, b, dg, "--prompt").rc, 64, "--devs --prompt")
+    dv_fake(ctx, "glab", "touch " + ctx.path("forge-was-called") + "; echo '[]'")
+    r = dv_run(ctx, b, dg, "--no-git")
+    t.eq(r.rc, 0, "--no-git exit")
+    t.has(r.lines[0], "git: off", "git: off")
+    t.has(dv_block(r, "Acme-Base")[1], "acme-api: git off", "no repo is read")
+    t.ok(not os.path.exists(ctx.path("forge-was-called")), "no forge call with --no-git")
+    t.ok("ORIGINALS" not in r.lines, "no originals row without git")
+
+
+def case_devs_json(ctx, t):
+    """--json carries the same facts: devs, originals, alerts and the text."""
+    b, proj = dv_world(ctx, "dv18")
+    ctx.git(f"{proj}/acme-web", "checkout", "-q", "-b", "hack")
+    j = dv_run(ctx, b, dv_digest(ctx), "--json").data or {}
+    t.eq([d["session"] for d in j.get("devs") or []], ["Acme-Base", "Acme-Quoter", "Acme-Docs"], "devs in plan order")
+    t.eq(j.get("alerts"), ["ALERT acme-web: on hack, default is main"], "alerts")
+    t.eq({o["name"]: bool(o["alert"]) for o in j.get("originals") or []}, {"acme-api": False, "acme-web": True, "acme-lib": False}, "originals")
+    t.eq(dig(j, "devs", 0, "repos", 0, "branch"), "main", "repo branch")
+    t.ok(isinstance(j.get("text"), list) and j["text"][-1] == "DIGEST: ok", "text")
+
+
+def case_devs_without_siblings(ctx, t):
+    """A digest with no session_plan.py beside it says the panel is unavailable instead of failing."""
+    b, proj = dv_world(ctx, "dv19")
+    r = ctx.run(b, "--devs", digest=ctx.digest_copy("solo"))
+    t.eq(r.rc, 1, "exit")
+    t.eq(r.lines[0][:17], "DEVS unavailable ", "unavailable")
+    t.eq(r.lines[-1], "DIGEST: partial(devs)", "last line")
+
+
+def case_devs_subject_cut_to_fit(ctx, t):
+    """A long last-commit subject is cut with an ellipsis so that the line fits --width."""
+    b, proj = dv_world(ctx, "dv20")
+    dv_commit(ctx, f"{proj}/Acme-Quoter/acme-api", "q.txt", "an exceedingly long subject " * 8)
+    r = dv_run(ctx, b, dv_digest(ctx), "--width", "100")
+    ln = dv_block(r, "Acme-Quoter")[1]
+    t.ok(len(ln) <= 100 and ln.endswith('…"'), f"cut to fit: {len(ln)} {ln[-12:]!r}")
+    t.ok(all(len(x) <= 100 for x in r.lines), "every line within --width")
+
+
+def case_devs_hidden_and_untracked_changes_count(ctx, t):
+    """Uncommitted = `git status` with every untracked file whatever the config says, plus tracked files whose content differs from the
+    index behind an assume-unchanged / skip-worktree flag. In an original any of them is an ALERT; in a dev repo they are counted."""
+    b, proj = dv_world(ctx, "dv21")
+    web, lib, api = f"{proj}/acme-web", f"{proj}/acme-lib", f"{proj}/acme-api"
+    ctx.git(web, "config", "status.showUntrackedFiles", "no")
+    ctx.write("dv21/projects/acme-web/new.txt", "untracked\n")
+    ctx.write("dv21/projects/acme-lib/a.txt", "edited\n")
+    ctx.git(lib, "update-index", "--assume-unchanged", "a.txt")
+    ctx.write("dv21/projects/acme-api/a.txt", "edited\n")
+    ctx.git(api, "update-index", "--skip-worktree", "a.txt")
+    d = f"{proj}/Acme-Base/acme-api"
+    ctx.git(d, "config", "status.showUntrackedFiles", "no")
+    ctx.write("dv21/projects/Acme-Base/acme-api/new.txt", "untracked\n")
+    ctx.write("dv21/projects/Acme-Base/acme-api/a.txt", "edited\n")
+    ctx.git(d, "update-index", "--assume-unchanged", "a.txt")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.eq([x for x in r.lines if x.startswith("ALERT")],
+         ["ALERT acme-api: dirty 1 (1 hidden from git status)", "ALERT acme-lib: dirty 1 (1 hidden from git status)", "ALERT acme-web: dirty 1"],
+         "hidden and config-hidden changes alert")
+    t.has(dv_block(r, "Acme-Base")[1], "  acme-api: main · 2 uncommitted · ", "a dev repo counts both")
+    t.has(dv_orig(r, "acme-web"), "dirty 1", "the row says dirty")
+    t.ok("clean" not in dv_orig(r, "acme-lib"), "an original with a flagged file never reads clean")
+    j = dv_run(ctx, b, dv_digest(ctx), "--json").data or {}
+    t.eq(dig(j, "devs", 0, "repos", 0, "dirty"), 2, "json dirty of the dev repo")
+
+
+def case_devs_original_that_cannot_be_compared_is_an_alert(ctx, t):
+    """No origin/<default> (the ref is gone), no commits, or no default branch at all: an ALERT that says which, never `origin/None`."""
+    b, proj = dv_world(ctx, "dv22")
+    ctx.git(f"{proj}/acme-api", "update-ref", "-d", "refs/remotes/origin/main")
+    ctx.git(f"{proj}/acme-api", "remote", "set-head", "origin", "-d")
+    shutil.rmtree(f"{proj}/acme-web/.git")
+    ctx.git(f"{proj}/acme-web", "init", "-q", "-b", "main")
+    ctx.write("dv22/projects/acme-web/a.txt", "x\n")
+    ctx.git(f"{proj}/acme-lib", "checkout", "-q", "-b", "work")
+    ctx.git(f"{proj}/acme-lib", "branch", "-D", "main")
+    ctx.git(f"{proj}/acme-lib", "remote", "remove", "origin")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.eq([x for x in r.lines if x.startswith("ALERT")],
+         ["ALERT acme-api: no origin/main, cannot compare", "ALERT acme-lib: no default branch found, cannot compare with origin",
+          "ALERT acme-web: no commits, nothing to compare with origin · dirty 1"], "one reason each")
+    t.ok("None" not in r.out, "no None in the panel")
+    t.has(dv_orig(r, "acme-api"), "no origin/main", "row")
+    t.has(dv_orig(r, "acme-web"), "no commits", "row without commits")
+    t.has(dv_orig(r, "acme-lib"), "no default branch", "row without default branch")
+
+
+def case_devs_stashes_and_old_local_branches_are_information(ctx, t):
+    """An original keeps stashes and old local branches with commits on no remote for months: shown on its row, never an ALERT."""
+    b, proj = dv_world(ctx, "dv23")
+    w = f"{proj}/acme-api"
+    for br in ("old/a", "old/b"):
+        ctx.git(w, "checkout", "-q", "-b", br)
+        dv_commit(ctx, w, "o.txt", br)
+    ctx.git(w, "checkout", "-q", "main")
+    ctx.git(w, "checkout", "-q", "-b", "pushed")
+    dv_commit(ctx, w, "p.txt", "pushed work")
+    ctx.git(w, "push", "-q", "origin", "pushed")
+    ctx.git(w, "checkout", "-q", "main")
+    ctx.write("dv23/projects/acme-api/a.txt", "stashed\n")
+    ctx.git(w, "stash", "-q")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.ok(not any(x.startswith("ALERT") for x in r.lines), "stashes and local branches are no ALERT")
+    row = dv_orig(r, "acme-api")
+    t.has(row, " · stash 1 · 2 local branches with commits on no remote (newest 2d)", "the row says so")
+    t.has(row, "main · clean · equal to origin/main", "and still the position")
+    t.ok("local branch" not in dv_orig(r, "acme-web"), "a plain original has no such part")
+    one = f"{proj}/acme-lib"
+    ctx.git(one, "checkout", "-q", "-b", "solo")
+    dv_commit(ctx, one, "s.txt", "solo")
+    ctx.git(one, "checkout", "-q", "main")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.has(dv_orig(r, "acme-lib"), "1 local branch with commits on no remote (newest 2d)", "singular")
+    j = dv_run(ctx, b, dv_digest(ctx), "--json").data or {}
+    t.eq({o["name"]: o["info"] for o in j.get("originals") or []}["acme-api"], ["stash 1", "2 local branches with commits on no remote (newest 2d)"],
+         "json info")
+
+
+def case_devs_local_path_remotes_are_skipped_silently(ctx, t):
+    """A remote that is a local path (or has no host) is not asked through glab: no call, no `not checked` line. Hosted remotes still are."""
+    b, proj = dv_world(ctx, "dv24")
+    log = ctx.path("forge-calls.log")
+    dv_fake(ctx, "glab", 'echo "$*" >> ' + log + "; echo '[]'")
+    local = f"{proj}/Acme-Base/acme-api"
+    ctx.git(local, "checkout", "-q", "-b", "feat/local")
+    ctx.git(local, "remote", "set-url", "origin", ctx.path("dv24/remotes/acme-api.git"))
+    hosted = f"{proj}/Acme-Base/acme-web"
+    ctx.git(hosted, "checkout", "-q", "-b", "feat/hosted")
+    nohost = f"{proj}/Acme-Quoter/acme-api"
+    ctx.git(nohost, "checkout", "-q", "-b", "feat/nohost")
+    ctx.git(nohost, "remote", "set-url", "origin", "file://" + ctx.path("dv24/remotes/acme-api.git"))
+    r = dv_run(ctx, b, dv_digest(ctx))
+    calls = open(log, encoding="utf-8").read().splitlines() if os.path.exists(log) else []
+    t.eq(len(calls), 1, f"only the hosted remote is asked: {calls}")
+    t.has(calls[0] if calls else "", "feat/hosted", "which branch was asked")
+    t.ok(not any(x.startswith("MR:") for x in r.lines), "no `not checked` line")
+    t.ok(" MR " not in dv_block(r, "Acme-Base")[1] and " MR " not in dv_block(r, "Acme-Quoter")[1], "no MR field for the skipped ones")
+    t.has(dv_block(r, "Acme-Base")[2], "feat/hosted · 0 uncommitted · 0 unpushed (no upstream) · MR none · ", "the hosted one is asked")
+    dv_fake(ctx, "glab", "echo 'not json'")
+    ctx.git(hosted, "remote", "set-url", "origin", ctx.path("dv24/remotes/acme-web.git"))
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.ok(not any(x.startswith("MR:") for x in r.lines), "with every remote local the forge is never asked, so nothing fails")
+    t.eq(remote_hosts(), [None, None, "git.example.com", "github.com", "gitlab.example.com", None, None],
+         "remote_host: paths and file:// have no host")
+
+
+def remote_hosts():
+    """status_digest.remote_host on a spread of urls (the module is loaded from the template folder)."""
+    spec = importlib.util.spec_from_file_location("sd_under_test", os.path.join(HERE, "status_digest.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return [mod.remote_host(u) for u in ("/srv/git/a.git", "../remotes/a.git", "https://user@git.example.com:8443/a/b.git", "git@github.com:a/b.git",
+                                         "ssh://git@gitlab.example.com/a/b.git", "file:///srv/a.git", "remotes/a.git")]
+
+
+def case_devs_no_mr_lookup_on_the_default_branch_and_no_fork_prs(ctx, t):
+    """A repo on its default branch is never looked up; for GitHub a pull request from a fork with the same branch name is ignored."""
+    b, proj = dv_world(ctx, "dv25")
+    log = ctx.path("gh-calls.log")
+    fork, own = '{"number":9,"state":"OPEN","isCrossRepository":true}', '{"number":4,"state":"MERGED","isCrossRepository":false}'
+    dv_fake(ctx, "gh", 'echo "$*" >> ' + log + '; case "$*" in *"--head feat/g"*) echo \'[' + fork + "," + own + "]';; *\"--head feat/f\"*) echo '[" +
+            fork + "]';; *) echo '[]';; esac")
+    dv_fake(ctx, "glab", 'echo "glab $*" >> ' + log + "; echo '[]'")  # the other forge: repos on main would reach it
+    for repo, br in (("acme-api", "feat/g"), ("acme-web", "feat/f")):
+        w = f"{proj}/Acme-Base/{repo}"
+        ctx.git(w, "checkout", "-q", "-b", br)
+        ctx.git(w, "config", f"url.{ctx.path('dv25/remotes/' + repo + '.git')}.insteadOf", f"https://github.com/acme/{repo}.git")
+        ctx.git(w, "remote", "set-url", "origin", f"https://github.com/acme/{repo}.git")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    calls = open(log, encoding="utf-8").read().splitlines()
+    t.eq(len(calls), 2, f"two feature branches asked, main never: {calls}")
+    t.ok(all("--limit 30" in x and "isCrossRepository" in x for x in calls), "enough results, with the fork flag")
+    t.has(dv_block(r, "Acme-Base")[1], "feat/g · 0 uncommitted · 0 unpushed (no upstream) · MR #4 merged · ", "the fork's #9 is skipped, #4 shows")
+    t.has(dv_block(r, "Acme-Base")[2], "feat/f · 0 uncommitted · 0 unpushed (no upstream) · MR none · ", "only a fork's PR: none")
+    t.ok(" MR " not in dv_block(r, "Acme-Quoter")[1], "a repo on main has no MR part")
+
+
+def case_devs_handoff_is_found_by_its_wave_phase_name(ctx, t):
+    """The handoff of a dev is the newest `<Wave>-<nn>-<phase>.md` of its waves; a file named `handoff-<date>-<wave>-<phase>.md` matches no
+    wave of the map, so a dev with only those reads `no handoff`: a fixture's file name, not a defect of the panel."""
+    b, proj = dv_world(ctx, "dv26")
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.has(dv_block(r, "Acme-Base")[0], "handoff W1-01-d ", "a well-named handoff shows")
+    hd = os.path.join(b, "handoffs")
+    for n in sorted(os.listdir(hd)):
+        os.rename(os.path.join(hd, n), os.path.join(hd, "handoff-20260103-" + n))
+    r = dv_run(ctx, b, dv_digest(ctx))
+    t.ok(all(x.endswith("no handoff") for x in r.lines if x.startswith("[")), "date-prefixed names count as no handoff")
+
+
 CASES = [
     ("en_template_exact", case_en_template_exact),
     ("es_aliases", case_es_aliases),
@@ -2216,6 +2871,34 @@ CASES = [
     ("planner_old_brain_unchanged", case_planner_old_brain_unchanged),
     ("planner_plan_line_out_of_date", case_planner_plan_line_out_of_date),
     ("planner_hostile_row", case_planner_hostile_row),
+    ("session_model_planner_at_the_project_root", case_session_model_planner_at_the_project_root),
+    ("session_model_legacy_planner_unchanged", case_session_model_legacy_planner_unchanged),
+    ("devs_two_devs_different_states", case_devs_two_devs_different_states),
+    ("devs_no_upstream_counts_every_local_commit", case_devs_no_upstream_counts_every_local_commit),
+    ("devs_alerts_for_originals", case_devs_alerts_for_originals),
+    ("devs_behind_is_not_an_alert", case_devs_behind_is_not_an_alert),
+    ("devs_fetch_age", case_devs_fetch_age),
+    ("devs_missing_folder", case_devs_missing_folder),
+    ("devs_missing_repo", case_devs_missing_repo),
+    ("devs_broken_repo", case_devs_broken_repo),
+    ("devs_mr_found", case_devs_mr_found),
+    ("devs_mr_cli_absent", case_devs_mr_cli_absent),
+    ("devs_mr_not_logged_in_or_offline", case_devs_mr_not_logged_in_or_offline),
+    ("devs_mr_cli_hanging", case_devs_mr_cli_hanging),
+    ("devs_legacy_plan", case_devs_legacy_plan),
+    ("devs_implicit_plan", case_devs_implicit_plan),
+    ("devs_same_panel_from_any_cwd", case_devs_same_panel_from_any_cwd),
+    ("devs_writes_nothing", case_devs_writes_nothing),
+    ("devs_flags", case_devs_flags),
+    ("devs_json", case_devs_json),
+    ("devs_without_siblings", case_devs_without_siblings),
+    ("devs_subject_cut_to_fit", case_devs_subject_cut_to_fit),
+    ("devs_hidden_and_untracked_changes_count", case_devs_hidden_and_untracked_changes_count),
+    ("devs_original_that_cannot_be_compared_is_an_alert", case_devs_original_that_cannot_be_compared_is_an_alert),
+    ("devs_stashes_and_old_local_branches_are_information", case_devs_stashes_and_old_local_branches_are_information),
+    ("devs_local_path_remotes_are_skipped_silently", case_devs_local_path_remotes_are_skipped_silently),
+    ("devs_no_mr_lookup_on_the_default_branch_and_no_fork_prs", case_devs_no_mr_lookup_on_the_default_branch_and_no_fork_prs),
+    ("devs_handoff_is_found_by_its_wave_phase_name", case_devs_handoff_is_found_by_its_wave_phase_name),
 ]
 
 
@@ -2238,8 +2921,14 @@ def run_case(fn, digest, keep):
 
 
 MUTANTS = {"warn-threshold": (">= 2", ">= 99", "> 25", "> 9999"),
-           "planner-scope": ("== []", "== [0]", "\0", "\0"),
-           "plan-line": ("trim < 4", "trim < 0", "\0", "\0")}
+           "planner-scope": ("at_planner and", "not at_planner and", "\0", "\0"),
+           "plan-line": ("trim < 4", "trim < 0", "\0", "\0"),
+           "hidden-changes": ("len(hidden(path))", "0", "\0", "\0"),
+           "untracked-all": (", '--untracked-files=all'", "", "\0", "\0"),
+           "no-origin-alert": ("st['vs'] is None", "False", "\0", "\0"),
+           "default-branch-no-mr": ("!= states[p].get('default')", "!= None", "\0", "\0"),
+           "fork-prs": ("it.get('isCrossRepository')", "False", "\0", "\0"),
+           "local-remote": ("None if not host else 'gh'", "'gh'", "\0", "\0")}
 
 
 def mutation(digest, keep):
@@ -2251,6 +2940,10 @@ def mutation(digest, keep):
         idx = [i for i, x in enumerate(src) if x.rstrip().endswith("# MUTATION-KEY: " + name)]
         if len(idx) != 1:
             print(f"SURVIVED {name}: marker found {len(idx)} times")
+            bad += 1
+            continue
+        if a1 not in src[idx[0]]:  # a pattern that no longer matches would mutate nothing and survive for the wrong reason
+            print(f"SURVIVED {name}: pattern {a1!r} not on its line")
             bad += 1
             continue
         mut = list(src)

@@ -390,6 +390,154 @@ def table_dev_number_already_taken_takes_the_next_free_one(fx):
         need(row in out, '%r missing: %s' % (row, out))
 
 
+def session_model(fx, env_rows=None):
+    """0.29.0 session model: Dev1 leaves Workspace main (no dev is main), optionally with a Session environment table."""
+    p = os.path.join(fx.brain, 'execute.md')
+    text = open(p, encoding='utf-8').read().replace('| Acme-Dev1 | Base | acme-api, acme-web | main | acme |',
+                                                    '| Acme-Dev1 | Base | acme-api, acme-web | own | acme-dev1 |', 1)
+    if env_rows:
+        table = ('\n### Session environment\n\n| Session | Dev | Dev shift | Stack shift | Project id |\n|---|---|---|---|---|\n'
+                 + ''.join('| %s | %s | %s | %s | %s |\n' % r for r in env_rows))
+        text = text.replace('\n### Milestones', table + '\n### Milestones', 1)
+    open(p, 'w', encoding='utf-8').write(text)
+
+
+@case(STACK)
+def session_model_table_gives_dev1_the_first_free_shift(fx):
+    session_model(fx)
+    out = fx.run('--table')[1]
+    for row in ('| Acme-Dev1 | 1 | 100 | 1000 | acme-dev1 |', '| Acme-Dev2 | 2 | 200 | 2000 | acme-dev2 |', '| Acme-Dev3 | 3 | 300 | 3000 | acme-dev3 |'):
+        need(row in out, '%r missing: %s' % (row, out))
+    need('| 0 | 0 |' not in out, 'no session holds the base values: they belong to the original clones')
+
+
+@case(STACK)
+def session_model_table_keeps_the_rows_that_exist_and_never_renumbers(fx):
+    session_model(fx, [('Acme-Dev2', '2', '100', '1000', 'acme-quoter'), ('Acme-Dev3', '3', '400', '4000', 'acme-search')])
+    out = fx.run('--table')[1]
+    for row in ('| Acme-Dev2 | 2 | 100 | 1000 | acme-quoter |', '| Acme-Dev3 | 3 | 400 | 4000 | acme-search |',
+                '| Acme-Dev1 | 1 | 200 | 2000 | acme-dev1 |'):
+        need(row in out, '%r missing: %s' % (row, out))
+    need(out.index('Acme-Dev1') < out.index('Acme-Dev2'), 'rows follow the Sessions table order')
+    need(fx.run('--table')[1] == out, 'deterministic')
+
+
+@case(STACK)
+def legacy_table_is_unchanged_by_the_session_model_rules(fx):
+    out = fx.run('--table')[1]
+    need('| Acme-Dev1 | 1 | 0 | 0 | acme |' in out and '| Acme-Dev2 | 2 | 100 | 1000 | acme-dev2 |' in out, 'main keeps the base values: %s' % out)
+
+
+@case(STACK)
+def session_model_wave_goes_to_a_dev_and_measures_its_folder(fx):
+    session_model(fx, [('Acme-Dev1', '1', '100', '1000', 'acme-dev1'), ('Acme-Dev2', '2', '200', '2000', 'acme-dev2'),
+                       ('Acme-Dev3', '3', '300', '3000', 'acme-dev3')])
+    w = fx.census()['wave']
+    need(w and w['session'] == 'Acme-Dev1' and not any('no Workspace main' in n for n in w['notes']), 'the wave goes to the first dev: %s' % w)
+    dod = w['dod'][0]
+    need(dod == 'env-census --brain <docs_dir> --expect-zero --root %s' % os.path.join(fx.projects, 'Acme-Dev1'), 'DoD measures the dev folder: %s' % dod)
+    need(dod in fx.run('--wave')[1], 'the pasted text carries it')
+    # the dev folder: clones of the originals; --root must scan THEIR working tree, never the originals
+    for r in ('acme-api', 'acme-web'):
+        sh(fx.projects, 'git', 'clone', '-q', os.path.join(fx.projects, r), os.path.join(fx.projects, 'Acme-Dev1', r))
+    dev = os.path.join(fx.projects, 'Acme-Dev1')
+    base = fx.census()
+    here = fx.census('--root', dev)
+    need(here['repos'] == ['acme-api', 'acme-web'] and here['root'] == dev, 'the dev folder is the root: %s %s' % (here['repos'], here['root']))
+    need(here['hits'] == base['hits'] and [f['file'] for f in here['files']] == [f['file'] for f in base['files']], 'same content, same census')
+    login = os.path.join(dev, 'acme-web', 'e2e', 'login.spec.ts')  # an uncommitted edit in the dev's working tree only
+    open(login, 'w', encoding='utf-8').write("test('login', async ({ page }) => {\n  await page.goto(`http://localhost:${process.env.SESSION_WEB_PORT}/login`)\n})\n")
+    after = fx.census('--root', dev)
+    need(after['hits'] == base['hits'] - 1 and 'acme-web/e2e/login.spec.ts' not in [f['file'] for f in after['files']],
+         'the dev working tree is what is measured: %s vs %s' % (after['hits'], base['hits']))
+    need(fx.census()['hits'] == base['hits'] and fx.run('--expect-zero')[0] == 1, 'the originals are untouched and still count')
+    code, out, err = fx.run('--expect-zero', '--root', dev)
+    need(code == 1, 'the DoD command fails while hits remain in the dev folder: %s %s' % (code, err))
+
+
+@case(STACK)
+def session_model_a_row_with_a_zero_shift_is_not_kept_and_no_other_row_moves(fx):
+    session_model(fx, [('Acme-Dev2', '2', '0', '0', 'acme-quoter'), ('Acme-Dev3', '3', '400', '4000', 'acme-search')])
+    out = fx.run('--table')[1]
+    for row in ('| Acme-Dev1 | 1 | 100 | 1000 | acme-dev1 |', '| Acme-Dev2 | 2 | 200 | 2000 | acme-quoter |', '| Acme-Dev3 | 3 | 400 | 4000 | acme-search |'):
+        need(row in out, '%r missing: %s' % (row, out))
+    need('| 0 | 0 |' not in out, 'no session holds the base values: %s' % out)
+    session_model(fx, [('Acme-Dev2', '2', '100', '0', 'acme-quoter')])
+    out = fx.run('--table')[1]
+    need('| Acme-Dev2 | 2 | 100 | 0 |' not in out and '| 0 |' not in out.replace('| 0 | 0 |', ''), 'a 0 stack shift is not kept either: %s' % out)
+
+
+@case(STACK)
+def session_model_a_zero_shift_row_with_the_base_id_gets_its_own_project_id(fx):
+    """Re-shifting a 0/0 row must not leave it on the base project id (it would share containers and volumes with the originals)."""
+    session_model(fx, [('Acme-Dev1', '1', '0', '0', 'acme'), ('Acme-Dev2', '2', '0', '0', 'ACME'), ('Acme-Dev3', '3', '0', '0', 'acme-search')])
+    out = fx.run('--table')[1]
+    for row in ('| Acme-Dev1 | 1 | 100 | 1000 | acme-dev1 |', '| Acme-Dev2 | 2 | 200 | 2000 | acme-dev2 |', '| Acme-Dev3 | 3 | 300 | 3000 | acme-search |'):
+        need(row in out, '%r missing: %s' % (row, out))
+
+
+@case(STACK)
+def session_model_wave_skips_a_dev_with_no_repos(fx):
+    session_model(fx)
+    p = os.path.join(fx.brain, 'execute.md')
+    text = open(p, encoding='utf-8').read().replace('| Acme-Dev1 | Base | acme-api, acme-web | own | acme-dev1 |', '| Acme-Dev1 | Base | — | — | — |', 1)
+    open(p, 'w', encoding='utf-8').write(text)
+    w = fx.census()['wave']
+    need(w and w['session'] == 'Acme-Dev2', 'the wave goes to the first dev that has repos: %s' % (w and w['session']))
+
+
+@case(STACK)
+def session_model_a_new_row_skips_a_shift_pair_that_any_row_holds(fx):
+    """A held dev shift or a held stack shift each push the new row to the next free pair (the stack one alone too)."""
+    session_model(fx, [('Acme-Dev2', '2', '200', '1000', 'acme-quoter'), ('Acme-Dev3', '3', '500', '5000', 'acme-search')])
+    out = fx.run('--table')[1]
+    need('| Acme-Dev1 | 1 | 300 | 3000 | acme-dev1 |' in out, 'stack 1000 is held by another row, dev shift 200 too: %s' % out)
+    session_model(fx, [('Acme-Dev2', '2', '100', '2000', 'acme-quoter'), ('Acme-Dev3', '3', '500', '5000', 'acme-search')])
+    need('| Acme-Dev1 | 1 | 300 | 3000 | acme-dev1 |' in fx.run('--table')[1], 'dev shift 100 and stack 2000 are held')
+
+
+CLEAN = {'acme-api': {'src/a.ts': 'export const a = 1\n'}, 'acme-web': {'src/b.ts': 'export const b = 2\n'}}
+
+
+def dev_folder(fx, session, repos):
+    d = os.path.join(fx.projects, session)
+    for r in repos:
+        sh(fx.projects, 'git', 'clone', '-q', os.path.join(fx.projects, r), os.path.join(d, r))
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+@case(CLEAN)
+def expect_zero_fails_when_the_root_is_missing_or_holds_no_repo(fx):
+    for root in (os.path.join(fx.tmp, 'nowhere', 'projects'), os.path.join(fx.tmp, 'empty')):
+        os.makedirs(os.path.join(root, 'x'), exist_ok=True) if root.endswith('empty') else None
+        code, out, err = fx.run('--root', root, '--expect-zero')
+        lines = [l for l in (out + err).split('\n') if l.strip()]
+        need(code == 1 and any('expect-zero' in l and ('no repo' in l or 'not found' in l) for l in lines), '%s: exit %s %r' % (root, code, lines))
+        need(len([l for l in err.split('\n') if l.strip()]) == 1, 'one clear line on stderr: %r' % err)
+    need(fx.run('--root', os.path.join(fx.tmp, 'empty'))[0] == 0, 'without --expect-zero the census still prints')
+    need(fx.run('--root', os.path.join(fx.tmp, 'empty'), '--prompts', '--expect-zero')[0] == 1, '--prompts --expect-zero too')
+    need(fx.run('--expect-zero')[0] == 0, 'the originals with no hit pass')
+
+
+@case(CLEAN)
+def expect_zero_in_a_session_folder_needs_every_repo_of_that_session(fx):
+    session_model(fx)
+    dev = dev_folder(fx, 'Acme-Dev2', ['acme-api'])
+    code, out, err = fx.run('--root', dev, '--expect-zero')
+    need(code == 1 and 'acme-web' in err and 'Acme-Dev2' in err and 'acme-web' in err.split('Repos')[0], 'names the missing clone: %s %r' % (code, err))
+    dev_folder(fx, 'Acme-Dev2', ['acme-web'])
+    code, out, err = fx.run('--root', dev, '--expect-zero')
+    need(code == 0 and err.strip() == '', 'every repo of the session is there: %s %r' % (code, err))
+    need(fx.run('--root', dev)[0] == 0, 'without --expect-zero the partial folder is only measured')
+    dev3 = dev_folder(fx, 'Acme-Dev3', ['acme-api'])
+    sess = os.path.join(fx.brain, 'execute.md')
+    text = open(sess, encoding='utf-8').read()
+    open(sess, 'w', encoding='utf-8').write(text.replace('| Acme-Dev3 | Search | acme-api, acme-web |', '| Acme-Dev3 | Search | all |'))
+    code, out, err = fx.run('--root', dev3, '--expect-zero')
+    need(code == 1 and 'acme-web' in err, 'a Repos cell `all` means every original clone: %s %r' % (code, err))
+
+
 @case(STACK)
 def root_comes_from_session_plan(fx):
     other = os.path.join(fx.tmp, 'elsewhere', 'projects')

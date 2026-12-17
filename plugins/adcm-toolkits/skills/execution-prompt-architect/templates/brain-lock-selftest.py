@@ -339,6 +339,88 @@ def t_sync_never_overwrites_an_ignored_local_file(env):
     env.clean()
 
 
+def remote_force_add(env, name, text, ignore_line=None):
+    """The remote gains `name` (force-added when the brain ignores it); the brain ignores `ignore_line` first."""
+    if ignore_line:
+        env.write('.gitignore', ignore_line + '\n')
+        env.git('add', '.gitignore')
+        env.git('commit', '-q', '-m', 'ignore')
+        env.git('push', '-q')
+    o = env.other()
+    subprocess.run(['git', '-C', o, 'pull', '-q', '--ff-only'], env=ENV, check=True)
+    path = os.path.join(o, env.prefix, name)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(text)
+    for a in (['add', '-f', env.prefix + name], ['commit', '-q', '-m', 'add ' + name], ['push', '-q', 'origin', 'main']):
+        subprocess.run(['git', '-C', o] + a, env=ENV, check=True, capture_output=True)
+
+
+@case
+def t_sync_never_replaces_an_ignored_file_by_a_directory(env):
+    remote_force_add(env, 'd/x.md', 'remote\n', 'd')
+    env.write('d', 'another session, ignored\n')
+    code, out, err = env.run('sync')
+    need(code == 0 and 'behind:' in err and 'kept at' in err, '%s %s %s' % (code, out, err))
+    need(env.read('d') == b'another session, ignored\n' and os.path.isfile(os.path.join(env.brain, 'd')), 'an ignored file was replaced')
+    env.clean()
+
+
+@case
+def t_sync_never_replaces_an_ignored_symlink_by_a_directory(env):
+    remote_force_add(env, 'd/x.md', 'remote\n', 'd')
+    os.symlink('seed.md', os.path.join(env.brain, 'd'))
+    code, out, err = env.run('sync')
+    need(code == 0 and 'behind:' in err, '%s %s %s' % (code, out, err))
+    need(os.path.islink(os.path.join(env.brain, 'd')), 'an ignored symlink was replaced')
+    env.clean()
+
+
+@case
+def t_sync_a_tracked_file_replaced_by_a_directory_passes(env):
+    env.write('d', 'file\n')
+    env.top('add', '-A')
+    env.git('commit', '-q', '-m', 'd file')
+    env.git('push', '-q')
+    o = env.other()
+    og = lambda *a: subprocess.run(['git', '-C', o] + list(a), env=ENV, check=True, capture_output=True)
+    og('pull', '-q', '--ff-only')
+    og('rm', '-q', env.prefix + 'd')
+    os.makedirs(os.path.join(o, env.prefix, 'd'))
+    with open(os.path.join(o, env.prefix, 'd', 'x.md'), 'w', encoding='utf-8') as fh:
+        fh.write('x\n')
+    og('add', '-A')
+    og('commit', '-q', '-m', 'd becomes a directory')
+    og('push', '-q', 'origin', 'main')
+    code, out, err = env.run('sync')
+    need(code == 0 and 'behind:' not in err and os.path.isfile(os.path.join(env.brain, 'd', 'x.md')), '%s %s %s' % (code, out, err))
+    env.clean()
+
+
+@case
+def t_sync_race_upstream_moves_after_the_callers_check_keeps_the_ignored_file(env):
+    env.write('.gitignore', 'd\n')
+    env.git('add', '.gitignore')
+    env.git('commit', '-q', '-m', 'ignore')
+    env.git('push', '-q')
+    other = env.other()
+    subprocess.run(['git', '-C', other, 'pull', '-q', '--ff-only'], env=ENV, check=True)
+    hook = os.path.join(env.git_dir(), 'hooks', 'pre-push')
+    marker = os.path.join(env.root, 'raced')
+    with open(hook, 'w', encoding='utf-8') as fh:
+        fh.write('#!/bin/sh\nunset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX\n[ -f "%s" ] && exit 0\ntouch "%s"\n'
+                 'cd "%s" && git pull -q --ff-only && mkdir -p d && echo t > d/x.md && git add -f d/x.md && git commit -qm race && '
+                 'git push -q origin main\nexit 0\n' % (marker, marker, os.path.join(other, env.prefix)))
+    os.chmod(hook, 0o755)
+    env.write('d', 'another session, ignored\n')
+    env.write('a.md', 'a\n')
+    code, out, err = env.run('commit', '-m', 'add a', '--push', '--', 'a.md')
+    need(os.path.exists(marker), 'the race hook never ran')
+    need(env.read('d') == b'another session, ignored\n', 'the ignored file was replaced after the race: %s %s %s' % (code, out, err))
+    need('a.md' in env.remote_files() and 'd/x.md' in env.remote_files(), 'remote %r' % env.remote_files())
+    env.clean()
+
+
 @case
 def t_sync_real_conflict_restores_state(env):
     tip = env.remote_commit('seed.md', 'seed\nremote line\n')

@@ -32,11 +32,10 @@ layout. A brand-new client is registered the same day as a `directory` marketpla
     └── <project-b>/         ← own git repo — another engineering project
 ```
 
-**Session workspaces.** A session is one developer (`references/sessions.md`). The folder of the main clones is the **root**, declared by the
-`> **Root:**` line of `execute.md` §5 (default `projects/`). Each non-`main` session gets its own folder of FULL clones of ALL the project's
+**Session workspaces.** A session is one developer (`references/sessions.md`). The folder of the original clones is the **root**, declared by the
+`> **Root:**` line of `execute.md` §5 (default `projects/`). Every dev, Dev1 included, gets its own folder of FULL clones of ALL the project's
 repos plus its `.session-env`, `<root>/<Session>/<repo>/` (`<Session>` = `<Project>-Dev<N>`, e.g. `Acme-Dev2`; created by
-`session-workspace --create --apply`, never copied to a brain). The main clones stay in `<root>/<repo>/`; the `main` session (`<Project>-Dev1`) works in them. Every session OPENS at its root: `<root>/<Session>/` for an own
-session (never inside a repo), the project root (the nearest folder that holds both the brain and the workspace root (`~/acme` for `~/acme/ai/ai-brain` + `~/acme/projects`); when the common folder is the home directory or above it, or is the brain or the workspace root itself, the brain's parent) for `main`.
+`session-workspace --create --apply`, never copied to a brain). The original clones stay in `<root>/<repo>/`, on their default branch, for the owner's manual review: no dev works in them and, in an explicit plan, the guard denies every write to them (it finds them in a `projects/` folder or at the `> **Root:**` line; its limits are in `references/sessions.md` §13). Every dev OPENS at its root, `<root>/<Session>/` (never inside a repo). The planner is the main session: it opens at the project root (the nearest folder that holds both the brain and the workspace root (`~/acme` for `~/acme/ai/ai-brain` + `~/acme/projects`); when the common folder is the home directory or above it, or is the brain or the workspace root itself, the brain's parent), clones no code and keeps only its draft clone of the brain in `<root>/<Planner>/<brain>`. A 0.28 plan with a dev on Workspace `main` still works in the originals until it is moved (`references/sessions.md` §14).
 
 Some containers use a different grouping name (`p-engineering/`, `engineering/`) or —
 in single-app businesses — a directly-named repo at container level (e.g. `web/`).

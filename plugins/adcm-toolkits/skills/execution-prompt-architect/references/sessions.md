@@ -2,16 +2,23 @@
 
 Canonical reference for brains worked by several developers at once. Read on Step 4b, on 'planifica sesiones' / 'plan sessions', and
 whenever a wave prompt carries a `SESSION:` line. The scripts are `templates/session_plan.py`, `templates/env_census.py` and
-`templates/brain_lock.py` (copied to a brain) and `templates/session_workspace.py` (owner-run, NEVER copied to a brain). Their launchers
+`templates/brain_lock.py` (copied to a brain) and `templates/session_workspace.py` (NEVER copied to a brain; the owner runs `--create` and `--remove`, the sessions run the rest). Their launchers
 are `session-plan`, `env-census`, `brain-lock` and `session-workspace`; without the plugin, `python3 {{skill_dir}}/templates/<script>.py`.
+Since 0.29 the planner is the main session and every dev works in its own folder: §1 has the model, §12 the planner, §13 the originals and the `status-digest --devs` panel, §14 the move from 0.28.
 
 ## 1. Model
 
 - **Session** = one developer: an own machine folder with ALL the project's repos and an own local environment. Default name
-  `<Project>-Dev<N>`, devs counted from 1 (`^[A-Z][A-Za-z0-9]+-[A-Z][A-Za-z0-9]+$`, e.g. `Acme-Dev2`); the name is also its folder name and must not equal a main-clone
-  folder of the root. The `main` session works in the main clones and is Dev 1 (`<Project>-Dev1`), with shifts 0. `Repos` = all by default.
+  `<Project>-Dev<N>`, devs counted from 1 (`^[A-Z][A-Za-z0-9]+-[A-Z][A-Za-z0-9]+$`, e.g. `Acme-Dev2`); the name is also its folder name and must not equal an original
+  clone's folder under the root. Every dev, Dev1 included, works in `<root>/<Session>/<repo>/`. `Repos` = all by default.
   No session works on the brain alone any more: every session holds the code. A session runs its waves in series; sessions run in parallel, each wave with its
   own branch and MR. A "phase session" (one clean conversation per phase a–e) keeps its old meaning.
+- **The originals** = the clones directly under the root (`<root>/<repo>`). In an explicit plan they belong to the owner: they stay on their default branch, clean and equal
+  to `origin`, for the owner's manual review. No dev works in them and nothing writes to them (§13 says how the guard and the panel enforce it); the only things that touch
+  them are `git fetch` and `git pull --ff-only`, from the planner's `--refresh`.
+- **The planner is the main session.** It opens at the project root (the folder that holds the brain and the repos), sees everything (the originals, every dev's folder, the
+  shared brain, the project memory) and no longer clones code. It reads the shared brain and edits and publishes the plan from its draft clone of the brain,
+  `<root>/<Planner>/<brain>` (§12). It owns no wave and is not a dev.
 - **Assignment.** Waves go to a session by continuity (a wave goes where the wave it builds on went) and by load (the sessions' sums of
   `Duration (sessions)` per milestone stay balanced), never by repo or by type of work. Only real dependencies (a wave needs what another
   delivers) order sessions. Two sessions MAY touch the same files, migrations, lockfiles and CI/deploy config: §6 (rebase) absorbs it.
@@ -19,7 +26,10 @@ are `session-plan`, `env-census`, `brain-lock` and `session-workspace`; without 
   closes it (H1, H2, …). A milestone is reached when every wave of its stage is closed. Stage k starts where k-1 ends; its width is the
   longest session, summing `Duration (sessions)` (timeframe plan, default 1) of the session's waves in that stage.
 - **Implicit mode**: a wave map WITHOUT a `Session` column is one implicit session named after the project, no milestones, no SESSION lines;
-  everything behaves as before ("Renueva el brain" leaves a brain implicit).
+  everything behaves as before ("Renueva el brain" leaves a brain implicit). The single session works in the originals, as it always did, and nothing
+  of §13 applies to it.
+- **Legacy (0.28) plans**: an explicit plan with a dev on Workspace `main` keeps working as in 0.28.4, with one warning that says to move that dev to its own folder
+  (§14). Everything below describes the 0.29 model; each legacy difference is named where it matters.
 
 ## 2. Wave map, tables, `Root`, `Max sessions`
 
@@ -45,25 +55,26 @@ reemplaz) needs neither: it is reported in `H0`, is never stamped and blocks nob
 > **Env wave:** W2
 ### Sessions
 | Session | Repos | Workspace | Preview |
-| Acme-Dev1 | all | main | acme |
+| Acme-Planner | — | planner | — |
+| Acme-Dev1 | all | own | acme-dev1 |
 | Acme-Dev2 | all | own | acme-dev2 |
 ### Session environment
 | Session | Dev | Dev shift | Stack shift | Project id |
-| Acme-Dev1 | 1 | 0 | 0 | acme |
-| Acme-Dev2 | 2 | 100 | 1000 | acme-dev2 |
+| Acme-Dev1 | 1 | 100 | 1000 | acme-dev1 |
+| Acme-Dev2 | 2 | 200 | 2000 | acme-dev2 |
 ### Milestones
 | Milestone | Title | Exit |
 | H1 | Environment per session | W1, W2 merged |
 | H2 | Quotes live | W3, W4 merged |
 ```
 
-- `Root` is always written: the folder of the main clones, absolute or relative to the brain. Without it the scripts walk up to the nearest
+- `Root` is always written: the folder of the original clones, absolute or relative to the brain. Without it the scripts walk up to the nearest
   `projects/` folder (legacy brains).
 - `Max sessions` = how many developers. It caps the sessions ACTIVE (with an open wave) in one stage; above it, `session-plan` errors.
 - `Repos`: `all` (default; also an empty cell or `—`) = every git clone directly under the root, session folders skipped. A list is bare folder
   names (no path, no `.`/`..`); anything else is an error of `session-plan`.
-- `Workspace`: `own` (default) = `<root>/<Session>/<repo>/`; `main` = the session stays in the main clones `<root>/<repo>/`. At most ONE session
-  is `main`: on a re-plan it is the one holding waves already started (🔄), which never change clone.
+- `Workspace`: `own` (default) = `<root>/<Session>/<repo>/`, for every dev; `planner` = §12. `main` (a dev that stays in the originals `<root>/<repo>/`) is the 0.28 model:
+  it still parses, at most ONE session may be `main`, and `--check` warns to move it (§14). A plan with no `main` dev is the 0.29 model.
 - `Preview`: the session's `tailnet-preview` slug, one profile per session clone; two sessions never share one.
 - `Preview` and `Project id` are plain identifiers (letters, digits, dot, dash, underscore; the first a letter or digit), because `session-workspace --create`
   writes them to `.session-env`, which the shell sources (`. ../.session-env`). `session-plan --check` reports anything else as an error naming the
@@ -71,14 +82,17 @@ reemplaz) needs neither: it is reported in `H0`, is never stamped and blocks nob
 - `session-plan --check` rejects: unknown dependency, cycle, a dependency across sessions inside the same stage (it must point to an earlier
   milestone), a dependency on a later stage, a bad or duplicate session name, a session or milestone missing from its table, Session in §5 ≠
   `task.md`, more active sessions in a stage than `Max sessions`, a repeated `Preview`, more than one `main`, and the §8 environment errors.
-  Warnings: a listed repo with no main clone, a 🔄 wave on an `own` session, the §8 environment warnings.
+  Warnings: a listed repo with no original clone, a 🔄 wave on an `own` session, the §8 environment warnings; in the 0.29 model also a 🔄 wave whose SESSION line is
+  stamped at the project root ("still in the original clones … until its dev is moved", §14), an Env wave whose prompt runs `--expect-zero` without
+  `--root <root>/<Session>` of its own session, and a plan with no `planner` row (add `| <Project>-Planner | — | planner | — |`, one cell per column of the table; a table with a Goal column takes `Planning` after the name); in a 0.28 plan one
+  warning that Workspace `main` is the 0.28 model.
 
 ## 3. Planning the sessions
 
 The owner is asked ONE thing per run: how many devs (`Max sessions`) plus a title per milestone; never topics or goals per session. The main
-session proposes N devs and splits the pending waves by dependencies and load (§1 Assignment): a chain of dependent waves stays in one session
-where the load allows, and a dependency that crosses sessions closes an earlier milestone. Sessions are named `<Project>-Dev1` (main) to
-`<Project>-Dev<N>`. "Planifica sesiones" re-plans only the PENDING waves, never ✅ or started ones.
+session (the planner) proposes N devs and splits the pending waves by dependencies and load (§1 Assignment): a chain of dependent waves stays in one session
+where the load allows, and a dependency that crosses sessions closes an earlier milestone. Sessions are named `<Project>-Dev1` to
+`<Project>-Dev<N>`; the planner (the main session) proposes and plans them from the project root. "Planifica sesiones" re-plans only the PENDING waves, never ✅ or started ones.
 
 ## 4. The SESSION, ENV, REBASE and PLAN lines (`--stamp`)
 
@@ -87,7 +101,7 @@ where the load allows, and a dependency that crosses sessions closes an earlier 
 
 - 2nd line, every session: `SESSION: Acme-Dev2 · cwd ~/acme/projects/Acme-Dev2 · waits W1, W2`. `waits` = the wave's `Depends on` ∪ the
   previous wave of its own session, or `—`. The `cwd` is one per session, where it is opened: its root `<root>/<Session>` (the folder that holds its
-  clones, never a clone), the project root (the nearest folder that holds both the brain and the workspace root (`~/acme` for `~/acme/ai/ai-brain` + `~/acme/projects`); when the common folder is the home directory or above it, or is the brain or the workspace root itself, the brain's parent) for `main`, the brain for a session without repos. Repo commands use absolute
+  clones, never a clone) for every dev; in a 0.28 plan the project root (the nearest folder that holds both the brain and the workspace root (`~/acme` for `~/acme/ai/ai-brain` + `~/acme/projects`); when the common folder is the home directory or above it, or is the brain or the workspace root itself, the brain's parent) for `main`, the brain for a session without repos. Repo commands use absolute
   paths or `cd <repo>` from there; a prompt never starts with a bare `cd <clone>` as the session start. `session-plan --check` warns about a
   pending fence stamped with another cwd; `--stamp` rewrites it.
 - 3rd line, own sessions with an environment row: `ENV: ~/acme/projects/Acme-Dev2/.session-env · dev 2 · dev shift 100 · stack shift 1000`.
@@ -100,14 +114,15 @@ where the load allows, and a dependency that crosses sessions closes an earlier 
   0.28.0 stays valid after a re-stamp. A closed wave loses the line with the others.
 
 It also rewrites, inside those fences, the repo paths `<root>/<repo>` ↔ `<root>/<Session>/<repo>` to the wave's session (an unrecognised path
-is a warning). A 🔄 wave whose PLAN line is current keeps its text: when its paths would change, `--stamp` only warns that the prompt keeps the old ones until
+is a warning). In the 0.29 model a 🔄 wave whose SESSION line is stamped at the project root started in the originals (Dev1 under 0.28): `--stamp` leaves its SESSION, ENV and
+body as they are and only rewrites its PLAN line (its fp does not change), until its dev is moved (§14). A 🔄 wave whose PLAN line is current keeps its text: when its paths would change, `--stamp` only warns that the prompt keeps the old ones until
 it closes. In the planner's clone that wave also keeps its REBASE line, and its SESSION line when id and cwd are current and `waits` holds its deps plus at most one other wave of its
 own session (what a claim drops), so a claim alone does not block `--publish`; elsewhere both lines refresh, and ENV refreshes everywhere. It is idempotent, never stamps ✅ waves and removes its own SESSION, ENV and REBASE lines from the fences of waves that are now closed (the summary line counts them), runs under the brain lock, and refuses (exit 1) with errors, in implicit mode, or with
 an unclosed prompt fence (it names the line). It changes the §7 fingerprint, so the plan-audit seal is stale after it: run `--stamp` BEFORE
 Step 6b, so the audit runs after the stamp, and seal after: `plan-audit --seal` refuses an audit report older than the documents. After planning,
 the prompts page wave list must hold every open wave (`prompts-regen` warns about the ones it lacks).
 
-Prompts of own sessions use the session variables, never fixed values of the main clone: ports, URLs, paths and container names come from
+Prompts of own sessions use the session variables, never fixed values of the original clones: ports, URLs, paths and container names come from
 the `ENV:` line and `.session-env` (`SESSION_DEV_SHIFT`, `SESSION_STACK_SHIFT`, `SESSION_PROJECT_ID`, …), in the standard forms
 `$((<base port> + SESSION_DEV_SHIFT))`, `$((<base port> + SESSION_STACK_SHIFT))` and `${SESSION_PROJECT_ID}`. Step 6b finds the exceptions with
 `env-census --brain <docs_dir> --prompts`.
@@ -117,12 +132,13 @@ the `ENV:` line and `.session-env` (`SESSION_DEV_SHIFT`, `SESSION_STACK_SHIFT`, 
 A wave starts when every wave in its `Depends on` is merged AND the previous wave of its own session is merged; a wave already started (🔄) waits only
 for its dependencies, never for the previous wave of its session. Other sessions' open MRs never
 block; there is at most one open MR per session. Claude never merges: the merge is DoD-human. Phase a step 0b stops (⛔) when `pwd` is outside
-the `cwd` of its SESSION line (own: `<root>/<Session>/`; `main`: the project root). `status-digest --brain <docs_dir> --session <S>` lists the waves
+the `cwd` of its SESSION line (`<root>/<Session>/`; a 0.28 `main` dev or a wave started under 0.28 in the originals: the project root). `status-digest --brain <docs_dir> --session <S>` lists the waves
 ready. Without a Session column (one implicit session) the old rule holds: wave N+1 starts after MR N is merged.
 
 A session CLAIMS its wave when it starts it. Phase a, after the BRAIN SYNC line and steps 0 (the seal gate) and 0b (the SESSION pwd check) and before any work, runs
 `session-plan --brain <docs_dir> --claim <Wave> --plan <fp>` (`<fp>` from the prompt's own PLAN line; `--session <S>` only when the cwd does not
-name the session, inferred as `status-digest` infers it). Under the brain lock it syncs, checks, flips ☐ → 🔄 in the Status cell of the wave map
+name the session, inferred as `status-digest` infers it: in the 0.29 model a dev is inferred only from inside its own `<root>/<Session>/` folder; from anywhere else under the
+project root (the root itself, `projects/`, an original, the brain, the planner's folder) nothing is inferred, not even with a single dev, and the claim exits 6 asking for `--session`). Under the brain lock it syncs, checks, flips ☐ → 🔄 in the Status cell of the wave map
 (`task.md` and `execute.md` §5, wherever the doc-sync flips it) and commits and pushes just its flip in those two files (the commit holds the text of each file at HEAD plus the flip, built in a temporary index, so another session's half-done hunk in the same file is never published; it stays in the working tree byte for byte, and staged if it was staged; a wave whose row or prompt is not in HEAD yet is refused, ONE line saying to commit the plan with `brain-lock commit --push` first), so the planner of a later session sees
 the wave as taken, and a prompt copied before a re-plan refuses to start. The checks run a second time against the synced tree just before the push
 (brain-lock `--verify`): a re-plan that landed in between fails the claim and the flip is undone by the inverse edit, never by a checkout, so another
@@ -161,30 +177,35 @@ push option that asks the forge to merge or a `<src>:<protected>` refspec. So th
 never on main), the push names no refspec, and the branch never takes `git pull origin <base>` (that merges). Claude still never merges: the
 rebase only replays the wave's own commits on top of what the Reviewer merged.
 
-## 7. `session-workspace` (owner-run, `!` in a session)
+## 7. `session-workspace` (`--create` and `--remove` clone and delete: the owner runs them with `!`; the move of §14 is run by the sessions)
 
-`session-workspace --brain <docs_dir> --session NAME (--create | --status | --remove | --repair | --refresh) [--apply] [--module M] [--root DIR] [--memory-from DIR]`. Without `--apply` it
-only prints the plan. Exit codes: 0 ok · 1 error or refusal · 64 usage · 75 brain lock timeout. An unknown session, an implicit plan or a plan
-with errors exit 1. The dry run prints the plan and marks `would refuse` on any problem `--apply` would stop on (the exit is 1 after the plan).
+`session-workspace --brain <docs_dir> --session NAME (--create | --status | --remove | --repair | --refresh) [--apply] [--module M] [--root DIR] [--memory-from DIR]`, plus
+`--migrate` and `--return-originals` for the move of §14. Without `--apply` it only prints the plan (`--refresh` acts at once). Exit codes: 0 ok · 1 error or refusal · 64 usage · 75 brain lock timeout. An unknown session, an implicit plan or a plan
+with errors exit 1. The `--create` dry run prints the plan and marks `would refuse` on any problem `--apply` would stop on (the exit is 1 after the plan); `--migrate` instead prints `refused: <repo>: <what>` lines (exit 1, nothing changed).
 
-- `--create` (per repo): a FULL clone (not a worktree) of the main clone's origin URL (fallback: local clone + `remote set-url`); copies local
-  `user.name`/`user.email`, `core.hooksPath` and the `pre-push` hook (the main clone must have an executable one, else exit 1 before anything
+- `--create` (per repo): a FULL clone (not a worktree) of the original clone's origin URL (fallback: local clone + `remote set-url`); copies local
+  `user.name`/`user.email`, `core.hooksPath` and the `pre-push` hook (the original clone must have an executable one, else exit 1 before anything
   is created); mirrors the `ai-brain` symlink one level deeper (computed with `os.path.relpath`: `../../ai/ai-brain` becomes `../../../ai/ai-brain`) and checks it is git-ignored; copies
   `.claude/settings.local.json` and untracked top-level `.env*` files without printing them; upserts the README row
   `| projects/<S>/ | Workspace de sesión (<repos>) | por clone |` (English tables: under `| Folder |`) and commits it with `brain-lock commit --push`.
   After the clones it writes `<root>/<Session>/.session-env` (`SESSION_NAME`, `SESSION_DEV`, `SESSION_DEV_SHIFT`, `SESSION_STACK_SHIFT`,
   `SESSION_PROJECT_ID`, `SESSION_PREVIEW`, from the §8 table) and `SESSION-ENV.md` beside it (how this dev starts an own stack); both sit
   outside every repo; no environment row → a warning, no file. It never starts containers. Idempotent. It exits 1 when a session clone ends
-  with no executable pre-push or an identity different from the main clone's; nothing is undone: fix it there and repeat. A `main` session
-  creates nothing.
+  with no executable pre-push or an identity different from the original clone's; nothing is undone: fix it there and repeat. A 0.28 `main` session
+  creates nothing. For the planner, `--create` clones only the brain (see the planner paragraph below).
 - `--status`: per repo, branch, dirty, ahead/behind, hook, identity and symlink, the root memory link, plus the `.session-env` state; a clone that still
   carries its own `autoMemoryDirectory` is flagged `legacy memory link (run --repair)`; exit 1 if a clone is missing.
 - `--repair` (existing workspaces, 0.27.0): dry run by default, `--apply` writes; never clones a code repo and never touches the brain. On a planner it also removes
   an `env` key from the clones' settings and re-clones a missing brain clone with the checks of `--create` (a refusal changes nothing). It strips the per-clone
   `autoMemoryDirectory` keys (that key only), sets the root link, refreshes `.session-env` and `SESSION-ENV.md`; idempotent.
-- `--remove` refuses on a dirty tree, commits on no remote, stashes, a branch without upstream or with unpushed commits, a symlinked folder, or
-  an entry that is not one of the session's repos. Git-ignored content never blocks: it is listed and goes with the folder. Otherwise it deletes
-  only `<root>/<Session>/` (with its `.session-env`, `SESSION-ENV.md` and the root `.claude/`) and the README row.
+- `--remove` refuses on a dirty tree, work hidden from `git status` (for example a file marked assume-unchanged), commits on no remote, commits held only by a custom ref
+  (a branch, `refs/keep/*`, a local tag), stashes, a branch without upstream or with unpushed commits, git-ignored content that is not in a folder recognised by name as dependencies, caches or build output (`node_modules`, `.venv`, `dist`, `build`, `__pycache__` ...:
+  only the name is judged, never the files inside, so the dry run lists each such folder with its number of files, `dist (3 files)`, and a hand-written file in one is yours
+  to notice; the refusal names the rest), a symlinked folder, or an entry that is not one of the session's repos. Otherwise it deletes only `<root>/<Session>/` (with its `.session-env`, `SESSION-ENV.md` and the root `.claude/`) and the README row.
+  This stricter check reaches 0.28 plans too.
+- Planner (§12): `--create` clones only the brain; `--refresh` fast-forwards the clean originals and syncs the brain clone; `--status` prints one line per original;
+  `--repair` lists old 0.28 code clones as `safe to delete` or `NOT safe to delete: <why>` and deletes nothing.
+- `--migrate --session <Dev>` (dry run) and `--apply`, then `--return-originals` (dry run, no `--session`) and `--apply`: moving a dev out of the originals, §14. `--migrate` refuses (exit 1, nothing changed) on an uncommitted change (untracked and hidden ones too), a merge, rebase or similar operation in progress, a stash, a detached HEAD, a current branch `origin` lacks or commits of it that `origin` does not have (the dev folder is cloned from `origin`; another remote does not count); other local branches are listed and stay. `--return-originals` switches an original to its default branch only when it is clean, nothing is in progress and the commits of its current branch are on `origin`; a stash or an old branch is information. Neither command, nor `--refresh`, ever overwrites a git-ignored file you wrote: see "When `--return-originals` skips".
 
 **Project memory.** Claude Code keys a project's memory by the folder the session starts in, so the session starts at its root `<root>/<Session>/`
 and ONE `autoMemoryDirectory` (absolute path) lives in `<root>/<Session>/.claude/settings.local.json`; no clone carries the key (`--create` and
@@ -202,22 +223,28 @@ session shift. The census measures that; the table assigns the shifts.
 - `Root:` is always written (§2). With `Max sessions` above 1, run `env-census --brain <docs_dir>` and paste its `> **Env census:**` line
   (`<hits> hits · <files> files · stack <supabase|compose|none> · <YYYY-MM-DD>`) in §5, then paste `env-census --brain <docs_dir> --table`
   (the `### Session environment` table) under the Sessions table.
-- Default rule (what `--table` prints): `Dev` is the dev's own number (the one in its session name). The main session (Dev 1) has both
-  shifts 0 and the base project id; own sessions take k = 1, 2, … in Sessions-table order: dev shift 100 × k, stack shift 1000 × k, project id
-  `<base>-dev<N>` with N the dev's number (Acme-Dev2 → 100 / 1000 / `acme-dev2`). Dev, Dev shift and Stack shift are integers, unique per
-  session; only the main session has shifts 0.
+- Default rule (what `--table` prints): `Dev` is the dev's own number (the one in its session name). The base values (shift 0, the base project id) belong to the
+  ORIGINAL clones; no dev has them. In the 0.29 model a row that already exists is kept as it is and a new dev takes the next free pair: dev shift 100 × k, stack
+  shift 1000 × k with k the smallest free one, project id `<base>-dev<N>` with N the dev's number (a new plan: Acme-Dev1 → 100 / 1000 / `acme-dev1`, Acme-Dev2 → 200 / 2000;
+  a migrated one keeps Acme-Dev2 at 100 / 1000 and Dev1 takes 200 / 2000 / `acme-dev1`). Nothing is renumbered, and a row of a dev with a 0 shift is not kept (it gets the next
+  free pair and keeps its Dev number and project id). A 0.28 plan keeps its rule: the `main` dev (Dev 1) has both shifts 0 and the base project id, own sessions take k = 1, 2, …
+  Dev, Dev shift and Stack shift are integers, unique per session.
 - Stack declared and hits remaining: the environment wave is `WENV-<n>` (first free n; `env-census --wave --id X` overrides). `--wave` prints five labelled
   blocks (the task.md and execute.md §5 map rows, the timeframe row, the §5 lines, the content of its §7 prompt); paste each where it says, as the FIRST wave
-  of the first open milestone, in the main session, and render its §7 prompt from `wave-prompt.tmpl` like any wave (its map row, SCOPE = the census files, DoD `env-census --expect-zero` + the DoD-human "two local stacks run at the
+  of the first open milestone, in a dev session (0.28: the main session), and render its §7 prompt from `wave-prompt.tmpl` like any wave (its map row, SCOPE = the census files, DoD `env-census --expect-zero` + the DoD-human "two local stacks run at the
   same time without touching each other"), and write `> **Env wave:** <W>`. Every own-session wave that migrates or resets a database
-  depends on it, so it sits in a later milestone (`session-plan --check` warns about one without that path). No local stack (`stack none`) or
+  depends on it, so it sits in a later milestone (`session-plan --check` warns about one without that path). In the 0.29 model the Env wave may belong to ANY dev (`--wave` gives it
+  to the first dev that has repos) and its DoD measures that dev's folder: `env-census --brain <docs_dir> --expect-zero --root <root>/<Session>`, never the originals (`--check` warns when
+  the prompt runs `--expect-zero` without that `--root`). In a 0.28 plan the Env wave stays in the `main` session and its DoD is the plain `--expect-zero`. No local stack (`stack none`) or
   0 hits → no environment wave. Archived or legacy repos go in the `Env census ignore` line or out of an explicit `Repos` list.
 - Rows of the previous release with `Repos` — and `Workspace` — mean brain-only sessions, which ended: they still parse and warn; re-plan with "planifica sesiones".
+- `--expect-zero` is exit 1 on a missing root, on 0 repos scanned, and, when `--root` is a session folder, when a repo of that session's `Repos` is missing from it (the line names them and says to run
+  `session-workspace --create --apply`): a census that scanned nothing proves nothing. This also applies to 0.28 plans: it used to pass on a false zero.
 - The census scans the git-tracked files of every repo under the root (docs, lockfiles, data and `.env*` never). A line that reads a
   `SESSION_` variable, a line or file marked `session-env: base` and the globs of `> **Env census ignore:**` (§5) are not counted.
 - `session-plan --check` errors: an environment row for an unknown or repeated session, a non-integer value, an own session without a row, a
-  Dev below 1, a main session with a shift other than 0, an own session with a zero shift, a shared Dev or shift, a malformed `Env census` line, a census with a stack and hits
-  but no `Env wave`, an `Env wave` outside the wave map, outside the main session or outside the first open milestone. Warnings: no table or no
+  Dev below 1, a 0.28 main session with a shift other than 0, an own session with a zero shift, a shared Dev or shift, a malformed `Env census` line, a census with a stack and hits
+  but no `Env wave`, an `Env wave` outside the wave map, outside a dev session (0.28: outside the main session) or outside the first open milestone. Warnings: no table or no
   census line with own sessions (brains planned before this rule).
 
 ## 9. The shared brain and `brain-lock`
@@ -264,13 +291,13 @@ the single-session output byte for byte. Scope = `--session`, else the session i
 plan), else every session. It prints one `PHASE [<S>] <wave> · …`, `SPEND [<S>] …` and `STALE [<S>]` line per session; NEXT lists the waves
 session-plan marks ready; in session mode there is no STALE by commits. `--prompt` with no wave and several sessions pending exits 1 listing
 `--prompt W3 · --prompt W5`; `--prompt W3` uses the newest handoff OF W3. Exit codes: 0 ok · 1 partial (also the ambiguous `--prompt`) · 2 unparsed
-· 64 usage (an unknown `--session` included).
+· 64 usage (an unknown `--session` included). The planner's cwd (the project root) keeps its `PLANNER` line and still prints one PHASE line per dev. `status-digest --devs` is the panel of §13.
 
 ## 11. Out of scope and accepted limits
 
 Out of scope: automatic or assisted merging (Claude never merges) · worktrees · creating tailnet-preview profiles (only documented) ·
 re-planning started (🔄) or closed (✅) waves (adding waves to a running plan is in scope, through the planner, §12) · more than one brain per initiative · migrating a hand-edited hero of an old prompts.html · changes to
-merge-guard or main-thread-guard · starting or stopping a session's containers.
+merge-guard · starting or stopping a session's containers.
 
 Accepted with the audit: `--remove` trusts remote refs without a fetch (a branch deleted remotely without `fetch --prune` passes) · with no
 identity in either clone `--create` says ok · `plan_audit` computes fingerprints before taking the lock (it fails safe: a stale seal) · a
@@ -280,28 +307,26 @@ run, so hand edits to its hero are lost · full clones cost disk and network · 
 
 ## 12. Planner
 
-One extra session that keeps planning while the devs execute. Owner decisions: ONE planner per project · its own clone of the brain · it adds waves and
+The main session. It keeps planning while the devs execute, from the project root. Owner decisions: ONE planner per project · its own clone of the brain · it adds waves and
 re-plans ☐ waves nobody has claimed · a 🔄 or ✅ wave is untouchable, a change that affects one becomes a NEW follow-up wave · ONE atomic publish · Claude
 never merges. Triggers: 'abre un planner', 'sesión planner', 'seguir planeando', 'open a planner', 'planner session'.
 
-**Declaration.** A row of `### Sessions` with Workspace `planner`, default name `<Project>-Planner`: `| Acme-Planner | Planning | — | planner | — |`. At most one;
+**Declaration.** A row of `### Sessions` with Workspace `planner`, default name `<Project>-Planner`: `| Acme-Planner | — | planner | — |`. At most one;
 it owns no wave, has no environment row and no Preview, its name does not end in `Dev<N>`, it is not counted in `Max sessions`, and it needs explicit
-sessions with at least one dev. `session-plan --json` carries `planner: {name, cwd, brain, brain_repo}` (null without one); `sessions`, `waves` and every
+sessions with at least one dev. `session-plan --json` carries `planner: {name, cwd, brain, brain_repo}` (null without one; in the 0.29 model `cwd` is the project root and a `folder` key holds `<root>/<Planner>`, where its brain clone lives); `sessions`, `waves` and every
 per-session list stay dev-only, so the planner is never a lane of `plans.html` or of the digest. `session-plan --check` errors name the broken rule.
 
-**Workspace.** From the main session an executor adds the row, runs `--check` and then commits and pushes it with `brain-lock --brain <docs_dir> commit -m "docs: planner row" --push -- execute.md` (the planner's clone of the brain must contain its own row, or `--planner-prompt` there exits 1; `session-workspace --create` refuses, and its dry run prints `would refuse`, while the row is not in the brain's upstream branch); the owner runs, with `!`, `session-workspace --brain <docs_dir>
---session Acme-Planner --create` (dry run) and then the same with `--apply`. It builds `<root>/Acme-Planner/` with a clean full clone of EVERY repo (no `.env*` files, no
-`.session-env`, no environment) and `<root>/Acme-Planner/<brain folder>` = a REAL clone of the brain's origin (the main brain needs a remote and an
-executable pre-push); each repo's `ai-brain` symlink points at that clone. The owner opens the folder once and accepts the trust dialog. At the start of
-EVERY planning run: `session-workspace --brain <main brain> --session Acme-Planner --refresh` (fast-forwards the clean clones on their default branch, asked to the remote when `origin/HEAD` is missing,
-syncs the brain clone, one line per clone). `--create` and `--repair` store the absolute root and project root in the planner brain clone's git config (`adcm.root`, `adcm.projectRoot`), so no command there needs `--root`. When the brain is a subfolder of its git repo, the planner clones the whole repo (`planner.brain_repo`) and `planner.brain` is the subfolder inside it. The settings file copied to a planner loses its `env` key.
+**Workspace.** From the planner (or any session at the project root) an executor adds the row, runs `--check` and then commits and pushes it with `brain-lock --brain <docs_dir> commit -m "docs: planner row" --push -- execute.md` (the planner's clone of the brain must contain its own row, or `--planner-prompt` there exits 1; `session-workspace --create` refuses, and its dry run prints `would refuse`, while the row is not in the brain's upstream branch); the owner runs, with `!`, `session-workspace --brain <docs_dir>
+--session Acme-Planner --create` (dry run) and then the same with `--apply`. In the 0.29 model it builds ONE clone: `<root>/Acme-Planner/<brain folder>` = a REAL clone of the brain's origin, with the same checks (the row is upstream, the main brain has a remote and an executable pre-push, an identity). It makes no code clones, no `.env*`, no `.session-env`, no memory link and no trust line: the planner opens at the project root, which holds the project memory natively. When the brain is a subfolder of its git repo, the planner clones the whole repo (`planner.brain_repo`) and `planner.brain` is the subfolder inside it. `--create` and `--repair` store the absolute root and project root in that clone's git config (`adcm.root`, `adcm.projectRoot`), so no command there needs `--root`.
+At the start of EVERY planning run: `session-workspace --brain <main brain> --session Acme-Planner --refresh`. It acts at once (no `--apply`): for each original clone under the root that is clean and on its default branch it runs `git fetch` and `git pull --ff-only`; any other original (another branch, dirty, diverged, no remote or upstream) is left untouched with one line saying why; then it syncs the brain clone. A remote that does not answer stops a step of an original, of the dev folder or of the brain clone check after 15 s (a legacy `--refresh`, `brain-lock`'s own fetch and a first clone have no such limit). Exit 1 only when a git step failed. `--status` prints the brain clone and then one line per original (`ok`, or `not ok: <reasons>`); it reads only and fetches nothing. `--repair` fixes the brain clone and the stored roots and lists the code clones an old 0.28 planner folder still holds, each as `safe to delete` or `NOT safe to delete: <why>` (unpushed commits, a stash, dirty or ignored content, a commit held only by a local tag); it deletes nothing (§14).
+In a 0.28 plan (a dev on `main`) the planner keeps the old shape: a folder `<root>/<Planner>/` with clean clones of EVERY repo plus the brain clone, opened there.
 The standing prompt: `session-plan --brain <docs_dir> --planner-prompt` (a `LAUNCH:` line, then one text fence); `prompts-regen` renders it as a Planner block
-of `prompts.html` (LAUNCH outside the copyable block) and `status-digest --prompt` from the planner prints the same.
+of `prompts.html` (LAUNCH outside the copyable block) and `status-digest --prompt` from the planner prints the same. Its steps are: check `pwd` is the project root, `--refresh`, `status-digest --brain <shared brain> --mrs`, ask what to plan, plan, `--check` → `--stamp` → audit → `--seal`, `--publish`, courier, handoff.
 
-**Planning run.** `status-digest` → ask the owner what to plan → plan with the usual roles (new ids continue the sequence; a new wave is assigned by
+**Planning run.** `status-digest --brain <shared brain>` (the devs' handoffs land there; `--devs` shows what each one is doing, §13) → ask the owner what to plan → plan with the usual roles (new ids continue the sequence; a new wave is assigned by
 continuity and load) → `session-plan --check` clean (with a planner it also warns about pending phase-a prompts with no CLAIM step) → `--stamp` → the plan auditor → `plan-audit --seal` → publish.
 
-**Publish.** `session-plan --brain <planner brain> --publish -m "<what changed>" -- <edited files, relative to the brain>`: `--check` clean and no
+**Publish.** The planner reads the shared brain and publishes only from its clone. `session-plan --brain <planner brain> --publish -m "<what changed>" -- <edited files, relative to the brain>`: `--check` clean and no
 stale PLAN line, then the wave-level diff of the working tree against HEAD (`+` added · `~` changed: wave-map row, prompt fp or detailed-plan section · `-`
 removed); a changed or removed wave that is not ☐ at HEAD (at the merge-base with the upstream when there is one: an earlier unpushed commit is pushed too) is refused before any edit; one row is appended to `plan-changes.md` (none when no wave was added, changed or removed; with no change in PATHS at all it prints `nothing to publish` and exits 0); the paths plus that file are
 committed and pushed under the brain lock (`brain-lock commit --push --verify`), the synced tree re-checked before the push (every wave it changes or removes against the upstream). `--publish` also refuses when plan-audit is not sealed and current, when a changed file under the docs dir is left out of PATHS, when a touched wave already has handoffs (started under an old prompt), and when pending phase-a prompts carry no CLAIM step (prompts older than 0.28.0), or name the planner clone's path (new prompts carry the devs' brain path).
@@ -333,3 +358,83 @@ a dev never starts from a prompt the planner has not re-stamped.
 **Seal and doc-sync.** `plan-audit --seal` writes the time each row was sealed (`Sealed` per row, not one time for the block), so the seal time follows each
 wave. Doc-sync B runs `session-plan --stamp` after `docsync-apply --write`, so the stamped lines of the closed waves are
 removed and the PLAN lines stay in step. `--publish` forgives exactly that change, removing the whole stamp run of a closed fence (a closed wave's, or one whose section-7 heading says ✅), and no other edit of a ✅ or 🔄 wave.
+
+## 13. The originals and the dev panel (0.29)
+
+In an explicit plan the original clones (`<root>/<repo>`) stay on their default branch, clean and equal to `origin`: the owner reviews there by hand. Two things keep that true.
+
+**The guard (rule O1 of `main-thread-guard`).** It denies any change to an original: Edit, Write, MultiEdit and NotebookEdit on its files, and Bash that writes to it (redirects, `tee`, `rm`, `mv`, `cp` and `rsync` into it, `sed -i`, and git that writes).
+On an original only the known read commands of git pass (`status`, `log`, `diff`, `show`, `blame`, `ls-files`, `rev-parse`, `stash list`, and the like), plus two more: `git fetch` without a refspec that writes a local branch (`git fetch origin` passes, `git fetch origin main:main` is denied) and
+`git pull --ff-only` of the default branch (`git pull --ff-only` and `git pull --ff-only origin main` pass; `git pull --ff-only origin <other branch>` and a `pull` without `--ff-only` are denied). A git subcommand the guard does not know is denied. It binds the main thread AND every sub-agent, and `modo directo` or the call
+counters do not lift it. The shared brain behind each `ai-brain` link stays writable. It is active only when the plan is explicit, no dev is on Workspace `main` and no 🔄 wave is stamped at the project root (such a wave still runs in the originals, §14); a single implicit session works in the originals as ever and is never blocked.
+It fails open and silent on any error, and it does not touch the owner's own terminal: git commands the owner types there are never stopped.
+
+**It does not stop the plugin's own scripts.** The guard judges the command a session types, not the git calls a script makes inside. So `session-workspace` (also `--return-originals --apply`, which switches an original to its default branch) and `status-digest` run from any session while the guard is active: no step of §14 needs the owner's terminal.
+
+**Limits of the guard (the one place that lists them).** It does not see:
+- a program that writes without a recognisable write verb: `make`, a build tool, a script that writes files into an original. The panel shows the result afterwards (`dirty`);
+- variables and aliases: `D=<original>; git -C "$D" commit …` or `alias g='git -C <original>'; g commit …` are not expanded;
+- a project whose repos folder is not called `projects/` and whose plan has no `Root:` line: the guard cannot tell which folders are originals, so nothing is protected. Add the line to `execute.md` §5 (`> **Root:** ../../repos`, relative to the brain) and the originals are covered.
+
+**A dev already `own` with uncommitted work left in an original.** The guard then denies the session's own writes there, and `--return-originals` skips that original (`skipped: … uncommitted change`). The owner commits that work from their own terminal (the guard does not stop it) and pushes it; or, until the original is clean,
+the dev's row goes back to Workspace `main` (the plan is then legacy again: one warning, the guard off) and the move of §14 is repeated once the original is clean.
+
+**The panel: `status-digest --brain <docs_dir> --devs`.** Read-only, the same from any folder (project root, a dev folder, the planner's), never fetches (the age it prints is that of the last fetch) and writes no file. It prints, in order:
+
+- `ALERT <repo>: …` lines first, one per original that is off its default branch (`on feat/x, default is main`), dirty (`dirty 2`, with `(1 hidden from git status)` for changes hidden by assume-unchanged or skip-worktree; untracked files count), ahead of `origin/<default>` (`ahead 1 of origin/main`), or without `origin/<default>` (`no origin/main, cannot compare`).
+  Behind origin is information, not an alert; stashes and other local branches with commits on no remote are information on the row (`stash 1 · 1 local branch with commits on no remote (newest 5s)`), never an ALERT. An original that a 0.28 `main` dev works in (`in use by <dev>`) raises none;
+- `DEVS <n>`, and `MR: not checked (<why>)` once when the forge CLI (`gh` for a GitHub remote, else `glab`) is missing, not logged in, offline or late;
+- per dev, in plan order: `[Acme-Dev1] W3 🔄 phase b · handoff w3-b 2026-12-16 10:02` (or `next W5 · not started`, `no handoff`), then one line per repo: branch · uncommitted · unpushed (`(no upstream)`) · stash · MR of that branch · fetch age · last commit
+  (`folder not created`, `<repo>: missing from the folder` or `unreadable (<why>)` when something is wrong). The MR is looked up only for a dev's branch other than the default one, and a GitHub pull request from a fork is ignored;
+- `ORIGINALS`, one line per original: branch · clean or `dirty n` · equal to, behind or ahead of `origin/<default>` · fetch age · stash and local-branch information. No MR is looked up there.
+
+`--json` carries the same data; `--no-git` skips git and the forge (each repo then reads `git off`). The planner runs it when it wants to know what each dev is doing; an ALERT is the sign that something wrote to an original (a 0.28 session, the owner by hand, or a program the guard cannot see).
+
+## 14. Migration 0.28 → 0.29
+
+What moves: Dev1 leaves the originals for its own folder `<root>/<Project>-Dev1/`, the planner stops cloning code and opens at the project root, and the originals go back to their default branch. Devs that already have an own folder (Dev2, …) do not move. A 0.28 plan keeps working until each step is done, with one warning; nothing is lost if you stop between steps. In the plan below `Acme` is the project and `<brain>` its brain folder (each session knows the path; paste the texts as they are).
+
+**Who runs what.** The sessions run every command; the owner only says OK. The owner keeps four things nobody else can do: update the plugin, restart or open sessions, accept the trust dialog of a new folder, and give the OK. Each command that changes something has a dry run first: the session runs it, shows the output and waits for the owner's OK before it adds `--apply`.
+The guard does not stop these scripts (§13). The text after each session step is what the owner pastes.
+
+1. **Owner.** Run `claude plugin marketplace update adcm` and `claude plugin update adcm-toolkits@adcm`, then restart the planner session and Dev1's session (the new scripts and the guard load when a session starts). Nothing else is typed by the owner from here on.
+2. **Planner (the 0.28 planner session, or the main session).** Paste:
+   > Prepare the 0.29 move of this project (sessions.md §14, step 2). Publish or finish your plan draft, renovate the brain and check the plan. Do not touch the Dev1 row.
+
+   It does three things, in this order:
+   - **Publish or finish its draft.** The move edits the Dev1 row of the Sessions table, the environment row and the prompts of Dev1's waves. A planner draft that is committed and not published conflicts with that when it touches the same row or the one next to it: the planner's next sync stops with `brain-lock: conflict with origin/main in: execute.md. it is in the older unpushed commit <sha>, left in place; nothing pushed` (exit 3, nothing is lost). So the planner publishes its draft (`session-plan --brain <planner brain> --publish -m "<message>" -- <files>`, §12) or, only when the owner says to drop it, saves it with `git -C <planner brain> diff @{u} > <file>` and runs `git -C <planner brain> reset --hard @{u}` (`brain-lock sync --discard` does not drop a commit, only uncommitted changes).
+     Either way `git -C <planner brain> log @{u}..` must print nothing before the move. A draft that is only edited, not committed, in the shared brain's working tree may stay: the move leaves it out of its commits and keeps it in the tree.
+   - **Renovate the brain** with "Renueva el brain al protocolo vigente" and commit it (`brain-lock --brain <brain> commit -m "docs: renovate 0.29.0" --push -- <the files it changed>`).
+   - **Check the plan.** `session-plan --brain <brain> --check` prints, besides its summary line, one warning: `session Acme-Dev1: Workspace main is the 0.28 model: move it to its own folder (Workspace own, own environment row) and open the planner at the project root` (exit 0). Nothing else changes yet.
+3. **Dev1's session.** Paste:
+   > Move yourself out of the original clones (sessions.md §14, step 3). First leave every original you use clean: commit your work, push the current branch of each repo (no `--force`), apply or drop any stash. Do not switch branches and do not close your wave. Then run `session-workspace --brain <brain> --session Acme-Dev1 --migrate` (a dry run), show me its output and wait for my OK. Only then run it again with `--apply`, and after it ends stop working in the original clones.
+
+   The dry run prints six steps and changes nothing (exit 0), or it ends with `refused: <repo>: <what is missing>` lines and `migrate Acme-Dev1: refused, nothing was changed.` (exit 1): "When `--migrate` refuses" below says what each line needs. After the OK, `--apply` does the move, in this order:
+   it creates `<root>/Acme-Dev1/` with a full clone of every repo on the SAME branch and commit as its original (and checks them); it changes the Dev1 row (Workspace `own`, an environment row with the next free shift pair: the shifts of the other devs do not change) and stamps its ☐ and 🔄 prompts for the new folder (the SESSION and ENV lines and the repo paths; the PLAN line and the claim stay).
+   The script commits and pushes the brain itself, in up to three commits (`brain-lock`, exit 75 when the lock times out): the README row of the folder (`docs: workspace row for session Acme-Dev1`, only when the row is new), the plan row (`docs: move session Acme-Dev1 out of the original clones (Workspace own, dev shift <n>, stack shift <n>)`) and the stamp (`docs: stamp the prompts of session Acme-Dev1 for its own folder`).
+   The script never commits, pushes, stashes or moves anything in the originals. It ends with `done: Acme-Dev1 now works in its own folder.` (exit 0), the folder to open, what stays behind in the originals (old local branches, git-ignored content outside the folders recognised by name as dependencies, caches or build output, linked worktrees) and a reminder that the local database of the new project id starts empty. Run again after an interruption, it finishes the missing steps: it fetches `origin` first, moves a dev clone only by fast-forward and only when that clone is clean and holds no commit of its own (work already done in the dev folder is never reset: it stops and says so, and says whether the plan row is already written); the dry run of a re-run fetches and checks the same and announces the same stop. On a dev that is already own, with nothing stamped at the project root and no prompt left to stamp, it says `nothing to move` and exits 0; a dev that is own but still has unstamped ☐ prompts goes on to step 5 without steps 1 to 3 as a condition: a clone whose original is still on the same branch follows it by fast-forward, a clone that cannot is a `note:` (not a stop), and a clone whose original is on another branch (already returned) is left as it is, its branch never switched.
+4. **Owner.** Close the old Dev1 session (the guard now denies it any write in the originals), open `<root>/Acme-Dev1/` in Claude Code as a new session, accept the trust dialog once, and paste:
+   > Resume your wave in this folder: run `status-digest --brain <brain>` (its PHASE line) and then `status-digest --brain <brain> --prompt`. If your local stack ran on the base ports, restart it with the shifts of `.session-env`.
+5. **Planner, at the project root.** The owner opens a planner session at the project root (the folder that holds the brain and the repos), not in `<root>/Acme-Planner/`, and pastes:
+   > Finish the 0.29 move (sessions.md §14, step 5). Run `session-workspace --brain <brain> --session Acme-Planner --repair` (a dry run; show it, and with my OK run it again with `--apply` if it names a change), then `session-workspace --brain <brain> --session Acme-Planner --refresh`, then `session-plan --brain <brain> --check` and `status-digest --brain <brain> --devs`.
+
+   `--repair` lists each code clone of the old 0.28 planner folder as `safe to delete` or `NOT safe to delete: <why>` and deletes nothing: the planner reports them and the owner decides. `--refresh` fast-forwards the clean originals and leaves the others as they are, with the reason. `--check` has no 0.28 warning left. `--devs` shows Dev1 in its folder; until step 6 the originals Dev1 used still show an `ALERT` (`on <branch>, default is <default>`).
+6. **Planner, with the owner's OK.** Paste:
+   > Put the originals back (sessions.md §14, step 6). Run `session-workspace --brain <brain> --return-originals` (a dry run), show me its output and wait for my OK; then run it again with `--apply`.
+
+   `--return-originals` needs no `--session`. It refuses (exit 1) while the plan has a dev on Workspace `main` or a 🔄 wave is still stamped at the project root. Per original, the dry run prints `would pull --ff-only` (already on the default branch), `would switch from <branch> to <default> and fast-forward it`, or `skipped: <reason>`; `--apply` prints `switched from <branch> to <default>; up to date` or `up to date`, each with ` · stays in the original: <old local branches>; a stash (<n>)` when there are any. It never deletes a branch, a stash or a file. The dry run announces the switch; the apply can still report afterwards that the default branch has diverged or that a submodule is left to update. Exit 0 when every original is back; exit 1 when one was skipped
+   (`return-originals: some originals were skipped (see above); nothing was deleted`): "When `--return-originals` skips" below says what to do. From then on the guard is active (no dev on `main`, no 🔄 wave at the root).
+7. **Planner.** `status-digest --brain <brain> --devs` once more: no ALERT, every original `<default> · clean · equal to origin/<default>`, and `session-plan --brain <brain> --check` clean.
+
+**When `--migrate` refuses.** Only the CURRENT branch of each original has to be on `origin`, the remote the dev folder is cloned from. The message names the repo and what is missing; the script never moves uncommitted changes. In Dev1's session, per line:
+`uncommitted change: <file> (commit it)` (untracked files and changes hidden by assume-unchanged or skip-worktree count; commit them, or discard them on purpose) · `N stash(es) (apply or drop them …)` (a stash does not move: `git stash pop` and commit, or `git stash drop`; the check refuses on any stash) ·
+`N commit(s) of the current branch are not on origin (push them: git push origin <branch>)` (a commit that only another remote has still refuses) and `branch <b> is not on the remote (push it: git push -u origin <b>)` · `a merge is in progress (finish or abort it)` (also rebase, cherry-pick, revert, bisect) · `HEAD is detached (check out a branch)` · `no remote origin`. Old local branches never refuse: they are listed as `stays in the original: <branch> (N commits on no remote)` and stay there.
+Then repeat the dry run. If Dev1 cannot reach that state now, stop: it keeps working in the originals under 0.28 rules, the plan keeps its warning, the guard stays off, and the planner can still use `--devs`, `--status` and `--refresh`.
+
+**When `--return-originals` skips.** An original on another branch moves only when it is clean, nothing (merge, rebase ...) is in progress and the commits of its current branch are on `origin`; otherwise the line reads `skipped: on <branch>, not switched: <what>` (uncommitted changes, commits not on origin, a merge in progress). It also skips when the default branch is checked out in a linked worktree (`branch <default> is checked out in the linked worktree <path>`), and when the fetch fails. A stash or an old local branch is only information (`stays in the original`) and never stops it. An original already on its default branch with uncommitted changes reads `skipped: dirty`.
+A git-ignored file is not expendable: `git switch` and a fast-forward overwrite one when the branch they move to tracks that path. Before any move the script fetches (the dry run too, so both say the same) and looks up on disk every path that tree has and the index does not (never through `git status`, so a case-only or NFC/NFD spelling of the name is found too); a file with different content, a directory where that tree has a file, or a file or symlink where it needs a directory reads `skipped: would overwrite the git-ignored file <path>: move or rename it first`, and a file with the same content reads `skipped: the git-ignored file <path> is in the way (same content as <branch>): delete or move it first`; nothing in that repo changes and the exit is 1. Move or rename the file (outside the repo, or to a name the branch does not track), then run the dry run again. A tracked file renamed only by case is not a clash. `--refresh` applies the same rule to the originals and to the brain clone (`skipped: ...`); a fetch that passes the remote time limit skips or stops with its reason (the limit applies to the originals, the alignment of the dev folder and the check of the brain clone; not to a legacy `--refresh`, to `brain-lock`'s own fetch or to a first clone). The originals and the dev clones merge exactly the commit that was checked; the brain clone is synced by `brain-lock`, which checks the commit it writes. Git's own `--no-overwrite-ignore` is used as a second barrier wherever the installed git supports it, and submodules are not recursed into (the barrier does not reach inside them).
+What to do is in §13 (a dev already `own` with work left in an original): the owner commits it from their own terminal, then the planner runs the dry run again.
+
+**What happens to the 0.28 planner folder.** `<root>/Acme-Planner/` held clean clones of every repo plus the brain clone `<root>/Acme-Planner/<brain>`. The brain clone stays and keeps being the planner's draft clone; the code clones are no longer used. `--repair` (step 5) lists each as `safe to delete` or `NOT safe to delete: <why>` (unpushed commits, a stash, dirty or ignored content, a commit held only by a local tag) and deletes nothing: the owner deletes the safe ones by hand, and looks at the others first. A planner that never existed in 0.28 runs the steps of §12 instead. Dev1's old clones are the originals themselves: they are not deleted, only returned in step 6.
+
+**New plans** start in the 0.29 model: Dev1 is `own` from the start, the originals are never a dev's workspace, and the shifts begin at 100/1000.

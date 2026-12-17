@@ -11,7 +11,7 @@ of the container's chosen set (project-structure.md rule 9); `execute.md` and
 unknown → the whole value is `_pending — owner sets it_` (no forge) and the final message's "Para ti" lists it.
 -->
 # {{project_name}} — Execution protocol ({{initiative_title}})
-> **Protocol:** adcm-toolkits 0.28.4
+> **Protocol:** adcm-toolkits 0.29.0
 > **Reviewer:** {{reviewer_handle}} ({{forge}}) · **Merge policy:** wait
 
 > **What this is.** The operating manual of the build. It defines HOW the catalog in
@@ -192,8 +192,8 @@ BRAIN SYNC first: `brain-lock --brain {{docs_dir}} sync` (exit 0, also with a `b
 0. `plan-audit --brain {{docs_dir}} --check --wave <Wx>` (the `plan-audit --check` seal gate) must exit 0; otherwise ⛔ stop
    before any code (handoff `Result: fail`).
 0b. SESSION line (2nd line of this prompt; none → skip): `pwd` outside that session's workspace → ⛔ STOP and report; the line's `cwd`
-   is where the session opens (own: `<root>/<Session>/`; `main`: the project root), so test that `pwd` is that folder or inside it; repo commands use absolute paths or `cd <repo>` from there. Own
-   session: ports, URLs, paths and container names come from the `ENV:` line and `.session-env`, never the main clone's fixed values.
+   is where the session opens (`<root>/<Session>/`; a wave started under 0.28 in the original clones: the project root), so test that `pwd` is that folder or inside it; repo commands use absolute paths or `cd <repo>` from there. Own
+   session: ports, URLs, paths and container names come from the `ENV:` line and `.session-env`, never the original clones' fixed values.
    REBASE line (two or more sessions): after step 3 and before any executor, rebase the wave branch on `origin/<base>` (§5 note).
 CLAIM after steps 0 and 0b (a wave that fails its gate or its pwd check stays ☐), before any work: `session-plan --brain {{docs_dir}} --claim <Wx> --plan <fp>`, <fp> = the 12 hex digits of this prompt's `PLAN: <Wx> · <fp>` line (none = implicit brain: omit
 `--plan`); with a SESSION line always add `--session <S>`, the id after `SESSION:`. It flips the wave ☐ → 🔄 and pushes. Exit 0, also `already claimed` (resumed phase a) → go on · anything else (3, 4, 5 stale prompt, 6 not yours / not ready / not pending, 75) → ⛔ STOP and report its ONE line; 5 → `status-digest --brain {{docs_dir}} --prompt <Wx>:a` prints the fresh prompt.
@@ -603,8 +603,8 @@ Legacy brains (one prompt per wave) keep the `[PARTIAL]` logbook entry with its 
 
 {{Sessions (optional; canon: the skill's references/sessions.md). A plan for one developer OMITS the Session and Milestone
 columns and every block below: implicit mode, behaves as before. A session is ONE developer: an own folder with ALL the
-project's repos and an own local environment. Name `<Project>-Dev<N>`, devs counted from 1 (also its folder name); the `main` session
-works in the main clones and is Dev 1. Waves go to a session by continuity and load, never by repo or type; only real dependencies
+project's repos and an own local environment. Name `<Project>-Dev<N>`, devs counted from 1 (also its folder name); every dev
+works in its own folder `<root>/<Session>/`, Dev1 included (the original clones are never a dev's workspace). Waves go to a session by continuity and load, never by repo or type; only real dependencies
 order sessions, and a cross-session dependency points to an earlier milestone. Shared files, migrations, lockfiles and
 CI/deploy config between sessions are allowed (rebase note below). Pending waves carry a Session and a Milestone, both
 immediately BEFORE `Depends on`; closed waves (done, merged, or superseded: tags supersed, superad, sustitu, reemplaz) need neither, are reported in H0, and a started wave never waits for the previous wave of its session; `session-plan --add-columns` adds the two columns to a map that lacks them; an `Env census ignore` quote line lists the globs of archived or legacy repos.
@@ -618,15 +618,16 @@ Milestones are H1, H2, …; H0 is the implicit start. A wave belongs to the stag
 
 | Session | Repos | Workspace | Preview |
 |---|---|---|---|
-| Acme-Dev1 | all | main | {{preview_key}} |
+| Acme-Planner | — | planner | — |
+| Acme-Dev1 | all | own | {{preview_key}} |
 | Acme-Dev2 | all | own | {{preview_key}} |
 
 ### Session environment
 
 | Session | Dev | Dev shift | Stack shift | Project id |
 |---|---|---|---|---|
-| Acme-Dev1 | 1 | 0 | 0 | {{base project id}} |
-| Acme-Dev2 | 2 | 100 | 1000 | {{base project id}}-dev2 |
+| Acme-Dev1 | 1 | 100 | 1000 | {{base project id}}-dev1 |
+| Acme-Dev2 | 2 | 200 | 2000 | {{base project id}}-dev2 |
 
 ### Milestones
 
@@ -635,15 +636,14 @@ Milestones are H1, H2, …; H0 is the implicit start. A wave belongs to the stag
 | H1 | {{title}} | W1 merged |
 | H2 | {{title}} | W2 merged |
 
-{{Root: always written; the folder of the main clones, relative to the brain (`../../projects` in the standard
-container) or absolute. Workspace: `own` (default) = `<root>/<Session>/<repo>/`, its `.session-env` in `<root>/<Session>/`; `main` = the session stays
-in the main clones `<root>/<repo>/`; `planner` = the ONE planner of the project (default name `<Project>-Planner`, never `Dev<N>`): it works in `<root>/<Name>/` with clean clones and its OWN clone of the brain, owns no wave, has no Session environment row, no Preview, no Dev number, is never counted in Max sessions, and needs explicit sessions and one dev session at least (`session-plan --json` carries `planner: {name, cwd, brain}`; `--planner-prompt` prints its standing prompt); AT MOST ONE session is `main` (on a re-plan, the one holding waves already started 🔄).
+{{Root: always written; the folder of the original clones, relative to the brain (`../../projects` in the standard
+container) or absolute (when that folder is not called `projects/`, this line is what lets the guard find the originals: without it nothing is protected). Workspace: `own` (default) = `<root>/<Session>/<repo>/`, its `.session-env` in `<root>/<Session>/`; `main` = the 0.28 model, a dev that stays in the original clones
+`<root>/<repo>/` (still parsed, with a warning: move it with `references/sessions.md` §14); `planner` = the ONE planner of the project (default name `<Project>-Planner`, never `Dev<N>`) and the main session: it opens at the project root, clones no code, edits and publishes the plan from its OWN clone of the brain at `<root>/<Name>/<brain>`, owns no wave, has no Session environment row, no Preview, no Dev number, is never counted in Max sessions, and needs explicit sessions and one dev session at least (`session-plan --json` carries `planner: {name, cwd, brain, brain_repo}` and, in the 0.29 model, `folder`; `--planner-prompt` prints its standing prompt); AT MOST ONE session is `main` (0.28 only).
 Repos `all` = every clone under the root. Max sessions = how many devs; it caps the sessions active in one stage. Milestone
 Exit lists the waves that must be merged. With Max sessions above 1: paste the `Env census` quote line that `env-census --brain
 <docs_dir>` prints right under Max sessions and replace the Session environment table with `env-census --table` (default rule:
-Dev = the dev's number, main shifts 0, own sessions k = 1, 2, … in table order with dev shift 100 x k, stack shift 1000 x k,
-project id `<base>-dev<N>`); a declared stack with hits adds the `env-census --wave`
-wave (`WENV-<n>`, `--id` overrides; paste its five labelled blocks where each says and render its section 7 prompt from `wave-prompt.tmpl`) as the first wave of the first open milestone, in the main session, plus its `Env wave` quote line, and every own-session
+Dev = the dev's number, every dev takes the next free pair: dev shift 100 x k, stack shift 1000 x k, k the smallest free one; shift 0 and the base project id belong to the original clones; an existing row is kept; project id `<base>-dev<N>`); a declared stack with hits adds the `env-census --wave`
+wave (`WENV-<n>`, `--id` overrides; paste its five labelled blocks where each says and render its section 7 prompt from `wave-prompt.tmpl`) as the first wave of the first open milestone, in a dev session (its DoD runs `env-census --expect-zero --root <root>/<Session>`), plus its `Env wave` quote line, and every own-session
 wave that migrates or resets depends on it; no local stack, no wave. Omit this whole block (and the two columns above) for one developer.}}
 
 > **Rebase between sessions.** When another session's MR merges, the wave branch is rebased before going on: at the start of

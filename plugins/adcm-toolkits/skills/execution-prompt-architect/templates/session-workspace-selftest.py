@@ -4,8 +4,8 @@
 Usage: python3 session-workspace-selftest.py [--script PATH] [--only SUBSTR] [--keep] [--mutation]
 
 One temp container per case (`projects/` with two main clones of local bare remotes, `ai/ai-brain` as a git repo with a
-bare remote); every subprocess runs with HOME and CLAUDE_CONFIG_DIR pointed at temp dirs. Prints `PASS|FAIL <case>`,
-then `N/N passed`; exit 1 on any FAIL. --keep leaves the temp dirs; --mutation is accepted and skipped.
+bare remote); every subprocess runs with HOME and CLAUDE_CONFIG_DIR pointed at temp dirs. Prints `PASS|FAIL|SKIP <case>`,
+then `N/N passed` (`N/T passed · S SKIP` when a case could not compare); exit 1 on any FAIL. --keep leaves the temp dirs; --mutation is accepted and skipped.
 """
 import argparse
 import hashlib
@@ -48,11 +48,15 @@ def need(cond, msg):
         raise AssertionError(msg)
 
 
+class Skip(Exception):
+    """A case that could not compare anything: reported SKIP and counted apart, never as passed."""
+
+
 class Fx:
     """A container: projects/<clones>, ai/ai-brain (git, with a bare remote), cfg and home dirs."""
 
     def __init__(self, script, tmp, brain_fixture=True, hook=True, settings=None, make_cfg=True, env_content=None, sessions=None, readme=None,
-                 env_rows=None, empty_memory=False, flat=False, brain_hook=False, sub_repo=False):
+                 env_rows=None, empty_memory=False, flat=False, brain_hook=False, sub_repo=False, waves=None, s7=None):
         self.script, self.tmp = script, tmp
         self.root = os.path.join(tmp, 'c')
         self.home, self.cfg = os.path.join(tmp, 'home'), os.path.join(tmp, 'cfg')
@@ -60,7 +64,8 @@ class Fx:
         self.output = []
         os.makedirs(self.home)
         os.makedirs(self.cfg)
-        self.brain = plan_st.make(self.root, waves=WAVES, sessions=sessions or SESSIONS, milestones=MILESTONES, clones=()) if brain_fixture \
+        self.brain = plan_st.make(self.root, waves=waves or WAVES, sessions=sessions or SESSIONS, milestones=MILESTONES, clones=(),
+                                  s7=s7(self.projects) if callable(s7) else s7) if brain_fixture \
             else plan_st.make(self.root, waves=[('W1', '☐', 'Acme-Dev2', 'H1', '—', 1)], sessions=None, milestones=None,
                   task_columns=False, clones=())
         if not brain_fixture:  # implicit mode: no Session column anywhere
@@ -1001,6 +1006,7 @@ def planner_create_refuses_a_brain_without_pre_push(fx):
 @case
 def planner_refresh_pulls_clean_skips_dirty_and_other_branch_and_syncs_the_brain(fx):
     pcreated(fx)
+    tidy_originals(fx)  # a real original ignores its .claude and .env* files: the commit below must not track them
     for r in REPOS:  # a new upstream commit for each repo, through the main clone
         push_from(os.path.join(fx.projects, r), 'new.txt', 'n\n')
     push_from(fx.brain, 'extra.md', 'x\n')
@@ -1216,6 +1222,7 @@ def planner_repair_reclones_a_missing_brain_clone_and_refuses_a_foreign_path(fx)
 @case
 def refresh_asks_the_remote_for_the_default_branch_when_origin_head_is_missing(fx):
     pcreated(fx)
+    tidy_originals(fx)
     main = os.path.join(fx.projects, 'acme-api')
     sh(main, 'git', 'push', '-q', 'origin', 'main:trunk')
     sh(fx.tmp, 'git', '--git-dir', os.path.join(fx.tmp, 'remotes', 'acme-api.git'), 'symbolic-ref', 'HEAD', 'refs/heads/trunk')
@@ -1422,7 +1429,1813 @@ def planner_repair_never_writes_through_a_link_into_the_main_clone(fx):
     need(SECRET not in out + err, 'no value in the output')
 
 
+NM_SESSIONS = [('Acme-Dev2', 'Quoter engine', 'acme-api, acme-web', 'own', 'acme-quoter'),
+               ('Acme-Dev1', 'Base', 'acme-api', 'own', 'acme'), ('Acme-Dev3', 'Docs lane', '—', 'own', '—'), PLANNER]
+NMCFG = {'sessions': NM_SESSIONS, 'brain_hook': True}
+BASE_REV = '1ee8dc5'  # 0.28.4: the legacy model's output must stay as it was there
+
+
+def remote_of(fx, r):
+    return os.path.join(fx.tmp, 'remotes', r + '.git')
+
+
+def push_remote(fx, r, name, text='x\n'):
+    """A new commit on the remote of repo r, pushed from a private clone (the original never sees it until it fetches)."""
+    d = os.path.join(fx.tmp, 'pusher-' + r)
+    if not os.path.isdir(d):
+        sh(fx.tmp, 'git', 'clone', '-q', remote_of(fx, r), d)
+        sh(d, 'git', 'config', 'user.name', 'Other Dev')
+        sh(d, 'git', 'config', 'user.email', 'other@acme.example')
+    sh(d, 'git', 'pull', '-q', '--ff-only')
+    push_from(d, name, text)
+
+
+def add_original(fx, name):
+    """One more original clone under the root (own bare remote, executable pre-push)."""
+    bare, seed = remote_of(fx, name), os.path.join(fx.tmp, 'seed-' + name)
+    os.makedirs(seed)
+    with open(os.path.join(seed, 'app.txt'), 'w') as fh:
+        fh.write('app\n')
+    fx.init_repo(seed, bare)
+    main = os.path.join(fx.projects, name)
+    sh(fx.tmp, 'git', 'clone', '-q', bare, main)
+    sh(main, 'git', 'config', 'user.name', 'Acme Dev')
+    sh(main, 'git', 'config', 'user.email', 'dev@acme.example')
+    return main
+
+
+def tidy_originals(fx):
+    """Real originals ignore their .claude and .env* files: do the same, so a clean original is clean."""
+    for r in sorted(os.listdir(fx.projects)):
+        gd = os.path.join(fx.projects, r, '.git')
+        if os.path.isdir(gd):
+            with open(os.path.join(gd, 'info', 'exclude'), 'a') as fh:
+                fh.write('.claude/\n.env*\n')
+
+
+def original_hash(path, refs='refs/heads'):
+    """Working tree (files, links, untracked ones too) + local branches + HEAD + stash of one original."""
+    h = hashlib.sha256()
+    for d, dirs, files in os.walk(path):
+        dirs[:] = sorted(x for x in dirs if x != '.git')
+        for n in sorted(files + [x for x in dirs if os.path.islink(os.path.join(d, x))]):
+            q = os.path.join(d, n)
+            h.update(('%s\0%s\0' % (os.path.relpath(q, path), os.readlink(q) if os.path.islink(q) else open(q, 'rb').read().hex())).encode())
+    for args in (('for-each-ref', refs), ('rev-parse', 'HEAD'), ('stash', 'list'), ('status', '--porcelain')):
+        h.update(sh(path, 'git', *args).encode())
+    return h.hexdigest()
+
+
+def originals_hash(fx, **kw):
+    return {r: original_hash(os.path.join(fx.projects, r), **kw) for r in sorted(os.listdir(fx.projects))
+            if os.path.isdir(os.path.join(fx.projects, r, '.git'))}
+
+
+def nm_created(fx):
+    tidy_originals(fx)
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create', '--apply')
+    need(code == 0, 'create exit %s: %s %s' % (code, out, err))
+    return out
+
+
+def old_planner_clone(fx, r):
+    """What 0.28 left in the planner folder: a full clone of a repo."""
+    d = fx.ws('Acme-Planner', r)
+    sh(fx.tmp, 'git', 'clone', '-q', remote_of(fx, r), d)
+    sh(d, 'git', 'config', 'user.name', 'Acme Dev')
+    sh(d, 'git', 'config', 'user.email', 'dev@acme.example')
+    return d
+
+
+@case
+def session_model_planner_works_in_its_folder_and_never_at_the_project_root(fx):
+    """0.29.0: the planner's cwd is the project root, but its brain clone and README row live under `<root>/<Planner>`:
+    create, refresh, status and remove never write, clone or delete at the project root or in the originals' folder."""
+    plan = json.loads(subprocess.run([sys.executable, '-B', os.path.join(HERE, 'session_plan.py'), '--brain', fx.brain, '--json'],
+                                     capture_output=True, text=True).stdout)
+    need(plan['errors'] == [] and plan['planner']['cwd'] == fx.root and plan['planner']['folder'] == fx.ws('Acme-Planner'),
+         'session model planner block: %r %r' % (plan['errors'], plan['planner']))
+    top, projects = sorted(os.listdir(fx.root)), sorted(os.listdir(fx.projects))
+    nm_created(fx)
+    need(sorted(os.listdir(fx.root)) == top, 'create wrote at the project root: %s' % sorted(os.listdir(fx.root)))
+    need(sorted(os.listdir(fx.projects)) == sorted(projects + ['Acme-Planner']), 'create touched the projects folder: %s' % os.listdir(fx.projects))
+    need(os.path.isdir(os.path.join(pbrain_path(fx), '.git')), 'the brain clone is under the planner folder')
+    need(sorted(os.listdir(fx.ws('Acme-Planner'))) == [os.path.basename(fx.brain)], 'the folder holds only the brain clone: %s' % os.listdir(fx.ws('Acme-Planner')))
+    for r in REPOS:
+        push_remote(fx, r, 'new.txt', 'n\n')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    need(code == 0 and all(os.path.isfile(os.path.join(fx.projects, r, 'new.txt')) for r in REPOS), 'refresh pulls the originals: %s %s' % (out, err))
+    need(sorted(os.listdir(fx.root)) == top and sorted(os.listdir(fx.ws('Acme-Planner'))) == [os.path.basename(fx.brain)],
+         'refresh wrote outside the originals')
+    need(fx.run('--session', 'Acme-Planner', '--status')[0] == 0, 'status')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    need(code == 0 and not os.path.exists(fx.ws('Acme-Planner')), 'remove: %s %s' % (out, err))
+    need(sorted(os.listdir(fx.root)) == top and sorted(os.listdir(fx.projects)) == projects, 'remove deleted or left something outside its folder')
+    need(all(os.path.isfile(os.path.join(fx.projects, r, 'app.txt')) for r in REPOS), 'the originals are intact')
+
+
+@case
+def nm_create_clones_only_the_brain_clone_with_its_checks(fx):
+    tidy_originals(fx)
+    before, orig = fx.snapshot(), originals_hash(fx)
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create')
+    need(code == 0 and 'brain clone only' in out and 'would clone' in out and 'plan only' in out, 'dry run: %s %s' % (out, err))
+    need(fx.snapshot() == before and not os.path.exists(fx.ws('Acme-Planner')), 'dry run wrote something')
+    out = nm_created(fx)
+    b = pbrain_path(fx)
+    need(os.listdir(fx.ws('Acme-Planner')) == [os.path.basename(fx.brain)], 'only the brain clone: %s' % os.listdir(fx.ws('Acme-Planner')))
+    need(os.path.isdir(os.path.join(b, '.git')) and sh(b, 'git', 'remote', 'get-url', 'origin') == remote_of(fx, 'brain'), 'a real clone of the brain remote')
+    need(sh(b, 'git', 'config', 'user.name') == 'Acme Dev' and os.access(os.path.join(b, '.git', 'hooks', 'pre-push'), os.X_OK), 'identity and pre-push')
+    need(sh(b, 'git', 'config', '--local', 'adcm.root') == fx.projects and sh(b, 'git', 'config', '--local', 'adcm.projectRoot') == fx.proj,
+         'the roots are stored in the brain clone')
+    need(not os.path.lexists(fx.ws('Acme-Planner', '.claude')) and 'Trust' not in out
+         and 'open the session folder' not in out and 'project root' in out, 'no memory link, no trust line, it says the planner opens at the root: %s' % out)
+    need('| projects/Acme-Planner/ |' in sh(remote_of(fx, 'brain'), 'git', 'show', 'HEAD:README.md'), 'README row committed')
+    need(originals_hash(fx) == orig, 'create touched an original')
+    snap = fx.snapshot()
+    nm_created(fx)
+    need(fx.snapshot() == snap, 'second create changed the tree')
+
+
+@case
+def nm_create_refuses_without_remote_hook_or_pushed_row(fx):
+    os.unlink(os.path.join(fx.brain, '.git', 'hooks', 'pre-push'))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create', '--apply')
+    need(code == 1 and 'no pre-push' in out and not os.path.exists(fx.ws('Acme-Planner')), 'no hook: %s %s' % (out, err))
+    sh(fx.brain, 'git', 'remote', 'remove', 'origin')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--create', '--apply')
+    need(code == 1 and 'no remote origin' in out and not os.path.exists(fx.ws('Acme-Planner')), 'no remote: %s %s' % (out, err))
+
+
+@case
+def nm_refresh_fast_forwards_only_clean_originals_on_their_default_branch(fx):
+    api, web = os.path.join(fx.projects, 'acme-api'), os.path.join(fx.projects, 'acme-web')
+    feat, div, nor, off = (add_original(fx, n) for n in ('acme-feat', 'acme-div', 'acme-nor', 'acme-off'))
+    tidy_originals(fx)
+    nm_created(fx)
+    for r in ('acme-api', 'acme-web', 'acme-feat', 'acme-div', 'acme-off'):
+        push_remote(fx, r, 'new.txt', 'n\n')
+    with open(os.path.join(web, 'app.txt'), 'a') as fh:  # dirty
+        fh.write('local edit\n')
+    sh(feat, 'git', 'checkout', '-q', '-b', 'feature')  # other branch
+    with open(os.path.join(div, 'mine.txt'), 'w') as fh:  # diverged: a local commit and a new remote one
+        fh.write('m\n')
+    sh(div, 'git', 'add', '-A')
+    sh(div, 'git', 'commit', '-q', '-m', 'mine')
+    sh(nor, 'git', 'remote', 'remove', 'origin')  # no remote
+    sh(off, 'git', 'remote', 'set-url', 'origin', os.path.join(fx.tmp, 'remotes', 'gone.git'))  # offline: the remote does not answer
+    push_from(os.path.join(fx.tmp, 'pusher-acme-api'), 'second.txt', 's\n')
+    before = originals_hash(fx)
+    sess = fx.run('--session', 'Acme-Dev2', '--create', '--apply')
+    need(sess[0] == 0, 'dev workspace: %s' % sess[1])
+    dev_before = original_hash(fx.ws('Acme-Dev2', 'acme-api'))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    need(code == 1, 'one original failed: exit 1, got %s: %s %s' % (code, out, err))  # acme-off: fetch failed
+    need('acme-api: pulled 2 commit(s)' in out and os.path.isfile(os.path.join(api, 'second.txt')), 'clean original pulled: %s' % out)
+    need('acme-web: skipped: dirty' in out and 'acme-feat: skipped: on branch feature, not the default branch main' in out, out)
+    need('acme-div: skipped: diverged (ahead 1, behind 1)' in out and 'acme-nor: skipped: no remote' in out and 'acme-off: fetch failed' in out, out)
+    need('Acme-Dev2' not in out and 'Acme-Dev1' not in out, 'a session folder is never an original: %s' % out)
+    need('ai-brain clone: synced' in out, 'the brain clone is synced after the originals: %s' % out)
+    after = originals_hash(fx)
+    need({r for r in after if after[r] != before[r]} == {'acme-api'}, 'only the fast-forward changed: %s' % [r for r in after if after[r] != before[r]])
+    need(not os.path.exists(os.path.join(web, 'new.txt')) and sh(feat, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == 'feature', 'a skipped original must not move')
+    need(sh(web, 'git', 'stash', 'list') == '' and sh(div, 'git', 'log', '-1', '--format=%s') == 'mine', 'no stash, no reset')
+    need(original_hash(fx.ws('Acme-Dev2', 'acme-api')) == dev_before, 'a dev folder is not touched')
+
+
+@case
+def nm_refresh_exits_0_and_syncs_the_brain_when_nothing_fails(fx):
+    nm_created(fx)
+    push_remote(fx, 'acme-api', 'new.txt', 'n\n')
+    push_from(fx.brain, 'extra.md', 'x\n')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    need(code == 0 and 'acme-api: pulled 1 commit(s)' in out and 'acme-web: up to date' in out, out)
+    need(os.path.isfile(os.path.join(pbrain_path(fx), 'extra.md')) and 'ai-brain clone: synced' in out, 'brain synced: %s' % out)
+
+
+@case
+def nm_refresh_stops_at_a_silent_remote_and_goes_on_with_the_others(fx):
+    silent = add_original(fx, 'acme-silent')
+    tidy_originals(fx)
+    nm_created(fx)
+    pid = os.path.join(fx.tmp, 'ssh.pid')
+    script = os.path.join(fx.tmp, 'silent-ssh.sh')
+    with open(script, 'w') as fh:
+        fh.write('#!/bin/sh\necho $$ > %s\nexec sleep 120\n' % pid)
+    os.chmod(script, 0o755)
+    sh(silent, 'git', 'config', 'remote.origin.url', 'ssh://silent.invalid/repo.git')
+    sh(silent, 'git', 'config', 'core.sshCommand', script)
+    push_remote(fx, 'acme-web', 'new.txt', 'n\n')
+    before = original_hash(silent)
+    import time
+    t = time.time()
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    took = time.time() - t
+    need(code == 1 and 'acme-silent: fetch failed: timed out after 15 s' in out and 'acme-web: pulled 1 commit(s)' in out, 'silent remote: %s %s' % (out, err))
+    need(took < 60, 'the run must stop at the timeout, took %.0f s' % took)
+    time.sleep(0.3)
+    gone = False
+    try:
+        os.kill(int(open(pid).read().strip()), 0)
+    except (OSError, ValueError):
+        gone = True
+    need(gone, 'the silent transport process must be killed with its group')
+    need(original_hash(silent) == before, 'the silent original did not change')
+
+
+@case
+def nm_status_one_line_per_original_and_ok_only_when_default_clean_and_equal(fx):
+    feat, dirty = add_original(fx, 'acme-feat'), add_original(fx, 'acme-dirty')
+    tidy_originals(fx)
+    nm_created(fx)
+    sh(feat, 'git', 'checkout', '-q', '-b', 'feature')
+    with open(os.path.join(dirty, 'app.txt'), 'a') as fh:
+        fh.write('edit\n')
+    push_remote(fx, 'acme-web', 'new.txt', 'n\n')
+    sh(os.path.join(fx.projects, 'acme-web'), 'git', 'fetch', '-q')  # behind 1, from the last fetch
+    with open(os.path.join(fx.projects, 'acme-api', 'l.txt'), 'w') as fh:
+        fh.write('l\n')
+    sh(os.path.join(fx.projects, 'acme-api'), 'git', 'add', '-A')
+    sh(os.path.join(fx.projects, 'acme-api'), 'git', 'commit', '-q', '-m', 'local')
+    snap = originals_hash(fx, refs='refs')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--status')
+    need(code == 0 and 'ai-brain clone: branch main · clean' in out and 'last fetch' in out, out)
+    lines = {l.split(':')[0].strip(): l for l in out.split('\n') if l.startswith('  acme-')}
+    need(len(lines) == 4, 'one line per original: %s' % out)
+    need('branch main · clean · ahead 1 behind 0 · not ok: ahead 1' in lines['acme-api'], lines['acme-api'])
+    need('branch main · clean · ahead 0 behind 1 · not ok: behind 1' in lines['acme-web'], lines['acme-web'])
+    need('branch feature · clean' in lines['acme-feat'] and 'not on' not in lines['acme-feat'] and 'not the default branch main' in lines['acme-feat'], lines['acme-feat'])
+    need('branch main · dirty' in lines['acme-dirty'] and 'not ok: dirty' in lines['acme-dirty'], lines['acme-dirty'])
+    sh(os.path.join(fx.projects, 'acme-api'), 'git', 'reset', '-q', '--hard', 'origin/main')
+    out = fx.run('--session', 'Acme-Planner', '--status')[1]
+    need('acme-api: branch main · clean · ahead 0 behind 0 · ok' in out, 'equal to origin on its default branch is ok: %s' % out)
+    need(originals_hash(fx, refs='refs') != snap, 'sanity: the test itself changed acme-api')
+    snap = originals_hash(fx, refs='refs')
+    fx.run('--session', 'Acme-Planner', '--status')
+    need(originals_hash(fx, refs='refs') == snap, 'status changed an original (tree or any ref)')
+
+
+@case
+def nm_repair_restores_the_brain_clone_and_lists_old_code_clones_without_deleting(fx):
+    nm_created(fx)
+    clean, dirty = old_planner_clone(fx, 'acme-api'), old_planner_clone(fx, 'acme-web')
+    with open(os.path.join(dirty, 'app.txt'), 'a') as fh:
+        fh.write('edit\n')
+    b = pbrain_path(fx)
+    sh(b, 'git', 'config', '--local', '--unset', 'adcm.root')
+    sh(b, 'git', 'config', '--local', 'user.name', 'Wrong')
+    orig = originals_hash(fx, refs='refs')
+    snap = {d: original_hash(d) for d in (clean, dirty)}
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair')
+    need(code == 0 and 'pending (add --apply)' in out and sh(b, 'git', 'config', 'user.name') == 'Wrong', 'dry run changes nothing: %s' % out)
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    need(code == 0 and sh(b, 'git', 'config', 'user.name') == 'Acme Dev' and sh(b, 'git', 'config', '--local', 'adcm.root') == fx.projects, 'brain clone restored: %s %s' % (out, err))
+    need('no longer used' in out and '%s: safe to delete' % clean in out and '%s: NOT safe to delete: uncommitted change' % dirty in out, 'leftovers listed: %s' % out)
+    need(all(os.path.isdir(d) for d in (clean, dirty)) and {d: original_hash(d) for d in (clean, dirty)} == snap, 'repair deleted or changed an old clone')
+    need(originals_hash(fx, refs='refs') == orig, 'repair touched an original')
+    shutil.rmtree(b)
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair', '--apply')
+    need(code == 0 and os.path.isdir(os.path.join(b, '.git')) and sh(b, 'git', 'config', '--local', 'adcm.root') == fx.projects, 'a missing brain clone comes back: %s %s' % (out, err))
+    need(out.rstrip().split('\n')[-1].startswith('repair: '), 'last line is the repair summary: %s' % out)
+
+
+@case
+def nm_remove_refuses_unpushed_or_dirty_old_clones_and_never_touches_an_original(fx):
+    nm_created(fx)
+    api, web = old_planner_clone(fx, 'acme-api'), old_planner_clone(fx, 'acme-web')
+    orig = originals_hash(fx, refs='refs')
+    with open(os.path.join(api, 'x.txt'), 'w') as fh:
+        fh.write('x\n')
+    sh(api, 'git', 'add', '-A')
+    sh(api, 'git', 'commit', '-q', '-m', 'unpushed')
+    with open(os.path.join(web, 'app.txt'), 'a') as fh:
+        fh.write('edit\n')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    need(code == 1 and 'acme-api: 1 commits are on no remote' in out and 'acme-web: uncommitted change' in out and os.path.isdir(api), 'refused: %s' % out)
+    sh(api, 'git', 'push', '-q')
+    sh(web, 'git', 'checkout', '-q', '--', '.')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove')
+    need(code == 0 and os.path.isdir(api) and 'plan only' in out, 'dry run deletes nothing: %s' % out)
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    need(code == 0 and not os.path.exists(fx.ws('Acme-Planner')), 'remove: %s %s' % (out, err))
+    need('| projects/Acme-Planner/ |' not in open(os.path.join(fx.brain, 'README.md'), encoding='utf-8').read(), 'row dropped')
+    need(originals_hash(fx, refs='refs') == orig and all(os.path.isfile(os.path.join(fx.projects, r, 'app.txt')) for r in REPOS), 'an original changed')
+
+
+# ---------------------------------------------------------------- 0.29.0 audit round
+def repair_lines(fx):
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair')
+    need(code == 0, 'repair exit %s: %s %s' % (code, out, err))
+    return out, {l.split(': ', 1)[0].strip().split(os.sep)[-1]: l for l in out.split('\n') if 'no longer used' in l}
+
+
+@case
+def nm_repair_names_the_refusal_of_a_whole_folder_on_every_leftover(fx):
+    nm_created(fx)
+    old_planner_clone(fx, 'acme-api'), old_planner_clone(fx, 'acme-web')
+    real = os.path.join(fx.tmp, 'real-planner')
+    shutil.move(fx.ws('Acme-Planner'), real)
+    os.symlink(real, fx.ws('Acme-Planner'))
+    out, lines = repair_lines(fx)
+    need(set(lines) == {'acme-api', 'acme-web'}, 'both leftovers listed: %s' % out)
+    for r, l in lines.items():
+        need('NOT safe to delete' in l and 'is a symlink' in l and 'safe to delete: ' not in l.replace('NOT safe to delete: ', ''), '%s: %s' % (r, l))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    need(code == 1 and 'is a symlink' in out and os.path.isdir(real), 'remove refuses the symlinked folder: %s' % out)
+
+
+def tagged_only(fx, d, push=False):
+    """A commit that no branch holds (detached, tagged v1), as a leftover's only copy of some work; `push`: the tag goes to the remote."""
+    sh(d, 'git', 'checkout', '-q', '--detach')
+    sh(d, 'git', 'commit', '-q', '--allow-empty', '-m', 'only in a tag')
+    sh(d, 'git', 'tag', 'v1')
+    if push:
+        sh(d, 'git', 'push', '-q', 'origin', 'v1')
+    sh(d, 'git', 'checkout', '-q', 'main')
+    sh(d, 'git', 'reflog', 'expire', '--expire=now', '--all')
+
+
+@case
+def nm_leftover_whose_commit_is_held_only_by_a_local_tag_is_not_safe_to_delete(fx):
+    nm_created(fx)
+    api, web = old_planner_clone(fx, 'acme-api'), old_planner_clone(fx, 'acme-web')
+    tagged_only(fx, api)
+    tagged_only(fx, web, push=True)
+    out, lines = repair_lines(fx)
+    need('NOT safe to delete' in lines['acme-api'] and 'v1' in lines['acme-api'] and 'tag' in lines['acme-api'], 'a local tag holds the commit: %s' % lines['acme-api'])
+    need('acme-web: safe to delete' in lines['acme-web'].replace(os.path.join(fx.ws('Acme-Planner'), 'acme-web'), 'acme-web'), 'a tag the remote has: %s' % lines['acme-web'])
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    need(code == 1 and 'acme-api' in out and 'tag' in out and os.path.isdir(api), 'remove refuses it too: %s' % out)
+
+
+@case
+def nm_leftover_with_git_ignored_content_names_it_on_the_same_line(fx):
+    nm_created(fx)
+    api, web = old_planner_clone(fx, 'acme-api'), old_planner_clone(fx, 'acme-web')
+    os.makedirs(os.path.join(api, 'node_modules'))
+    open(os.path.join(api, 'node_modules', 'a.js'), 'w').write('1')
+    open(os.path.join(api, '.git', 'info', 'exclude'), 'a').write('node_modules\n')
+    out, lines = repair_lines(fx)
+    need('safe to delete' in lines['acme-api'] and 'node_modules' in lines['acme-api'], 'the ignored content is named on the line: %s' % lines['acme-api'])
+    need('node_modules' not in lines['acme-web'] and 'ignored' not in lines['acme-web'], 'a clean leftover says nothing more: %s' % lines['acme-web'])
+
+
+@case
+def nm_leftover_with_a_stash_or_an_unpushed_branch_is_not_safe_to_delete(fx):
+    nm_created(fx)
+    api, web = old_planner_clone(fx, 'acme-api'), old_planner_clone(fx, 'acme-web')
+    open(os.path.join(api, 'app.txt'), 'a').write('stashed\n')
+    sh(api, 'git', 'stash')
+    sh(web, 'git', 'checkout', '-q', '-b', 'side')
+    sh(web, 'git', 'push', '-q', '-u', 'origin', 'side')
+    sh(web, 'git', 'commit', '-q', '--allow-empty', '-m', 'ahead of its upstream')
+    sh(web, 'git', 'checkout', '-q', 'main')
+    out, lines = repair_lines(fx)
+    need('NOT safe to delete' in lines['acme-api'] and '1 stashes' in lines['acme-api'], 'stash: %s' % lines['acme-api'])
+    need('NOT safe to delete' in lines['acme-web'] and 'unpushed commits' in lines['acme-web'], 'unpushed commits of a branch: %s' % lines['acme-web'])
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    need(code == 1 and '1 stashes' in out and 'unpushed commits' in out, 'remove refuses both: %s' % out)
+
+
+@case
+def nm_leftover_that_is_clean_and_pushed_is_safe_to_delete(fx):
+    nm_created(fx)
+    old_planner_clone(fx, 'acme-api')
+    out, lines = repair_lines(fx)
+    need(lines['acme-api'].endswith(': safe to delete'), 'clean and pushed: %s' % lines['acme-api'])
+
+
+@case
+def nm_a_symlink_into_a_session_folder_is_not_an_original(fx):
+    nm_created(fx)
+    need(fx.run('--session', 'Acme-Dev2', '--create', '--apply')[0] == 0, 'dev workspace')
+    dev_api = fx.ws('Acme-Dev2', 'acme-api')
+    os.symlink(dev_api, os.path.join(fx.projects, 'acme-link'))
+    os.symlink(pbrain_path(fx), os.path.join(fx.projects, 'brain-link'))
+    for r in REPOS:
+        push_remote(fx, r, 'new.txt', 'n\n')
+    before = original_hash(dev_api)
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    need(code == 0 and 'acme-link: skipped: a symlink into the session folder Acme-Dev2, not an original' in out, 'refresh says why: %s %s' % (out, err))
+    need('brain-link: skipped: a symlink into the session folder Acme-Planner, not an original' in out, 'the planner folder too: %s' % out)
+    need(original_hash(dev_api) == before and not os.path.exists(os.path.join(dev_api, 'new.txt')), 'the dev clone never moved')
+    need(os.path.isfile(os.path.join(fx.projects, 'acme-api', 'new.txt')), 'a real original is still pulled')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--status')
+    need(code == 0 and any(l.startswith('  acme-link: skipped') and 'not an original' in l for l in out.split('\n')), 'status says why: %s' % out)
+    need(not any(l.startswith('  acme-link: branch') for l in out.split('\n')), 'status gives it no original line: %s' % out)
+    need(any(l.startswith('  acme-api: branch') for l in out.split('\n')), 'a real original keeps its line')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    need(code == 0, 'remove is unchanged: %s %s' % (out, err))
+
+
+@case
+def nm_refresh_only_fast_forwards_even_when_the_clone_asks_for_a_merge_commit(fx):
+    nm_created(fx)
+    api = os.path.join(fx.projects, 'acme-api')
+    sh(api, 'git', 'config', 'pull.ff', 'false')
+    sh(api, 'git', 'config', 'merge.ff', 'false')
+    push_remote(fx, 'acme-api', 'new.txt', 'n\n')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    need(code == 0 and 'acme-api: pulled 1 commit(s)' in out, 'pulled: %s %s' % (out, err))
+    need(sh(api, 'git', 'rev-parse', 'HEAD') == sh(api, 'git', 'rev-parse', 'origin/main') and sh(api, 'git', 'rev-list', '--merges', 'HEAD') == '',
+         'a fast-forward, never a merge commit')
+
+
+def base_scripts(tmp):
+    """The 0.28.4 templates, extracted from git into tmp; None outside the repo or without that revision."""
+    rel = subprocess.run(['git', '-C', HERE, 'rev-parse', '--show-prefix'], capture_output=True, text=True).stdout.strip()
+    if not rel or subprocess.run(['git', '-C', HERE, 'cat-file', '-e', BASE_REV + '^{commit}'], capture_output=True).returncode:
+        return None
+    dest = os.path.join(tmp, 'base-templates')
+    os.makedirs(dest)
+    arc = subprocess.run(['git', '-C', HERE, 'archive', BASE_REV, '--', '.'], capture_output=True)
+    if arc.returncode:
+        return None
+    subprocess.run(['tar', '-x', '-C', dest], input=arc.stdout, check=True)
+    return os.path.join(dest, 'session_workspace.py')
+
+
+@case
+def legacy_planner_output_equals_0_28_4(fx):
+    """A plan with a dev on Workspace `main` (and the implicit ones) goes through the code of 0.28.4: same output, line by line."""
+    base = base_scripts(fx.tmp)
+    if base is None:
+        raise Skip('git revision %s not available here: the legacy output was not compared' % BASE_REV)
+    steps = [('--create',), ('--create', '--apply'), ('--status',), ('--refresh',), ('--repair',), ('--repair', '--apply'), ('--remove',), ('--remove', '--apply')]
+    runs = []
+    for tag, script in (('old', base), ('new', os.path.join(HERE, 'session_workspace.py'))):
+        f = Fx(script, os.path.join(fx.tmp, tag), **PCFG)
+        outs = []
+        for st in steps:
+            if st == ('--refresh',):
+                tidy_originals(f)  # the commit must not track the .claude and .env* files the clones ignore (0.29 never overwrites an ignored file)
+                for r in REPOS:
+                    push_from(os.path.join(f.projects, r), 'new.txt', 'n\n')
+                with open(f.ws('Acme-Planner', 'acme-web', 'app.txt'), 'a') as fh:
+                    fh.write('local edit\n')
+            if st == ('--remove', '--apply'):
+                sh(f.ws('Acme-Planner', 'acme-web'), 'git', 'checkout', '-q', '--', '.')
+            code, out, err = f.run('--session', 'Acme-Planner', *st)
+            outs.append((st, code, re.sub(r'\b[0-9a-f]{7,40}\b', '<H>', (out + err).replace(re.sub(r'[^A-Za-z0-9]', '-', f.tmp), '<S>').replace(f.tmp, '<T>'))))
+        runs.append(outs)
+    for a, b in zip(*runs):
+        need(a == b, 'legacy output differs from %s for %s:\n--old--\n%s\n--new--\n%s' % (BASE_REV, ' '.join(a[0]), a[2], b[2]))
+    need(any('pulled' in o[2] for o in runs[1]), 'sanity: the refresh step pulled something')
+
+
+def refused_lines(out):
+    return [l for l in out.split('\n') if l.startswith('refused:')]
+
+
+@case
+def remove_refuses_work_hidden_from_git_status(fx):
+    created(fx)
+    api = fx.ws('Acme-Dev2', 'acme-api')
+    # 1. an untracked file in a clone whose config hides untracked files
+    sh(api, 'git', 'config', 'status.showUntrackedFiles', 'no')
+    open(os.path.join(api, 'WORK.txt'), 'w').write('real work\n')
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--remove', '--apply')
+    need(code == 1 and any('uncommitted change' in l and 'WORK.txt' in l for l in refused_lines(out)) and os.path.isdir(api), 'hidden untracked file: %s' % out)
+    os.unlink(os.path.join(api, 'WORK.txt'))
+    # 2. an edit of a file flagged assume-unchanged, then skip-worktree
+    for flag in ('assume-unchanged', 'skip-worktree'):
+        sh(api, 'git', 'update-index', '--' + flag, 'app.txt')
+        open(os.path.join(api, 'app.txt'), 'a').write('EDIT\n')
+        code, out, _ = fx.run('--session', 'Acme-Dev2', '--remove', '--apply')
+        need(code == 1 and any('app.txt' in l and 'hidden from git status' in l for l in refused_lines(out)) and os.path.isdir(api), '%s edit: %s' % (flag, out))
+        sh(api, 'git', 'update-index', '--no-' + flag, 'app.txt')
+        sh(api, 'git', 'checkout', '-q', '--', 'app.txt')
+    # 3. a sparse checkout: the file is flagged and simply absent, nothing of anyone's is lost
+    sh(api, 'git', 'update-index', '--skip-worktree', 'app.txt')
+    os.unlink(os.path.join(api, 'app.txt'))
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--remove', '--apply')
+    need(code == 0 and not refused_lines(out) and not os.path.exists(fx.ws('Acme-Dev2')), 'a sparse (absent) file does not refuse: %s' % out)
+
+
+@case
+def remove_refuses_ignored_content_that_nothing_brings_back_and_names_it(fx):
+    created(fx)
+    api, web = fx.ws('Acme-Dev2', 'acme-api'), fx.ws('Acme-Dev2', 'acme-web')
+    open(os.path.join(api, '.git', 'info', 'exclude'), 'a').write('notes/\n')
+    os.makedirs(os.path.join(api, 'notes'))
+    open(os.path.join(api, 'notes', 'design.md'), 'w').write('real\n')
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--remove', '--apply')
+    need(code == 1 and any('acme-api' in l and 'notes' in l and 'move it out' in l for l in refused_lines(out)) and os.path.isdir(api),
+         'ignored notes refuse and are named: %s' % out)
+    shutil.rmtree(os.path.join(api, 'notes'))
+    # an env file session-workspace copied passes while it is untouched, and is named once someone edited it
+    env = os.path.join(web, '.env.local')
+    need(os.path.isfile(env), 'fixture: the env file was copied')
+    open(env, 'a').write('EXTRA=1\n')
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--remove', '--apply')
+    need(code == 1 and any('acme-web' in l and '.env.local' in l for l in refused_lines(out)) and os.path.isdir(web), 'an edited env file refuses: %s' % out)
+    shutil.copyfile(os.path.join(fx.projects, 'acme-web', '.env.local'), env)
+    # a hand-made ignored env file the original does not have is someone's too
+    open(os.path.join(web, '.env.mine'), 'w').write('X=1\n')
+    open(os.path.join(web, '.git', 'info', 'exclude'), 'a').write('.env.mine\n')
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--remove', '--apply')
+    need(code == 1 and any('.env.mine' in l for l in refused_lines(out)), 'an env file the original lacks refuses: %s' % out)
+
+
+@case
+def a_healthy_pushed_clone_with_dependency_output_and_untouched_env_files_is_removable(fx):
+    created(fx)
+    api, web = fx.ws('Acme-Dev2', 'acme-api'), fx.ws('Acme-Dev2', 'acme-web')
+    for d in (api, web):
+        for rel in ('node_modules/a.js', 'dist/b.js', '.next/c.js', 'pkg/__pycache__/d.pyc', 'tsconfig.tsbuildinfo', '.DS_Store'):
+            q = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(q), exist_ok=True)
+            open(q, 'w').write('1')
+        open(os.path.join(d, '.git', 'info', 'exclude'), 'a').write('node_modules\ndist\n.next\n__pycache__\n*.tsbuildinfo\n.DS_Store\n')
+    code, out, _ = fx.run('--session', 'Acme-Dev2', '--remove')
+    need(code == 0 and not refused_lines(out) and 'node_modules' in out, 'plan: nothing refused, the ignored output is listed: %s' % out)
+    code, out, err = fx.run('--session', 'Acme-Dev2', '--remove', '--apply')
+    need(code == 0 and not os.path.exists(fx.ws('Acme-Dev2')), 'removed: %s %s' % (out, err))
+
+
+@case
+def nm_leftover_with_regenerable_output_is_safe_and_with_real_ignored_content_is_not_and_repair_and_remove_agree(fx):
+    nm_created(fx)
+    api, web = old_planner_clone(fx, 'acme-api'), old_planner_clone(fx, 'acme-web')
+    open(os.path.join(web, '.git', 'info', 'exclude'), 'a').write('node_modules\n.turbo\n')
+    for rel in ('node_modules/a.js', '.turbo/b.json'):
+        os.makedirs(os.path.dirname(os.path.join(web, rel)), exist_ok=True)
+        open(os.path.join(web, rel), 'w').write('1')
+    open(os.path.join(api, '.git', 'info', 'exclude'), 'a').write('scratch.txt\n')
+    open(os.path.join(api, 'scratch.txt'), 'w').write('keep me\n')
+    out, lines = repair_lines(fx)
+    need('NOT safe to delete' in lines['acme-api'] and 'scratch.txt' in lines['acme-api'], 'real ignored content: %s' % lines['acme-api'])
+    need(lines['acme-web'].strip().startswith('no longer used') and 'safe to delete' in lines['acme-web'] and 'NOT' not in lines['acme-web'],
+         'regenerable output only: %s' % lines['acme-web'])
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    need(code == 1 and any('acme-api' in l and 'scratch.txt' in l for l in refused_lines(out)) and not any('acme-web' in l for l in refused_lines(out)) and os.path.isdir(api),
+         'remove refuses what repair called not safe, and only that: %s' % out)
+    os.unlink(os.path.join(api, 'scratch.txt'))
+    out, lines = repair_lines(fx)
+    need(all('safe to delete' in l and 'NOT' not in l for l in lines.values()), 'both safe now: %s' % lines)
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    need(code == 0 and not os.path.exists(fx.ws('Acme-Planner')), 'and remove goes through: %s %s' % (out, err))
+
+
+@case
+def nm_leftover_whose_commit_is_held_only_by_a_custom_ref_is_not_safe_but_a_reflog_only_commit_is(fx):
+    nm_created(fx)
+    api, web = old_planner_clone(fx, 'acme-api'), old_planner_clone(fx, 'acme-web')
+    sh(api, 'git', 'checkout', '-q', '--detach')
+    sh(api, 'git', 'commit', '-q', '--allow-empty', '-m', 'only in a custom ref')
+    sh(api, 'git', 'update-ref', 'refs/keep/work', sh(api, 'git', 'rev-parse', 'HEAD'))
+    sh(api, 'git', 'checkout', '-q', 'main')
+    sh(api, 'git', 'commit', '-q', '--allow-empty', '-m', 'amended away')
+    sh(web, 'git', 'commit', '-q', '--allow-empty', '-m', 'amended away')
+    sh(web, 'git', 'reset', '-q', '--hard', 'HEAD~1')  # the commit lives in the reflog only
+    sh(api, 'git', 'reset', '-q', '--hard', 'HEAD~1')
+    sh(api, 'git', 'reflog', 'expire', '--expire=now', '--all')
+    out, lines = repair_lines(fx)
+    need('NOT safe to delete' in lines['acme-api'] and 'commits are on no remote' in lines['acme-api'], 'refs/keep/* holds a commit: %s' % lines['acme-api'])
+    need('safe to delete' in lines['acme-web'] and 'NOT' not in lines['acme-web'], 'a reflog-only commit stays allowed: %s' % lines['acme-web'])
+    code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    need(code == 1 and any('acme-api' in l and 'no remote' in l for l in refused_lines(out)) and os.path.isdir(api), 'remove refuses it too: %s' % out)
+
+
+@case
+def nm_the_remote_is_asked_for_tags_once_per_clone(fx):
+    nm_created(fx)
+    api = old_planner_clone(fx, 'acme-api')
+    tagged_only(fx, api)
+    shim = os.path.join(fx.tmp, 'shim')
+    os.makedirs(shim)
+    log = os.path.join(fx.tmp, 'ls-remote.log')
+    real = shutil.which('git')
+    with open(os.path.join(shim, 'git'), 'w') as fh:
+        fh.write('#!/bin/sh\ncase "$*" in *ls-remote*) echo x >> "%s";; esac\nexec "%s" "$@"\n' % (log, real))
+    os.chmod(os.path.join(shim, 'git'), 0o755)
+    old = os.environ['PATH']
+    os.environ['PATH'] = shim + os.pathsep + old
+    try:
+        code, out, err = fx.run('--session', 'Acme-Planner', '--remove', '--apply')
+    finally:
+        os.environ['PATH'] = old
+    need(code == 1 and 'v1' in out, 'refused through the tag: %s %s' % (out, err))
+    asked = len(open(log).read().split()) if os.path.exists(log) else 0
+    need(asked == 1, 'one ls-remote for the one clone, got %d' % asked)
+
+
+@case
+def nm_a_symlink_into_a_folder_of_no_session_is_not_an_original_either(fx):
+    nm_created(fx)
+    stale = os.path.join(fx.projects, 'Acme-Dev9')
+    os.makedirs(stale)
+    sh(fx.tmp, 'git', 'clone', '-q', remote_of(fx, 'acme-web'), os.path.join(stale, 'acme-web'))
+    os.symlink(os.path.join(stale, 'acme-web'), os.path.join(fx.projects, 'stale-web'))
+    os.symlink(os.path.join('Acme-Dev9', 'acme-web'), os.path.join(fx.projects, 'rel-web'))
+    push_remote(fx, 'acme-web', 'n.txt')
+    before = sh(os.path.join(stale, 'acme-web'), 'git', 'rev-parse', 'HEAD')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    need(code == 0 and 'stale-web: skipped: a symlink into the session folder Acme-Dev9, not an original' in out
+         and 'rel-web: skipped: a symlink into the session folder Acme-Dev9, not an original' in out, 'refresh says why: %s %s' % (out, err))
+    need(sh(os.path.join(stale, 'acme-web'), 'git', 'rev-parse', 'HEAD') == before, 'the stale clone never moved')
+    need(os.path.isfile(os.path.join(fx.projects, 'acme-web', 'n.txt')), 'the real original is still pulled')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--status')
+    need(any(l.startswith('  stale-web: skipped') for l in out.split('\n')), 'status says why: %s' % out)
+
+
+# ---------------------------------------------------------------- 0.29: move a dev out of the originals (--migrate), --return-originals
+MIG_SESSIONS = [('Acme-Dev2', 'Quoter engine', 'acme-api, acme-web', 'own', 'acme-quoter'),
+                ('Acme-Dev1', 'Base', 'acme-api, acme-web', 'main', 'acme'),
+                ('Acme-Dev3', 'Docs lane', 'acme-docs', 'own', '—'), PLANNER]
+MIG_WAVES = [('W1', '☐', 'Acme-Dev2', 'H1', '—', 1), ('W2', '☐', 'Acme-Dev1', 'H1', '—', 1), ('W3', '☐', 'Acme-Dev3', 'H1', '—', 1),
+             ('W4', '☐', 'Acme-Dev1', 'H1', 'W2', 1)]
+
+
+def mig_s7(projects):
+    def body(w):
+        return ('Work in %s/acme-api/src and %s/acme-web/app, read %s/acme-docs/README.md and %s/acme-api.\n'
+                'Own note for %s.' % (projects, projects, projects, projects, w))
+    return ''.join(plan_st.prompt(w, 'a', body(w), claim=True) for w, *_ in MIG_WAVES)
+
+
+MIGCFG = {'sessions': MIG_SESSIONS, 'env_rows': ENV_ROWS, 'brain_hook': True, 'waves': MIG_WAVES, 's7': mig_s7}
+FEATURE = 'feat/x'
+
+
+def sp(fx, *args):
+    p = subprocess.run([sys.executable, '-B', os.path.join(HERE, 'session_plan.py'), '--brain', fx.brain] + list(args), capture_output=True,
+                       text=True, env={'PATH': os.environ.get('PATH', ''), 'HOME': fx.home, 'GIT_CONFIG_GLOBAL': os.devnull,
+                                       'GIT_CONFIG_NOSYSTEM': '1'})
+    return p.returncode, p.stdout, p.stderr
+
+
+def commit_brain(fx, msg):
+    sh(fx.brain, 'git', 'add', '-A')
+    sh(fx.brain, 'git', 'commit', '-q', '-m', msg)
+    sh(fx.brain, 'git', 'push', '-q')
+
+
+def exec_text(fx, ref=None):
+    """execute.md of the brain: the working tree, or as the remote holds it."""
+    if ref:
+        return sh(remote_of(fx, 'brain'), 'git', 'show', 'HEAD:execute.md')
+    return open(os.path.join(fx.brain, 'execute.md'), encoding='utf-8').read()
+
+
+def fence_of(text, wid):
+    """The prompt fence of wave `wid` (its body lines)."""
+    m = re.search(r'### %s · a [^\n]*\n\n```text\n(.*?)\n```' % wid, text, re.S)
+    need(m is not None, 'no fence for %s' % wid)
+    return m.group(1).split('\n')
+
+
+def mig_ready(fx, claim=True):
+    """The 0.28 state: Dev1 works in the originals on a pushed feature branch, its prompts are stamped, W2 is claimed (🔄)."""
+    add_original(fx, 'acme-docs')
+    tidy_originals(fx)
+    for r in REPOS:
+        d = os.path.join(fx.projects, r)
+        sh(d, 'git', 'checkout', '-q', '-b', FEATURE)
+        push_from_branch(d, 'feat.txt', 'feature work\n')
+    code, out, err = sp(fx, '--stamp')
+    need(code == 0, 'legacy stamp: %s %s' % (out, err))
+    commit_brain(fx, 'stamp')
+    if claim:
+        fp = re.search(r'PLAN: W2 · ([0-9a-f]{12})', exec_text(fx)).group(1)
+        code, out, err = sp(fx, '--claim', 'W2', '--plan', fp, '--session', 'Acme-Dev1')
+        need(code == 0 and 'claim ok' in out, 'claim: %s %s' % (out, err))
+
+
+def push_from_branch(path, name, text):
+    with open(os.path.join(path, name), 'w') as fh:
+        fh.write(text)
+    sh(path, 'git', 'add', '-A')
+    sh(path, 'git', 'commit', '-q', '-m', 'add ' + name)
+    sh(path, 'git', 'push', '-q', '-u', 'origin', sh(path, 'git', 'rev-parse', '--abbrev-ref', 'HEAD'))
+
+
+def orig_state(fx):
+    """Every original: working tree, index, branches, HEAD, stash (original_hash) plus the index listing."""
+    out = {}
+    for r in sorted(os.listdir(fx.projects)):
+        p = os.path.join(fx.projects, r)
+        if os.path.isdir(os.path.join(p, '.git')):
+            out[r] = original_hash(p) + sh(p, 'git', 'ls-files', '-s') + sh(p, 'git', 'rev-parse', '--symbolic-full-name', 'HEAD')
+    return out
+
+
+def brain_state(fx):
+    h = hashlib.sha256()
+    for n in sorted(os.listdir(fx.brain)):
+        q = os.path.join(fx.brain, n)
+        if os.path.isfile(q):
+            h.update(open(q, 'rb').read())
+    return (sh(fx.brain, 'git', 'rev-parse', 'HEAD'), sh(remote_of(fx, 'brain'), 'git', 'rev-parse', 'HEAD'), h.hexdigest(),
+            sh(fx.brain, 'git', 'status', '--porcelain'))
+
+
+def migrate(fx, *extra, dev='Acme-Dev1'):
+    return fx.run('--session', dev, '--migrate', *extra)
+
+
+def env_rows_of(text):
+    return [l for l in text.split('\n') if re.match(r'^\| Acme-Dev\d \| \d', l)]
+
+
+def sessions_rows_of(text):
+    return [l for l in text.split('\n') if re.match(r'^\| Acme-(Dev\d|Planner) \| ', l) and ('own' in l or 'main' in l or 'planner' in l)]
+
+
+@case
+def migrate_refuses_each_missing_piece_before_changing_anything(fx):
+    mig_ready(fx)
+    api, web = os.path.join(fx.projects, 'acme-api'), os.path.join(fx.projects, 'acme-web')
+
+    def tracked_edit():
+        open(os.path.join(api, 'app.txt'), 'a').write('edit\n')
+        return lambda: sh(api, 'git', 'checkout', '-q', '--', 'app.txt')
+
+    def untracked():
+        open(os.path.join(api, 'new.txt'), 'w').write('n\n')
+        return lambda: os.unlink(os.path.join(api, 'new.txt'))
+
+    def hidden():
+        sh(api, 'git', 'update-index', '--assume-unchanged', 'app.txt')
+        open(os.path.join(api, 'app.txt'), 'a').write('hidden\n')
+
+        def undo():
+            sh(api, 'git', 'update-index', '--no-assume-unchanged', 'app.txt')
+            sh(api, 'git', 'checkout', '-q', '--', 'app.txt')
+        return undo
+
+    def unpushed():
+        open(os.path.join(api, 'u.txt'), 'w').write('u\n')
+        sh(api, 'git', 'add', '-A')
+        sh(api, 'git', 'commit', '-q', '-m', 'unpushed')
+        return lambda: sh(api, 'git', 'reset', '-q', '--hard', 'HEAD~1')
+
+    def stash():
+        open(os.path.join(api, 'app.txt'), 'a').write('stashed\n')
+        sh(api, 'git', 'stash', '-q')
+        return lambda: sh(api, 'git', 'stash', 'drop', '-q')
+
+    def detached():
+        sh(api, 'git', 'checkout', '-q', '--detach')
+        return lambda: sh(api, 'git', 'checkout', '-q', FEATURE)
+
+    def local_only():
+        sh(api, 'git', 'checkout', '-q', '-b', 'local-only')
+        return lambda: (sh(api, 'git', 'checkout', '-q', FEATURE), sh(api, 'git', 'branch', '-q', '-D', 'local-only'))
+
+    scenarios = [('uncommitted change: app.txt', tracked_edit), ('uncommitted change: new.txt', untracked),
+                 ('hidden from git status', hidden), ('1 commit(s) of the current branch are not on origin (push them: git push origin', unpushed), ('1 stash(es)', stash),
+                 ('HEAD is detached', detached), ('branch local-only is not on the remote', local_only)]
+    for needle, setup in scenarios:
+        undo = setup()
+        before, brain, snap = orig_state(fx), brain_state(fx), fx.snapshot()
+        code, out, err = migrate(fx, '--apply')
+        need(code == 1 and 'refused: acme-api: ' in out and needle in out and 'nothing was changed' in out, '%s: exit %s: %s %s' % (needle, code, out, err))
+        need(not os.path.exists(fx.ws('Acme-Dev1')), '%s: a dev folder was created' % needle)
+        need(orig_state(fx) == before and brain_state(fx) == brain and fx.snapshot() == snap, '%s: something changed' % needle)
+        undo()
+    # two repos at once: each one is listed with what it is missing
+    undo = (stash(), untracked())
+    open(os.path.join(web, 'w.txt'), 'w').write('w\n')
+    code, out, _ = migrate(fx, '--apply')
+    need(code == 1 and 'refused: acme-api: 1 stash(es)' in out and 'refused: acme-web: uncommitted change: w.txt' in out
+         and 'commit it' in out and 'apply or drop' in out, 'both repos listed: %s' % out)
+    code, out, _ = migrate(fx)
+    need(code == 1 and 'refused' in out and not os.path.exists(fx.ws('Acme-Dev1')), 'the dry run refuses the same way: %s' % out)
+
+
+@case
+def migrate_dry_run_writes_nothing_and_lists_the_stamp_lines(fx):
+    mig_ready(fx)
+    before, orig, brain = fx.snapshot(), orig_state(fx), brain_state(fx)
+    code, out, err = migrate(fx)
+    need(code == 0 and 'plan only' in out and 'would set Workspace main -> own, shifts 300/3000, project id acme-dev1' in out, 'dry run: %s %s' % (out, err))
+    need('would clone' in out and 'would put the clone on branch %s' % FEATURE in out and 'would verify 2 repo(s)' in out, out)
+    need('would change' in out and 'cwd %s/Acme-Dev1' % fx.projects in out and 'ENV: %s/Acme-Dev1/.session-env' % fx.projects in out
+         and '%s/Acme-Dev1/acme-api/src' % fx.projects in out, 'the stamp lines are listed: %s' % out)
+    need(fx.snapshot() == before and orig_state(fx) == orig and brain_state(fx) == brain and not os.path.exists(fx.ws('Acme-Dev1')),
+         'the dry run wrote something')
+
+
+def migrated(fx, claim=True):
+    mig_ready(fx, claim)
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0, 'migrate exit %s: %s %s' % (code, out, err))
+    return out
+
+
+@case
+def migrate_moves_the_dev_stamps_its_waves_and_leaves_the_originals_alone(fx):
+    mig_ready(fx)
+    old = exec_text(fx)
+    legacy = {w: fence_of(old, w) for w in ('W1', 'W2', 'W3', 'W4')}
+    claim_commit = sh(fx.brain, 'git', 'log', '--format=%H', '--grep', 'claim wave W2')
+    nonce = re.search(r'claim-id: (\w+)', sh(fx.brain, 'git', 'log', '-1', '--format=%B', claim_commit)).group(1)
+    code, out, _ = sp(fx, '--stamp')
+    need(code == 0 and fence_of(exec_text(fx), 'W2') == legacy['W2'], 'a regular --stamp leaves the 🔄 wave alone')
+    orig, state = orig_state(fx), {r: (sh(os.path.join(fx.projects, r), 'git', 'rev-parse', '--abbrev-ref', 'HEAD'), sh(os.path.join(fx.projects, r), 'git', 'rev-parse', 'HEAD')) for r in REPOS}
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0, 'migrate: %s %s' % (out, err))
+    for n in ('step 1/6', 'step 2/6', 'step 3/6', 'step 4/6', 'step 5/6', 'step 6/6'):
+        need(n in out, n)
+    need(out.index('step 1/6') < out.index('step 2/6') < out.index('step 3/6') < out.index('step 4/6') < out.index('step 5/6') < out.index('step 6/6'), 'order')
+    need(orig_state(fx) == orig, 'an original changed (HEAD, branch, index or files)')
+    for r in REPOS:  # the clone: same branch, same commit, upstream set
+        d = fx.ws('Acme-Dev1', r)
+        need((sh(d, 'git', 'rev-parse', '--abbrev-ref', 'HEAD'), sh(d, 'git', 'rev-parse', 'HEAD')) == state[r], r + ': branch and commit')
+        need(sh(d, 'git', 'rev-parse', '--abbrev-ref', '@{u}') == 'origin/' + FEATURE and sh(d, 'git', 'status', '--porcelain') == '', r + ': upstream, clean')
+        need(os.path.islink(os.path.join(d, 'ai-brain')) and os.access(os.path.join(d, '.git', 'hooks', 'pre-push'), os.X_OK), r + ': link and hook')
+    env = open(fx.ws('Acme-Dev1', '.session-env')).read()
+    need('SESSION_DEV_SHIFT=300' in env and 'SESSION_STACK_SHIFT=3000' in env and 'SESSION_PROJECT_ID=acme-dev1' in env, 'env with the dev shift: %s' % env)
+    new = exec_text(fx, 'remote')
+    need(new == exec_text(fx).strip(), 'the remote and the working tree hold the same execute.md')
+    rows = {l.split('|')[1].strip(): l for l in sessions_rows_of(new)}
+    need(rows['Acme-Dev1'].split('|')[4].strip() == 'own' and rows['Acme-Dev2'] == [l for l in sessions_rows_of(old) if 'Dev2' in l][0]
+         and rows['Acme-Dev3'] == [l for l in sessions_rows_of(old) if 'Dev3' in l][0], 'only the Dev1 Sessions row changed: %s' % rows)
+    need([l for l in env_rows_of(new) if 'Dev1' not in l] == [l for l in env_rows_of(old) if 'Dev1' not in l]
+         and '| Acme-Dev1 | 1 | 300 | 3000 | acme-dev1 |' in env_rows_of(new) and len(env_rows_of(new)) == 3, 'the other shifts are unchanged: %s' % env_rows_of(new))
+    f = fence_of(new, 'W2')  # 🔄: new SESSION and ENV lines, same PLAN, paths of the moved repos
+    need(f[1] == 'SESSION: Acme-Dev1 · cwd %s/Acme-Dev1 · waits —' % fx.projects, 'SESSION line: %s' % f[1])
+    need(f[2] == 'ENV: %s/Acme-Dev1/.session-env · dev 1 · dev shift 300 · stack shift 3000' % fx.projects, 'ENV line: %s' % f[2])
+    body = '\n'.join(f)
+    need('%s/Acme-Dev1/acme-api/src and %s/Acme-Dev1/acme-web/app' % (fx.projects, fx.projects) in body and '%s/Acme-Dev1/acme-api.' % fx.projects in body,
+         'moved repos: %s' % body)
+    need('%s/acme-docs/README.md' % fx.projects in body and '%s/Acme-Dev1/acme-docs' % fx.projects not in body, 'a repo that did not move keeps its path')
+    need(any(l.startswith('CLAIM: ') for l in f) and any(l.startswith('PLAN: W2 · ') for l in f), 'the CLAIM and PLAN lines stay')
+    g = fence_of(new, 'W4')  # ☐: stamped as --stamp does
+    need(g[1] == 'SESSION: Acme-Dev1 · cwd %s/Acme-Dev1 · waits W2' % fx.projects and g[2].startswith('ENV: ') and '%s/Acme-Dev1/acme-api/src' % fx.projects in '\n'.join(g), 'W4: %s' % g[:4])
+    need(fence_of(new, 'W1') == legacy['W1'] and fence_of(new, 'W3') == legacy['W3'], 'the other devs\' prompts are untouched')
+    need(re.search(r'\| 🔄 \| \*\*W2\*\*', open(os.path.join(fx.brain, 'task.md'), encoding='utf-8').read()) is not None, 'W2 stays 🔄 in task.md')
+    need(sh(fx.brain, 'git', 'log', '--format=%H', '--grep', 'claim-id: ' + nonce) == claim_commit, 'the claim commit (and its claim-id) is still in the brain')
+    code, out, _ = sp(fx, '--check')
+    need(code == 0 and 'still in the original clones' not in out, 'check after the move: %s' % out)
+    code, out, _ = sp(fx, '--stamp')
+    need(code == 0 and 'unchanged' in out and 'stamp unchanged' in out, 'a regular --stamp after the move changes nothing: %s' % out)
+
+
+@case
+def migrate_prints_where_to_open_what_stays_behind_and_the_empty_database(fx):
+    mig_ready(fx)
+    open(os.path.join(fx.projects, 'acme-api', 'local-notes.db'), 'w').write('db\n')
+    sh(os.path.join(fx.projects, 'acme-api'), 'git', 'worktree', 'add', '-q', '-b', 'wt-branch', os.path.join(fx.tmp, 'linked-wt'))
+    open(os.path.join(fx.projects, 'acme-api', '.git', 'info', 'exclude'), 'a').write('local-notes.db\n')
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0, '%s %s' % (out, err))
+    need('Open the session of Acme-Dev1 in: %s' % fx.ws('Acme-Dev1') in out and 'Close the old session' in out, 'open and close: %s' % out)
+    need('acme-api: git-ignored content that is not regenerable stays in the original: local-notes.db' in out
+         and 'linked worktree(s) stay where they are: %s' % os.path.join(fx.tmp, 'linked-wt') in out, 'what stays behind: %s' % out)
+    need('local database of project id acme-dev1 starts empty' in out and 'set -a; . ../.session-env; set +a' in out and 'SESSION-ENV.md' in out, 'database line: %s' % out)
+    need('--return-originals' in out, 'the originals are returned separately')
+
+
+@case
+def migrate_on_an_own_dev_says_so_and_changes_nothing(fx):
+    migrated(fx)
+    before, orig, brain = fx.snapshot(), orig_state(fx), brain_state(fx)
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0 and 'already own' in out and 'nothing to move' in out, 'second run: %s %s' % (out, err))
+    need(fx.snapshot() == before and orig_state(fx) == orig and brain_state(fx) == brain, 'a second run changed something')
+    code, out, _ = migrate(fx)
+    need(code == 0 and 'already own' in out, 'dry run too: %s' % out)
+    code, out, _ = migrate(fx, '--apply', dev='Acme-Dev2')
+    need(code == 0 and 'already own' in out, 'a dev that was always own: %s' % out)
+    code, out, _ = migrate(fx, '--apply', dev='Acme-Planner')
+    need(code == 1 and 'planner' in out and 'owns no clones' in out, 'the planner is not moved: %s' % out)
+
+
+DRIVER = ('import importlib.util, sys\n'
+          'spec = importlib.util.spec_from_file_location("swx", sys.argv[1]); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n'
+          'def boom(*a, **k): raise SystemExit(99)\n'
+          'setattr(m, sys.argv[2], boom)\n'
+          'sys.exit(m.main(sys.argv[3:]))\n')
+
+
+def interrupted(fx, step, *args):
+    """Run session-workspace with function `step` replaced by one that stops the process (exit 99): what an interruption leaves."""
+    env = {'PATH': os.environ.get('PATH', ''), 'HOME': fx.home, 'CLAUDE_CONFIG_DIR': fx.cfg, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}
+    p = subprocess.run([sys.executable, '-B', '-c', DRIVER, fx.script, step, '--brain', fx.brain] + list(args), capture_output=True, text=True, env=env)
+    fx.output.append(p.stdout + p.stderr)
+    need(p.returncode == 99, 'the run was not interrupted at %s: %s %s %s' % (step, p.returncode, p.stdout, p.stderr))
+    return p.stdout
+
+
+def dev1_row(fx, ref=None):
+    return [l for l in sessions_rows_of(exec_text(fx, ref)) if 'Acme-Dev1' in l][0].split('|')[4].strip()
+
+
+@case
+def migrate_interrupted_after_step_2_3_or_4_finishes_on_the_next_run(fx):
+    mig_ready(fx)
+    orig = orig_state(fx)
+    interrupted(fx, 'step_verify', '--session', 'Acme-Dev1', '--migrate', '--apply')  # after step 2: clones exist, plan untouched
+    need(os.path.isdir(fx.ws('Acme-Dev1', 'acme-web', '.git')) and dev1_row(fx, 'remote') == 'main', 'after step 2 the plan is still main')
+    interrupted(fx, 'step_plan', '--session', 'Acme-Dev1', '--migrate', '--apply')  # after step 3
+    need(dev1_row(fx, 'remote') == 'main' and orig_state(fx) == orig, 'after step 3 the plan is still main')
+    interrupted(fx, 'step_stamp', '--session', 'Acme-Dev1', '--migrate', '--apply')  # after step 4: own, but the 🔄 prompt still at the root
+    need(dev1_row(fx, 'remote') == 'own' and 'cwd %s ·' % fx.root in '\n'.join(fence_of(exec_text(fx, 'remote'), 'W2')), 'after step 4: own, W2 still at the root')
+    need(sp(fx, '--check')[0] == 0, 'the plan after step 4 is valid')
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0 and 'already own in the plan' in out and 'stopped' not in out, 're-run: %s %s' % (out, err))
+    new = exec_text(fx, 'remote')
+    need(fence_of(new, 'W2')[1].startswith('SESSION: Acme-Dev1 · cwd %s/Acme-Dev1 ·' % fx.projects), 'W2 stamped by the re-run')
+    need(len(env_rows_of(new)) == 3 and len([l for l in new.split('\n') if l.startswith('| projects/Acme-Dev1/ |')]) == 0, 'no duplicated row')
+    need(sh(fx.brain, 'git', 'log', '--oneline', '--grep', 'move session Acme-Dev1').count('\n') == 0 and 'move session' in sh(fx.brain, 'git', 'log', '--oneline', '--grep', 'move session Acme-Dev1'),
+         'the plan row was committed once')
+    need(len(sh(fx.brain, 'git', 'log', '--oneline', '--grep', 'workspace row for session Acme-Dev1').split('\n')) == 1, 'the README row was committed once')
+    need(orig_state(fx) == orig and migrate(fx, '--apply')[1].count('already own') == 1, 'originals intact, then it is own')
+
+
+@case
+def migrate_stops_before_the_plan_when_a_clone_differs_from_its_original(fx):
+    mig_ready(fx)
+    api = os.path.join(fx.projects, 'acme-api')
+    interrupted(fx, 'step_verify', '--session', 'Acme-Dev1', '--migrate', '--apply')
+    sh(fx.ws('Acme-Dev1', 'acme-api'), 'git', 'commit', '-q', '--allow-empty', '-m', 'dev work in the clone')  # the clone moves on
+    brain = brain_state(fx)
+    code, out, err = migrate(fx, '--apply')
+    need(code == 1 and 'holds work of its own' in out, 'a clone with its own work is not moved: %s %s' % (out, err))
+    need(brain_state(fx) == brain and dev1_row(fx, 'remote') == 'main', 'the plan is untouched')
+    need(sh(api, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == FEATURE, 'the original stays')
+
+
+@case
+def migrate_leaves_an_unpublished_planner_draft_in_the_working_tree_and_out_of_the_commit(fx):
+    mig_ready(fx)
+    path = os.path.join(fx.brain, 'execute.md')
+    text = open(path, encoding='utf-8').read()
+    draft = text.replace('| Acme-Dev3 | Docs lane |', '| Acme-Dev3 | Docs lane DRAFT |', 1).replace('Own note for W3.', 'Own note for W3 DRAFT.', 1)
+    need(draft != text, 'draft edit')
+    open(path, 'w', encoding='utf-8').write(draft)
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0, '%s %s' % (out, err))
+    pub = exec_text(fx, 'remote')
+    need('DRAFT' not in pub and dev1_row(fx, 'remote') == 'own', 'the pushed text holds the move and no draft')
+    now = exec_text(fx)
+    need('Docs lane DRAFT' in now and 'Own note for W3 DRAFT.' in now and dev1_row(fx) == 'own', 'the working tree keeps the draft and has the move')
+    need(sh(fx.brain, 'git', 'status', '--porcelain') == 'M execute.md', 'the draft stays uncommitted: %s' % sh(fx.brain, 'git', 'status', '--porcelain'))
+
+
+@case
+def migrate_with_a_planner_draft_commit_unpushed_merges_when_it_is_away_from_the_row(fx):
+    pcreated(fx)  # 0.28 planner: its own brain clone, with drafts
+    mig_ready(fx)
+    pb = pbrain_path(fx)
+    sh(pb, 'git', 'pull', '-q', '--ff-only')
+
+    def draft(old, new, msg):
+        p = os.path.join(pb, 'execute.md')
+        t = open(p, encoding='utf-8').read()
+        need(old in t, 'draft target %s' % old)
+        open(p, 'w', encoding='utf-8').write(t.replace(old, new, 1))
+        sh(pb, 'git', 'add', '-A')
+        sh(pb, 'git', 'commit', '-q', '-m', msg)
+    draft('| Acme-Planner | Planning |', '| Acme-Planner | Planning v2 |', 'draft other row')
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0, '%s %s' % (out, err))
+    sync = subprocess.run([sys.executable, '-B', os.path.join(HERE, 'brain_lock.py'), '--brain', pb, 'sync'], capture_output=True, text=True,
+                          env={'PATH': os.environ.get('PATH', ''), 'HOME': fx.home, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'})
+    need(sync.returncode == 0, 'a draft on another row replays cleanly: %s %s' % (sync.stdout, sync.stderr))
+    t = open(os.path.join(pb, 'execute.md'), encoding='utf-8').read()
+    need('Planning v2' in t and dev1_row_text(t) == 'own', 'the clone has its draft and the move')
+
+
+@case
+def migrate_with_a_planner_draft_on_the_dev_row_conflicts_at_the_planners_sync_and_loses_nothing(fx):
+    pcreated(fx)
+    mig_ready(fx)
+    pb = pbrain_path(fx)
+    sh(pb, 'git', 'pull', '-q', '--ff-only')
+    p = os.path.join(pb, 'execute.md')
+    t = open(p, encoding='utf-8').read()
+    open(p, 'w', encoding='utf-8').write(t.replace('| Acme-Dev1 | Base |', '| Acme-Dev1 | Base platform |', 1))
+    sh(pb, 'git', 'add', '-A')
+    sh(pb, 'git', 'commit', '-q', '-m', 'draft same row')
+    need(migrate(fx, '--apply')[0] == 0, 'the move itself does not depend on the draft')
+    sync = subprocess.run([sys.executable, '-B', os.path.join(HERE, 'brain_lock.py'), '--brain', pb, 'sync'], capture_output=True, text=True,
+                          env={'PATH': os.environ.get('PATH', ''), 'HOME': fx.home, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'})
+    need(sync.returncode == 3 and 'conflict' in sync.stderr and 'left in place' in sync.stderr, 'the planner is told: %s %s' % (sync.returncode, sync.stderr))
+    need('Base platform' in open(p, encoding='utf-8').read() and 'draft same row' in sh(pb, 'git', 'log', '--format=%s'), 'the draft commit is kept')
+
+
+def dev1_row_text(text):
+    return [l for l in sessions_rows_of(text) if 'Acme-Dev1' in l][0].split('|')[4].strip()
+
+
+@case
+def return_originals_puts_each_original_back_and_skips_what_it_must(fx):
+    migrated(fx)
+    api, web, docs = (os.path.join(fx.projects, r) for r in ('acme-api', 'acme-web', 'acme-docs'))
+    open(os.path.join(web, 'mine.txt'), 'w').write('not committed\n')  # acme-web: dirty -> skipped
+    push_remote(fx, 'acme-docs', 'docs-new.txt')  # acme-docs: on main already, behind -> pulled
+    before, snap = orig_state(fx), fx.snapshot()
+    code, out, err = fx.run('--return-originals')
+    need(code == 1 and 'acme-api: would switch from %s to main' % FEATURE in out and 'acme-web: skipped: on %s, not switched: uncommitted change: mine.txt' % FEATURE in out
+         and 'acme-docs: would pull --ff-only' in out and 'plan only' in out, 'dry run: %s %s' % (out, err))
+    need(orig_state(fx) == before and fx.snapshot() == snap, 'the dry run changed something')
+    code, out, err = fx.run('--return-originals', '--apply')
+    need(code == 1 and 'acme-api: switched from %s to main; pulled 0' % FEATURE not in out, 'exit 1 when one is skipped: %s' % out)
+    need(sh(api, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == 'main' and 'switched from %s to main' % FEATURE in out, 'acme-api back on main: %s' % out)
+    need(sh(web, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == FEATURE and os.path.isfile(os.path.join(web, 'mine.txt')), 'the dirty one did not move')
+    need(os.path.isfile(os.path.join(docs, 'docs-new.txt')) and 'acme-docs: pulled 1 commit(s)' in out, 'on main: fast-forwarded: %s' % out)
+    need(sh(api, 'git', 'rev-parse', '--verify', '-q', 'refs/heads/' + FEATURE) and not os.path.exists(os.path.join(api, 'feat.txt')), 'the branch is kept, the files of main are back')
+    os.unlink(os.path.join(web, 'mine.txt'))
+    code, out, err = fx.run('--return-originals', '--apply')
+    need(code == 0 and 'acme-web: switched from %s to main' % FEATURE in out and 'acme-api: up to date' in out, 'the rest: %s %s' % (out, err))
+    need(sh(web, 'git', 'rev-parse', '--verify', '-q', 'refs/heads/' + FEATURE), 'no branch deleted')
+    unpushed = os.path.join(web, 'x.txt')
+    sh(web, 'git', 'checkout', '-q', FEATURE)
+    open(unpushed, 'w').write('x\n')
+    sh(web, 'git', 'add', '-A')
+    sh(web, 'git', 'commit', '-q', '-m', 'local only')
+    code, out, _ = fx.run('--return-originals', '--apply')
+    need(code == 1 and 'acme-web: skipped: on %s, not switched: 1 commit(s) of the current branch are not on origin' % FEATURE in out and sh(web, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == FEATURE,
+         'a commit on no remote stops the switch: %s' % out)
+
+
+@case
+def return_originals_is_refused_in_a_legacy_plan_and_while_a_started_wave_is_at_the_root(fx):
+    mig_ready(fx)
+    orig = orig_state(fx)
+    code, out, _ = fx.run('--return-originals', '--apply')
+    need(code == 1 and 'Workspace main (Acme-Dev1)' in out and orig_state(fx) == orig, 'legacy plan: %s' % out)
+    interrupted(fx, 'step_stamp', '--session', 'Acme-Dev1', '--migrate', '--apply')  # own, but W2 (🔄) still stamped at the root
+    orig = orig_state(fx)
+    code, out, _ = fx.run('--return-originals', '--apply')
+    need(code == 1 and 'wave(s) W2 in progress are still stamped at the project root' in out and orig_state(fx) == orig, '🔄 at the root: %s' % out)
+    code, out, _ = fx.run('--return-originals')
+    need(code == 1 and 'W2' in out, 'the dry run refuses too: %s' % out)
+    need(migrate(fx, '--apply')[0] == 0, 'finish the move')
+    code, out, _ = fx.run('--return-originals')
+    need(code == 0 and 'would switch' in out, 'after the move it plans: %s' % out)
+
+
+@case
+def the_0_28_project_goes_through_migrate_return_originals_and_the_planner_at_the_root(fx):
+    """0.28: planner folder with code clones, Dev1 on main, Dev2 own. Renovated scripts (these) -> --migrate -> --return-originals -> planner at the root."""
+    pcreated(fx)
+    need(os.path.isdir(fx.ws('Acme-Planner', 'acme-api', '.git')), 'a 0.28 planner folder holds code clones')
+    need(fx.run('--session', 'Acme-Dev2', '--create', '--apply')[0] == 0, 'Dev2 own folder')
+    mig_ready(fx)
+    plan = json.loads(sp(fx, '--json')[1])
+    need(plan['planner']['cwd'].endswith('Acme-Planner') and 'folder' not in plan['planner'], 'before: planner in its folder (legacy): %r' % plan['planner'])
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0, 'migrate: %s %s' % (out, err))
+    code, out, err = fx.run('--return-originals', '--apply')
+    need(code == 0, 'return-originals: %s %s' % (out, err))
+    plan = json.loads(sp(fx, '--json')[1])
+    need(plan['errors'] == [] and plan['planner']['cwd'] == fx.root and plan['planner']['folder'] == fx.ws('Acme-Planner'), 'after: planner at the root: %r %r' % (plan['errors'], plan['planner']))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--repair')
+    need(code == 0 and 'acme-api' in out and 'safe to delete' in out and os.path.isdir(fx.ws('Acme-Planner', 'acme-api', '.git')), 'repair lists the old clones and deletes none: %s %s' % (out, err))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    need(code == 0 and 'ai-brain clone: synced' in out and 'acme-api: up to date' in out, 'refresh from the root: %s %s' % (out, err))
+    need(dev1_row_text(open(os.path.join(pbrain_path(fx), 'execute.md'), encoding='utf-8').read()) == 'own', 'the planner\'s brain clone has the move')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--status')
+    need(code == 0 and 'originals' in out and 'acme-api: branch main · clean' in out and ' ok' in out, 'status: %s %s' % (out, err))
+    need(fx.run('--session', 'Acme-Planner', '--create', '--apply')[0] == 0, 'create (brain clone only) is idempotent')
+
+
+@case
+def an_old_local_only_branch_and_a_stash_never_stop_migrate_or_return_originals(fx):
+    """Only the CURRENT branch has to be on a remote: an old squash-merged local branch stays (listed), --migrate and --return-originals go on."""
+    mig_ready(fx)
+    api = os.path.join(fx.projects, 'acme-api')
+    sh(api, 'git', 'checkout', '-q', '-b', 'old-squashed', 'main')
+    open(os.path.join(api, 'old.txt'), 'w').write('old\n')
+    sh(api, 'git', 'add', '-A')
+    sh(api, 'git', 'commit', '-q', '-m', 'old local work')
+    old = sh(api, 'git', 'rev-parse', 'old-squashed')
+    sh(api, 'git', 'checkout', '-q', FEATURE)
+    code, out, _ = migrate(fx)
+    need(code == 0 and 'acme-api: stays in the original: old-squashed (1 commits on no remote)' in out, 'dry run lists it: %s' % out)
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0 and 'acme-api: stays in the original: old-squashed (1 commits on no remote)' in out.split('step 6/6')[1], 'final output lists it: %s %s' % (out, err))
+    need(sh(api, 'git', 'rev-parse', 'old-squashed') == old, 'the branch is still there')
+    open(os.path.join(fx.projects, 'acme-web', 'app.txt'), 'a').write('stashed\n')
+    sh(os.path.join(fx.projects, 'acme-web'), 'git', 'stash', '-q')
+    code, out, err = fx.run('--return-originals', '--apply')
+    need(code == 0 and sh(api, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == 'main' and sh(api, 'git', 'rev-parse', 'old-squashed') == old, 'returned: %s %s' % (out, err))
+    need('stays in the original: old-squashed (1 commits on no remote)' in out and 'a stash (1)' in out, 'information lines: %s' % out)
+
+
+@case
+def migrate_checks_the_originals_again_right_before_the_row_flips(fx):
+    """Once the row says own the originals are protected: work added after an interruption stops a re-run before step 4."""
+    mig_ready(fx)
+    interrupted(fx, 'step_plan', '--session', 'Acme-Dev1', '--migrate', '--apply')  # after step 3
+    open(os.path.join(fx.projects, 'acme-api', 'late.txt'), 'w').write('late work\n')
+    code, out, _ = migrate(fx, '--apply')
+    need(code == 1 and 'uncommitted change: late.txt' in out and dev1_row(fx, 'remote') == 'main', 're-run refuses: %s' % out)
+    # the same check guards step 4 itself: the work appears between step 1 and step 4
+    os.unlink(os.path.join(fx.projects, 'acme-api', 'late.txt'))
+    src = open(fx.script, encoding='utf-8').read()
+    need('stopped before step 4' in src, 'step 4 has its own re-check')
+    env = {'PATH': os.environ.get('PATH', ''), 'HOME': fx.home, 'CLAUDE_CONFIG_DIR': fx.cfg, 'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}
+    drv = (DRIVER.split('def boom')[0] + 'real = m.step_verify\n'
+           'def late(ctx, state):\n    open(sys.argv[2], "w").write("late work")\n    return real(ctx, state)\n'
+           'm.step_verify = late\nsys.exit(m.main(sys.argv[3:]))\n')
+    p = subprocess.run([sys.executable, '-B', '-c', drv, fx.script, os.path.join(fx.projects, 'acme-web', 'late2.txt'), '--brain', fx.brain,
+                        '--session', 'Acme-Dev1', '--migrate', '--apply'], capture_output=True, text=True, env=env)
+    need(p.returncode == 1 and 'stopped before step 4' in p.stdout and dev1_row(fx, 'remote') == 'main', 'the re-check before step 4: %s %s' % (p.stdout, p.stderr))
+
+
+
+# ---------------------------------------------------------------- 0.29 audit: git-ignored files, re-runs, origin, odd originals
+def clash_of(fx, name, ignore, target_files, disk_files):
+    """ignored_clash of a scratch repo: `target` tracks target_files (force-added), the disk (on main) holds disk_files; (reason, repo path)."""
+    d = os.path.join(fx.tmp, 'clash-' + name)
+    os.makedirs(d)
+    sh(d, 'git', 'init', '-q', '-b', 'main')
+    sh(d, 'git', 'config', 'user.name', 'T')
+    sh(d, 'git', 'config', 'user.email', 't@acme.example')
+    open(os.path.join(d, '.gitignore'), 'w').write(ignore)
+    sh(d, 'git', 'add', '-A')
+    sh(d, 'git', 'commit', '-q', '-m', 'a')
+    sh(d, 'git', 'switch', '-q', '-c', 'target')
+    for p, c in target_files.items():
+        os.makedirs(os.path.dirname(os.path.join(d, p)) or d, exist_ok=True)
+        open(os.path.join(d, p), 'w').write(c)
+        sh(d, 'git', 'add', '-f', p)
+    sh(d, 'git', 'commit', '-q', '--allow-empty', '-m', 'target')
+    sh(d, 'git', 'switch', '-q', 'main')
+    for p, c in disk_files.items():
+        os.makedirs(os.path.dirname(os.path.join(d, p)) or d, exist_ok=True)
+        open(os.path.join(d, p), 'w').write(c)
+    return load_module(fx).ignored_clash(d, 'target'), d
+
+
+@case
+def the_ignored_file_helper_tells_a_different_file_an_identical_one_a_directory_for_a_file_and_a_file_for_a_directory(fx):
+    msg = 'would overwrite the git-ignored file %s: move or rename it first'
+    need(clash_of(fx, 'same', 'ign/\n', {'ign/a.txt': 'x\n'}, {'ign/a.txt': 'x\n'})[0]
+         == 'the git-ignored file ign/a.txt is in the way (same content as target): delete or move it first', 'identical content refuses too, with its own message')
+    need(clash_of(fx, 'diff', 'ign/\n', {'ign/a.txt': 'x\n'}, {'ign/a.txt': 'mine\n'})[0] == msg % 'ign/a.txt', 'different content in a collapsed folder')
+    need(clash_of(fx, 'fdiff', 'a.txt\n', {'a.txt': 'x\n'}, {'a.txt': 'mine\n'})[0] == msg % 'a.txt', 'different content, a single ignored file')
+    need(clash_of(fx, 'other', 'ign/\n', {'ign/a.txt': 'x\n'}, {'ign/b.txt': 'mine\n'})[0] == '', 'a path the target lacks is no clash')
+    need(clash_of(fx, 'none', 'ign/\n', {'z.txt': 'x\n'}, {})[0] == '', 'nothing ignored, nothing to compare')
+    need(clash_of(fx, 'dirfile', 'a/\n', {'a': 'x\n'}, {'a/f.txt': 'mine\n'})[0] == msg % 'a', 'a directory on disk where the target has a file')
+    need(clash_of(fx, 'filedir', 'd\n', {'d/x.txt': 'x\n'}, {'d': 'mine\n'})[0] == msg % 'd', 'a file on disk where the target has a directory')
+    need(clash_of(fx, 'deep', 'ign/\n', {'ign/k': 'x\n'}, {'ign/k/f.txt': 'mine\n'})[0] == msg % 'ign/k', 'a nested directory where the target has a file')
+    need(clash_of(fx, 'deep2', 'ign/\n', {'ign/k/f.txt': 'x\n'}, {'ign/k': 'mine\n'})[0] == msg % 'ign/k', 'a nested file where the target has a directory')
+    need('cannot read the tree' in load_module(fx).ignored_clash(clash_of(fx, 'bad', 'q\n', {}, {'q': 'x\n'})[1], 'no-such-ref'), 'an unreadable target is a refusal')
+
+
+def notes_on_feature(fx, repo='acme-api'):
+    """main tracks notes/todo.md; the current branch (FEATURE) ignores notes/ and holds a hand-written notes/todo.md: git switch main would overwrite it."""
+    d = os.path.join(fx.projects, repo)
+    sh(d, 'git', 'checkout', '-q', 'main')
+    os.makedirs(os.path.join(d, 'notes'), exist_ok=True)
+    open(os.path.join(d, 'notes', 'todo.md'), 'w').write('main version\n')
+    sh(d, 'git', 'add', '-A')
+    sh(d, 'git', 'commit', '-q', '-m', 'notes')
+    sh(d, 'git', 'push', '-q')
+    sh(d, 'git', 'checkout', '-q', FEATURE)
+    with open(os.path.join(d, '.gitignore'), 'a') as fh:
+        fh.write('notes/\n')
+    sh(d, 'git', 'add', '-A')
+    sh(d, 'git', 'commit', '-q', '-m', 'ignore notes')
+    sh(d, 'git', 'push', '-q')
+    os.makedirs(os.path.join(d, 'notes'), exist_ok=True)
+    open(os.path.join(d, 'notes', 'todo.md'), 'w').write('HAND WRITTEN, ONLY HERE\n')
+    return d
+
+
+@case
+def return_originals_skips_an_original_whose_ignored_file_the_switch_would_overwrite_in_the_dry_run_and_the_apply(fx):
+    mig_ready(fx)
+    api = notes_on_feature(fx)
+    need(migrate(fx, '--apply')[0] == 0, 'the move itself')
+    before, snap = orig_state(fx), fx.snapshot()
+    line = 'acme-api: skipped: on %s, not switched: would overwrite the git-ignored file notes/todo.md: move or rename it first' % FEATURE
+    code, out, err = fx.run('--return-originals')
+    need(code == 1 and line in out and 'acme-web: would switch from %s to main' % FEATURE in out, 'dry run: %s %s' % (out, err))
+    need(orig_state(fx) == before and fx.snapshot() == snap, 'the dry run changed something')
+    code, out, err = fx.run('--return-originals', '--apply')
+    need(code == 1 and line in out and 'acme-web: switched from %s to main' % FEATURE in out, 'apply says the same: %s %s' % (out, err))
+    need(sh(api, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == FEATURE and open(os.path.join(api, 'notes', 'todo.md')).read() == 'HAND WRITTEN, ONLY HERE\n',
+         'nothing moved and the hand-written file is intact')
+    mine = os.path.join(fx.tmp, 'todo.mine')
+    shutil.move(os.path.join(api, 'notes', 'todo.md'), mine)
+    code, out, err = fx.run('--return-originals', '--apply')
+    need(code == 0 and 'acme-api: switched from %s to main' % FEATURE in out and open(mine).read() == 'HAND WRITTEN, ONLY HERE\n',
+         'moved aside: it goes on: %s %s' % (out, err))
+
+
+@case
+def return_originals_refuses_an_identical_ignored_file_too_until_it_is_moved(fx):
+    mig_ready(fx)
+    api = notes_on_feature(fx)
+    open(os.path.join(api, 'notes', 'todo.md'), 'w').write('main version\n')
+    need(migrate(fx, '--apply')[0] == 0, 'the move itself')
+    code, out, err = fx.run('--return-originals', '--apply')
+    need(code == 1 and 'acme-api: skipped: on %s, not switched: the git-ignored file notes/todo.md is in the way (same content as main): delete or move it first' % FEATURE in out
+         and sh(api, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == FEATURE and open(os.path.join(api, 'notes', 'todo.md')).read() == 'main version\n',
+         'the same content refuses: %s %s' % (out, err))
+    os.unlink(os.path.join(api, 'notes', 'todo.md'))
+    code, out, err = fx.run('--return-originals', '--apply')
+    need(code == 0 and sh(api, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == 'main', 'moved aside: it goes on: %s %s' % (out, err))
+
+
+@case
+def return_originals_checks_the_fast_forward_target_after_the_fetch(fx):
+    """The tree the original ends on is origin's, known only after a fetch: the dry run fetches and says what the apply does."""
+    mig_ready(fx)
+    web = os.path.join(fx.projects, 'acme-web')
+    need(migrate(fx, '--apply')[0] == 0, 'the move itself')
+    sh(web, 'git', 'checkout', '-q', 'main')
+    with open(os.path.join(web, '.git', 'info', 'exclude'), 'a') as fh:
+        fh.write('later/\n')
+    os.makedirs(os.path.join(web, 'later'))
+    open(os.path.join(web, 'later', 'n.txt'), 'w').write('HAND\n')
+    pusher = os.path.join(fx.tmp, 'pusher-acme-web')  # the remote gains a tracked file at the ignored path; the original has not fetched
+    sh(fx.tmp, 'git', 'clone', '-q', remote_of(fx, 'acme-web'), pusher)
+    sh(pusher, 'git', 'config', 'user.name', 'Other Dev')
+    sh(pusher, 'git', 'config', 'user.email', 'other@acme.example')
+    os.makedirs(os.path.join(pusher, 'later'))
+    push_from(pusher, 'later/n.txt', 'upstream\n')
+    sh(web, 'git', 'checkout', '-q', FEATURE)
+    line = 'skipped: would overwrite the git-ignored file later/n.txt: move or rename it first'
+    for extra in ((), ('--apply',)):
+        code, out, err = fx.run('--return-originals', *extra)
+        need(code == 1 and 'acme-web: ' + line in out.replace('on %s, not switched: ' % FEATURE, '') and open(os.path.join(web, 'later', 'n.txt')).read() == 'HAND\n',
+             'after the fetch, %s: %s %s' % (extra or 'dry run', out, err))
+    need(sh(web, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == FEATURE, 'the original did not move')
+
+
+@case
+def refresh_skips_an_original_and_the_brain_clone_whose_ignored_file_the_fast_forward_would_overwrite(fx):
+    nm_created(fx)
+    api = os.path.join(fx.projects, 'acme-api')
+    with open(os.path.join(api, '.git', 'info', 'exclude'), 'a') as fh:
+        fh.write('notes/\n')
+    os.makedirs(os.path.join(api, 'notes'))
+    open(os.path.join(api, 'notes', 'todo.md'), 'w').write('HAND\n')
+    os.makedirs(os.path.join(fx.tmp, 'x'), exist_ok=True)
+    d = os.path.join(fx.tmp, 'pusher-acme-api')
+    sh(fx.tmp, 'git', 'clone', '-q', remote_of(fx, 'acme-api'), d)
+    sh(d, 'git', 'config', 'user.name', 'O')
+    sh(d, 'git', 'config', 'user.email', 'o@acme.example')
+    os.makedirs(os.path.join(d, 'notes'))
+    push_from(d, 'notes/todo.md', 'upstream\n')
+    pb = pbrain_path(fx)
+    with open(os.path.join(pb, '.git', 'info', 'exclude'), 'a') as fh:
+        fh.write('scratch/\n')
+    os.makedirs(os.path.join(pb, 'scratch'))
+    open(os.path.join(pb, 'scratch', 'n.md'), 'w').write('HAND BRAIN\n')
+    b = os.path.join(fx.tmp, 'pusher-brain')
+    sh(fx.tmp, 'git', 'clone', '-q', remote_of(fx, 'brain'), b)
+    sh(b, 'git', 'config', 'user.name', 'O')
+    sh(b, 'git', 'config', 'user.email', 'o@acme.example')
+    os.makedirs(os.path.join(b, 'scratch'))
+    open(os.path.join(b, 'scratch', 'n.md'), 'w').write('upstream brain\n')
+    sh(b, 'git', 'add', '-f', 'scratch/n.md')
+    sh(b, 'git', 'commit', '-q', '-m', 'scratch')
+    sh(b, 'git', 'push', '-q')
+    head, bhead = sh(api, 'git', 'rev-parse', 'HEAD'), sh(pb, 'git', 'rev-parse', 'HEAD')
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    need('acme-api: skipped: would overwrite the git-ignored file notes/todo.md: move or rename it first' in out, 'the original: %s %s' % (out, err))
+    need('ai-brain clone: skipped: would overwrite the git-ignored file scratch/n.md: move or rename it first' in out and code == 1, 'the brain clone: %s %s' % (out, err))
+    need(sh(api, 'git', 'rev-parse', 'HEAD') == head and sh(pb, 'git', 'rev-parse', 'HEAD') == bhead, 'nothing moved')
+    need(open(os.path.join(api, 'notes', 'todo.md')).read() == 'HAND\n' and open(os.path.join(pb, 'scratch', 'n.md')).read() == 'HAND BRAIN\n', 'files intact')
+    os.rename(os.path.join(api, 'notes', 'todo.md'), os.path.join(api, 'notes', 'mine.md'))
+    code, out, err = fx.run('--session', 'Acme-Planner', '--refresh')
+    need('acme-api: pulled 1 commit(s)' in out and 'ai-brain clone: skipped' in out, 'the moved one goes on: %s %s' % (out, err))
+
+
+@case
+def git_itself_refuses_to_overwrite_an_ignored_file_for_switch_and_merge(fx):
+    """The second barrier: --no-overwrite-ignore on the git that is installed."""
+    mod = load_module(fx)
+    need(mod.no_overwrite('switch') == ['--no-overwrite-ignore'] and mod.no_overwrite('merge') == ['--no-overwrite-ignore'], 'this git knows the flag, and always on')
+    mig_ready(fx)
+    api = notes_on_feature(fx)
+    sw = subprocess.run(['git', '-C', api, 'switch', '-q', '--no-overwrite-ignore', 'main'], capture_output=True, text=True)
+    need(sw.returncode != 0 and open(os.path.join(api, 'notes', 'todo.md')).read() == 'HAND WRITTEN, ONLY HERE\n', 'switch refuses')
+    src = open(fx.script, encoding='utf-8').read()
+    need("no_overwrite('merge')" in src and "no_overwrite('switch')" in src and src.count("'--no-recurse-submodules'") == 2 and src.count("'submodule.recurse=false'") == 2,  # this git's merge ignores the config: the source is the check
+         'the script passes it to merge and switch, and keeps them out of submodules')
+
+
+# ---------------------------------------------------------------- 0.29.1: the barrier is always on, the lookup is on disk, one commit is checked and moved to
+def scratch(fx, name, ignore='*.local\n'):
+    """A bare origin, a seed clone to push from, and an original clone on main: (seed, original)."""
+    d = os.path.join(fx.tmp, name)
+    os.makedirs(d)
+    bare, seed, orig = os.path.join(d, 'origin.git'), os.path.join(d, 'seed'), os.path.join(d, 'orig')
+    sh(d, 'git', 'init', '-q', '--bare', '-b', 'main', bare)
+    sh(d, 'git', 'clone', '-q', bare, seed)
+    open(os.path.join(seed, '.gitignore'), 'w').write(ignore)
+    open(os.path.join(seed, 'README'), 'w').write('r\n')
+    sh(seed, 'git', 'add', '-A')
+    for k, v in (('user.name', 'T'), ('user.email', 't@acme.example')):
+        sh(seed, 'git', 'config', k, v)
+    sh(seed, 'git', 'commit', '-q', '-m', 'init')
+    sh(seed, 'git', 'push', '-q', '-u', 'origin', 'main')
+    sh(d, 'git', 'clone', '-q', bare, orig)
+    for k, v in (('user.name', 'T'), ('user.email', 't@acme.example')):
+        sh(orig, 'git', 'config', k, v)
+    return seed, orig
+
+
+def scratch_push(seed, files, force=(), rm=()):
+    for p, c in files.items():
+        os.makedirs(os.path.dirname(os.path.join(seed, p)) or seed, exist_ok=True)
+        open(os.path.join(seed, p), 'w').write(c)
+    for p in rm:
+        sh(seed, 'git', 'rm', '-q', '-r', p)
+    sh(seed, 'git', 'add', '-A')
+    for p in force:
+        sh(seed, 'git', 'add', '-f', p)
+    sh(seed, 'git', 'commit', '-q', '-m', 'upd')
+    sh(seed, 'git', 'push', '-q')
+    return sh(seed, 'git', 'rev-parse', 'HEAD')
+
+
+def read(path):
+    return open(path).read()
+
+
+@case
+def the_ignored_lookup_is_on_disk_and_needs_no_git_status_nor_exact_names(fx):
+    import unicodedata
+    mod = load_module(fx)
+    seed, orig = scratch(fx, 'disk')
+    open(os.path.join(orig, 'n.local'), 'w').write('MINE\n')
+    nfc, nfd = unicodedata.normalize('NFC', 'café.cfg'), unicodedata.normalize('NFD', 'café.cfg')
+    sh(orig, 'git', 'config', 'status.showUntrackedFiles', 'no')  # git status would list no ignored file at all
+    sh(seed, 'git', 'config', 'core.precomposeunicode', 'false')
+    blob = subprocess.run(['git', 'hash-object', '-w', '--stdin'], cwd=seed, input='theirs\n', capture_output=True, text=True, env=GIT_ENV).stdout.strip()
+    sh(seed, 'git', 'update-index', '--add', '--cacheinfo', '100644,%s,%s' % (blob, nfd))
+    open(os.path.join(seed, '.gitignore'), 'a').write('*.cfg\n')
+    sh(seed, 'git', 'add', '.gitignore')
+    sh(seed, 'git', 'commit', '-q', '-m', 'nfd')
+    sh(seed, 'git', 'push', '-q')
+    scratch_push(seed, {'n.local': 'theirs\n', 'config.local': 'theirs case\n'}, force=['n.local', 'config.local'])
+    sh(orig, 'git', 'fetch', '-q')
+    why = mod.ignored_clash(orig, 'origin/main')
+    need('n.local' in why, 'an exact name is found although git status lists no ignored file: %r' % why)
+    line, failed = mod.refresh_repo(orig, original=True)
+    need(line.startswith('skipped: ') and read(os.path.join(orig, 'n.local')) == 'MINE\n', 'refresh skips: %s' % line)
+    os.unlink(os.path.join(orig, 'n.local'))
+    open(os.path.join(orig, 'Config.local'), 'w').write('MINE CASE\n')
+    open(os.path.join(orig, nfc), 'w').write('MINE NFC\n')
+    probe = os.path.join(orig, 'Probe.x')
+    open(probe, 'w').close()
+    insensitive, nfd_same = os.path.exists(os.path.join(orig, 'probe.x')), os.path.exists(os.path.join(orig, nfd))
+    os.unlink(probe)
+    if not (insensitive and nfd_same):
+        raise Skip('this file system tells names apart by case or normalisation: the case-only and NFC/NFD names cannot meet')
+    why = mod.ignored_clash(orig, 'origin/main')
+    need('config.local' in why or nfd in why or nfc in why, 'a case-only or NFC/NFD name is found on disk: %r' % why)
+    line, failed = mod.refresh_repo(orig, original=True)
+    need(line.startswith('skipped: ') and read(os.path.join(orig, 'Config.local')) == 'MINE CASE\n' and read(os.path.join(orig, nfc)) == 'MINE NFC\n', 'nothing was overwritten: %s' % line)
+
+
+@case
+def a_healthy_fast_forward_is_not_refused_by_ignored_output_or_a_case_only_rename(fx):
+    mod = load_module(fx)
+    seed, orig = scratch(fx, 'healthy', 'node_modules/\n.env*\nbuild/\n*.local\n')
+    scratch_push(seed, {'src/a.txt': 'a\n', 'src/b.txt': 'b\n', 'readme.txt': 'r1\n'})
+    mod.refresh_repo(orig, original=True)
+    for p, c in (('node_modules/pkg/index.js', 'N\n'), ('.env.dev', 'SECRET\n'), ('build/out.js', 'B\n'), ('x.local', 'L\n')):
+        os.makedirs(os.path.dirname(os.path.join(orig, p)), exist_ok=True)
+        open(os.path.join(orig, p), 'w').write(c)
+    sh(seed, 'git', 'mv', 'readme.txt', 'tmp.txt')
+    sh(seed, 'git', 'mv', 'tmp.txt', 'Readme.txt')  # a case-only rename of a tracked file
+    scratch_push(seed, {'src/a.txt': 'a2\n', 'src/c.txt': 'c\n'}, rm=['src/b.txt'])  # adds, changes and deletes tracked files
+    line, failed = mod.refresh_repo(orig, original=True)
+    need(line == 'pulled 1 commit(s)' and not failed, 'the healthy fast-forward goes through: %s' % line)
+    need(sorted(os.listdir(os.path.join(orig, 'src'))) == ['a.txt', 'c.txt'] and read(os.path.join(orig, 'src', 'a.txt')) == 'a2\n'
+         and 'Readme.txt' in os.listdir(orig) and 'readme.txt' not in os.listdir(orig), 'tracked files added, changed, deleted, renamed')
+    need(read(os.path.join(orig, 'node_modules', 'pkg', 'index.js')) == 'N\n' and read(os.path.join(orig, '.env.dev')) == 'SECRET\n'
+         and read(os.path.join(orig, 'build', 'out.js')) == 'B\n' and read(os.path.join(orig, 'x.local')) == 'L\n', 'the ignored files are intact')
+
+
+@case
+def a_file_that_appears_after_the_check_is_stopped_by_git_and_the_commit_checked_is_the_one_merged(fx):
+    mod = load_module(fx)
+    real = mod.ignored_clash
+    # a hand-written ignored file lands between the check and the merge: git's own barrier refuses it
+    seed, orig = scratch(fx, 'late')
+    scratch_push(seed, {'late.local': 'theirs\n'}, force=['late.local'])
+
+    def late(dest, *t, **kw):
+        r = real(dest, *t, **kw)
+        open(os.path.join(dest, 'late.local'), 'w').write('MINE\n')
+        return r
+    mod.ignored_clash = late
+    line, failed = mod.refresh_repo(orig, original=True)
+    need(failed and line.startswith('pull failed') and read(os.path.join(orig, 'late.local')) == 'MINE\n', 'the barrier of git: %s' % line)
+    # upstream moves again between the check and the merge: only the commit that was checked is merged
+    seed, orig = scratch(fx, 'moved')
+    checked = scratch_push(seed, {'a.txt': 'a\n'})
+
+    def moved(dest, *t, **kw):
+        r = real(dest, *t, **kw)
+        open(os.path.join(dest, 'mine2.local'), 'w').write('MINE\n')
+        scratch_push(seed, {'mine2.local': 'theirs\n'}, force=['mine2.local'])
+        sh(dest, 'git', 'fetch', '-q')
+        return r
+    mod.ignored_clash = moved
+    line, failed = mod.refresh_repo(orig, original=True)
+    need(line == 'pulled 1 commit(s)' and sh(orig, 'git', 'rev-parse', 'HEAD') == checked and read(os.path.join(orig, 'mine2.local')) == 'MINE\n',
+         'merged exactly the checked commit: %s' % line)
+
+
+@case
+def a_submodule_is_not_recursed_into_by_the_switch_nor_the_merge(fx):
+    mod = load_module(fx)
+    env = dict(GIT_ENV, GIT_ALLOW_PROTOCOL='file')
+    mod.brain_lock.GIT_ENV['GIT_ALLOW_PROTOCOL'] = 'file'
+    try:
+        sseed, sorig = scratch(fx, 'subrepo', '*.cfg\n')
+        seed, orig = scratch(fx, 'withsub', '')
+        for d in (seed, orig):
+            sh(d, 'git', 'config', 'protocol.file.allow', 'always')
+        sh(seed, 'git', 'submodule', 'add', '-q', os.path.join(fx.tmp, 'subrepo', 'origin.git'), 'lib', env=env)
+        sh(seed, 'git', 'commit', '-q', '-m', 'sub')
+        sh(seed, 'git', 'push', '-q')
+        sh(orig, 'git', 'pull', '-q')
+        sh(orig, 'git', 'submodule', 'update', '--init', '-q', env=env)
+        sh(orig, 'git', 'switch', '-qc', 'feat')
+        sh(orig, 'git', 'push', '-qu', 'origin', 'feat')
+        open(os.path.join(orig, 'lib', 'x.cfg'), 'w').write('MINE\n')
+        scratch_push(sseed, {'x.cfg': 'theirs\n'}, force=['x.cfg'])
+        sh(os.path.join(seed, 'lib'), 'git', 'pull', '-q', env=env)
+        sh(seed, 'git', 'add', 'lib')
+        sh(seed, 'git', 'commit', '-q', '-m', 'bump')
+        sh(seed, 'git', 'push', '-q')
+        sh(orig, 'git', 'fetch', '-q')
+        sh(orig, 'git', 'branch', '-q', '-f', 'main', 'origin/main')
+        sh(orig, 'git', 'config', 'submodule.recurse', 'true')
+        line, failed = mod.return_original(orig, True)
+        need(read(os.path.join(orig, 'lib', 'x.cfg')) == 'MINE\n', 'the ignored file inside the submodule is intact: %s' % line)
+        sh(orig, 'git', 'switch', '-q', '--no-recurse-submodules', 'feat')
+        sh(orig, 'git', 'branch', '-q', '-f', 'main', 'origin/main~1')
+        sh(orig, 'git', 'switch', '-q', '--no-recurse-submodules', 'main')
+        line, failed = mod.refresh_repo(orig, original=True)
+        need(not failed and read(os.path.join(orig, 'lib', 'x.cfg')) == 'MINE\n', 'the merge keeps out of the submodule too: %s' % line)
+    finally:
+        mod.brain_lock.GIT_ENV.pop('GIT_ALLOW_PROTOCOL', None)
+
+
+@case
+def a_fetch_that_never_answers_stops_align_and_the_brain_check_at_the_time_limit(fx):
+    import time
+    mod = load_module(fx)
+    seed, orig = scratch(fx, 'hang')
+    sh(orig, 'git', 'remote', 'set-url', 'origin', 'ssh://hang.invalid/x.git')
+    mod.LS_REMOTE_TIMEOUT = 2
+    mod.brain_lock.GIT_ENV['GIT_SSH_COMMAND'] = "sh -c 'sleep 25'"
+    try:
+        t = time.time()
+        why = mod.align_clone(orig, 'main', 'a' * 40)
+        need(time.time() - t < 15 and 'fetch from origin failed' in why and 'timed out' in why, 'align_clone stops: %s' % why)
+        t = time.time()
+        why = mod.brain_clash(orig)
+        need(time.time() - t < 15 and why.startswith('fetch failed') and 'timed out' in why, 'brain_clash skips with its reason: %r' % why)
+    finally:
+        mod.brain_lock.GIT_ENV.pop('GIT_SSH_COMMAND', None)
+
+
+@case
+def migrate_dry_run_on_a_re_run_stops_where_the_apply_stops(fx):
+    mig_ready(fx)
+    interrupted(fx, 'step_verify', '--session', 'Acme-Dev1', '--migrate', '--apply')
+    web = fx.ws('Acme-Dev1', 'acme-web')
+    with open(os.path.join(web, '.git', 'info', 'exclude'), 'a') as fh:
+        fh.write('more.txt\n')
+    open(os.path.join(web, 'more.txt'), 'w').write('HAND\n')
+    move_on_original(fx)  # the original adds more.txt
+    before = fx.snapshot()
+    code, dry, err = migrate(fx)
+    need(code == 1 and 'error: acme-web:' in dry and 'more.txt' in dry and 'stopped at step 2' in dry, 'the dry run announces the stop: %s %s' % (dry, err))
+    need(fx.snapshot() == before and read(os.path.join(web, 'more.txt')) == 'HAND\n', 'the dry run changed nothing')
+    code, out, err = migrate(fx, '--apply')
+    need(code == 1 and 'stopped at step 2' in out and [l for l in dry.split('\n') if l.startswith('error: acme-web:')] == [l for l in out.split('\n') if l.startswith('error: acme-web:')]
+         and read(os.path.join(web, 'more.txt')) == 'HAND\n', 'the apply stops at the same place: %s %s' % (out, err))
+    os.unlink(os.path.join(web, 'more.txt'))
+    sh(web, 'git', 'commit', '-q', '--allow-empty', '-m', 'own work')
+    code, dry, err = migrate(fx)
+    need(code == 1 and 'holds work of its own' in dry and 'stopped at step 2' in dry, 'own work is announced by the dry run too: %s %s' % (dry, err))
+
+
+def own_with_a_prompt_to_stamp(fx):
+    """Dev1 is own in the plan, its clones exist, W2 is ☐ and unstamped."""
+    mig_ready(fx, claim=False)
+    interrupted(fx, 'step_stamp', '--session', 'Acme-Dev1', '--migrate', '--apply')
+    need(dev1_row(fx, 'remote') == 'own' and 'cwd %s ·' % fx.root in '\n'.join(fence_of(exec_text(fx, 'remote'), 'W2')), 'own, W2 unstamped')
+
+
+@case
+def an_own_dev_with_a_prompt_to_stamp_leaves_its_clone_alone_when_the_originals_are_already_back_on_main(fx):
+    own_with_a_prompt_to_stamp(fx)
+    code, out, err = fx.run('--return-originals', '--apply')
+    need(code == 0, 'the originals go back: %s %s' % (out, err))
+    clone = fx.ws('Acme-Dev1', 'acme-api')
+    sh(clone, 'git', 'commit', '-q', '--allow-empty', '-m', 'unpushed work')
+    mine = sh(clone, 'git', 'rev-parse', 'HEAD')
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0 and 'stopped' not in out and 'nothing to move' not in out, 'it goes on to the prompts: %s %s' % (out, err))
+    need(sh(clone, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == FEATURE and sh(clone, 'git', 'rev-parse', 'HEAD') == mine, 'the branch of the clone was not switched')
+    need(fence_of(exec_text(fx, 'remote'), 'W2')[1].startswith('SESSION: Acme-Dev1 · cwd %s/Acme-Dev1 ·' % fx.projects), 'W2 stamped')
+
+
+@case
+def an_own_dev_follows_an_original_on_its_branch_by_fast_forward_and_a_clone_that_cannot_is_a_note(fx):
+    own_with_a_prompt_to_stamp(fx)
+    api, web = move_on_original(fx, 'acme-api'), move_on_original(fx, 'acme-web')
+    sh(fx.ws('Acme-Dev1', 'acme-api'), 'git', 'commit', '-q', '--allow-empty', '-m', 'unpushed work')
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0 and 'note:' in out and 'acme-api' in out and 'holds work of its own' in out, 'a clone that cannot follow is a note: %s %s' % (out, err))
+    need(sh(fx.ws('Acme-Dev1', 'acme-web'), 'git', 'rev-parse', 'HEAD') == sh(web, 'git', 'rev-parse', 'HEAD'), 'the other clone follows')
+    need(fence_of(exec_text(fx, 'remote'), 'W2')[1].startswith('SESSION: Acme-Dev1 · cwd %s/Acme-Dev1 ·' % fx.projects), 'W2 stamped')
+
+
+def move_on_original(fx, repo='acme-web'):
+    d = os.path.join(fx.projects, repo)
+    push_from_branch(d, 'more.txt', 'more work\n')
+    return d
+
+
+@case
+def migrate_rerun_after_an_interruption_follows_an_original_that_moved_on(fx):
+    for step in ('step_verify', 'step_stamp'):
+        sub = os.path.join(fx.tmp, step)
+        os.makedirs(sub)
+        fx2 = Fx(fx.script, sub, **MIGCFG)
+        mig_ready(fx2)
+        interrupted(fx2, step, '--session', 'Acme-Dev1', '--migrate', '--apply')
+        d = move_on_original(fx2)
+        code, out, err = migrate(fx2, '--apply')
+        need(code == 0, '%s: the re-run goes on after the original moved: %s %s' % (step, out, err))
+        need(sh(fx2.ws('Acme-Dev1', 'acme-web'), 'git', 'rev-parse', 'HEAD') == sh(d, 'git', 'rev-parse', 'HEAD') and 'more work' in sh(d, 'git', 'log', '-1', '--format=%s') + 'more work',
+             '%s: the clone follows' % step)
+        need(os.path.isfile(fx2.ws('Acme-Dev1', 'acme-web', 'more.txt')), '%s: the clone has the new file' % step)
+        need(dev1_row(fx2, 'remote') == 'own', '%s: own at the end' % step)
+
+
+@case
+def migrate_never_resets_a_dev_clone_that_holds_work_and_says_whether_the_row_is_written(fx):
+    mig_ready(fx)
+    interrupted(fx, 'step_verify', '--session', 'Acme-Dev1', '--migrate', '--apply')
+    clone = fx.ws('Acme-Dev1', 'acme-api')
+    # own commits on the target branch, the clone left on another branch: nothing dirty, nothing on the current branch
+    open(os.path.join(clone, 'mine.txt'), 'w').write('mine\n')
+    sh(clone, 'git', 'add', '-A')
+    sh(clone, 'git', 'commit', '-q', '-m', 'dev work')
+    mine = sh(clone, 'git', 'rev-parse', 'HEAD')
+    sh(clone, 'git', 'switch', '-q', '--detach', 'HEAD~1')
+    move_on_original(fx, 'acme-api')
+    code, out, err = migrate(fx, '--apply')
+    need(code == 1 and 'holds work of its own' in out and 'the plan is untouched' in out and dev1_row(fx, 'remote') == 'main', 'row not written, said so: %s %s' % (out, err))
+    need(sh(clone, 'git', 'rev-parse', 'refs/heads/' + FEATURE) == mine, 'the clone\'s branch was not reset')
+    # a dirty clone is not moved either
+    sh(clone, 'git', 'switch', '-q', FEATURE)
+    sh(clone, 'git', 'reset', '-q', '--hard', 'HEAD~1')
+    open(os.path.join(clone, 'dirty.txt'), 'w').write('dirty\n')
+    code, out, err = migrate(fx, '--apply')
+    need(code == 1 and 'holds work of its own' in out and 'dirty.txt' in out and os.path.isfile(os.path.join(clone, 'dirty.txt')), 'a dirty clone: %s %s' % (out, err))
+    os.unlink(os.path.join(clone, 'dirty.txt'))
+    # the same, once the row is written
+    need(migrate(fx, '--apply')[0] == 0, 'clean again: it finishes')
+    sh(clone, 'git', 'commit', '-q', '--allow-empty', '-m', 'work in the own folder')
+    move_on_original(fx, 'acme-web')
+    sh(fx.ws('Acme-Dev1', 'acme-web'), 'git', 'commit', '-q', '--allow-empty', '-m', 'work in the own folder')
+    interrupted_state = migrate(fx, '--apply')
+    need(interrupted_state[0] == 0 and 'already own' in interrupted_state[1], 'a finished move is left alone: %s' % interrupted_state[1])
+
+
+@case
+def migrate_says_the_row_is_already_written_when_it_stops_after_step_4(fx):
+    mig_ready(fx)
+    interrupted(fx, 'step_stamp', '--session', 'Acme-Dev1', '--migrate', '--apply')
+    clone = fx.ws('Acme-Dev1', 'acme-api')
+    open(os.path.join(clone, 'dirty.txt'), 'w').write('dirty\n')
+    shutil.rmtree(fx.ws('Acme-Dev1', 'acme-web'))  # a clone is missing: the whole move runs again (a complete folder only follows)
+    move_on_original(fx, 'acme-api')
+    code, out, err = migrate(fx, '--apply')
+    need(code == 1 and 'plan row of Acme-Dev1 is already written' in out and 'plan is untouched' not in out and dev1_row(fx, 'remote') == 'own', '%s %s' % (out, err))
+
+
+@case
+def migrate_on_an_own_dev_with_only_pending_waves_still_stamps_them(fx):
+    mig_ready(fx, claim=False)
+    interrupted(fx, 'step_stamp', '--session', 'Acme-Dev1', '--migrate', '--apply')  # own in the plan, nothing stamped
+    need(dev1_row(fx, 'remote') == 'own' and 'cwd %s ·' % fx.root in '\n'.join(fence_of(exec_text(fx, 'remote'), 'W2')), 'own, W2 still unstamped (a ☐ wave)')
+    code, out, err = migrate(fx)
+    need(code == 0 and 'nothing to move' not in out and 'would change' in out, 'the dry run does not stop at the shortcut: %s %s' % (out, err))
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0 and 'nothing to move' not in out, 're-run: %s %s' % (out, err))
+    need(fence_of(exec_text(fx, 'remote'), 'W2')[1].startswith('SESSION: Acme-Dev1 · cwd %s/Acme-Dev1 ·' % fx.projects), 'W2 stamped')
+    need(sp(fx, '--check')[0] == 0, 'the plan is valid')
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0 and 'nothing to move' in out and 'no prompt is left to stamp' in out, 'now there is nothing to move: %s %s' % (out, err))
+
+
+@case
+def only_origin_counts_as_the_remote_of_the_current_branch(fx):
+    mig_ready(fx)
+    api = os.path.join(fx.projects, 'acme-api')
+    bare = os.path.join(fx.tmp, 'remotes', 'other.git')
+    sh(fx.tmp, 'git', 'init', '-q', '--bare', '-b', 'main', bare)
+    sh(api, 'git', 'remote', 'add', 'other', bare)
+    open(os.path.join(api, 'second.txt'), 'w').write('s\n')
+    sh(api, 'git', 'add', '-A')
+    sh(api, 'git', 'commit', '-q', '-m', 'only on the second remote')
+    sh(api, 'git', 'push', '-q', 'other', 'HEAD:refs/heads/' + FEATURE)
+    sh(api, 'git', 'fetch', '-q', 'other')
+    before, snap = orig_state(fx), fx.snapshot()
+    for extra in ((), ('--apply',)):
+        code, out, err = migrate(fx, *extra)
+        need(code == 1 and 'refused: acme-api: 1 commit(s) of the current branch are not on origin (push them: git push origin' in out, 'origin lacks it: %s %s' % (out, err))
+    need(orig_state(fx) == before and fx.snapshot() == snap and not os.path.exists(fx.ws('Acme-Dev1')), 'nothing changed')
+    sh(api, 'git', 'push', '-q', 'origin', 'HEAD')
+    need(migrate(fx, '--apply')[0] == 0, 'pushed to origin: it goes on')
+    web = os.path.join(fx.projects, 'acme-web')
+    bare2 = os.path.join(fx.tmp, 'remotes', 'other-web.git')
+    sh(fx.tmp, 'git', 'init', '-q', '--bare', '-b', 'main', bare2)
+    sh(web, 'git', 'remote', 'add', 'other', bare2)
+    open(os.path.join(web, 'second.txt'), 'w').write('s\n')
+    sh(web, 'git', 'add', '-A')
+    sh(web, 'git', 'commit', '-q', '-m', 'only on the second remote')
+    sh(web, 'git', 'push', '-q', 'other', 'HEAD:refs/heads/' + FEATURE)
+    code, out, err = fx.run('--return-originals')
+    need(code == 1 and 'acme-web: skipped: on %s, not switched: 1 commit(s) of the current branch are not on origin' % FEATURE in out, 'return-originals: %s %s' % (out, err))
+
+
+@case
+def a_default_branch_that_is_not_main_is_where_originals_return_and_refresh_goes(fx):
+    mig_ready(fx)
+    api = os.path.join(fx.projects, 'acme-api')
+    bare = remote_of(fx, 'acme-api')
+    sh(api, 'git', 'push', '-q', 'origin', 'main:refs/heads/develop')
+    sh(bare, 'git', 'symbolic-ref', 'HEAD', 'refs/heads/develop')
+    sh(api, 'git', 'remote', 'set-head', 'origin', '-a')
+    need(migrate(fx, '--apply')[0] == 0, 'the move itself')
+    code, out, err = fx.run('--return-originals')
+    need(code == 0 and 'acme-api: would switch from %s to develop' % FEATURE in out, 'dry run: %s %s' % (out, err))
+    code, out, err = fx.run('--return-originals', '--apply')
+    need(code == 0 and sh(api, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == 'develop' and 'acme-api: switched from %s to develop' % FEATURE in out, 'apply: %s %s' % (out, err))
+    need(sh(api, 'git', 'rev-parse', '--abbrev-ref', '@{u}') == 'origin/develop', 'tracks origin/develop')
+    code, out, err = fx.run('--return-originals', '--apply')
+    need(code == 0 and 'acme-api: up to date' in out, 'second run: %s %s' % (out, err))
+
+
+@case
+def a_merge_or_a_rebase_in_progress_in_an_original_stops_migrate_and_return_originals(fx):
+    mig_ready(fx)
+    api, web = os.path.join(fx.projects, 'acme-api'), os.path.join(fx.projects, 'acme-web')
+    sh(api, 'git', 'checkout', '-q', 'main')
+    push_from(api, 'on-main.txt', 'm\n')  # main moves on, so merging it into the feature branch really starts a merge
+    sh(api, 'git', 'checkout', '-q', FEATURE)
+    sh(api, 'git', 'merge', '-q', '-s', 'ours', '--no-commit', '--no-ff', 'main')  # status stays clean, MERGE_HEAD exists
+    need(sh(api, 'git', 'status', '--porcelain') == '', 'fixture: a clean status')
+    before, snap = orig_state(fx), fx.snapshot()
+    for extra in ((), ('--apply',)):
+        code, out, err = migrate(fx, *extra)
+        need(code == 1 and 'refused: acme-api: a merge is in progress' in out, 'migrate: %s %s' % (out, err))
+    need(orig_state(fx) == before and fx.snapshot() == snap and not os.path.exists(fx.ws('Acme-Dev1')), 'nothing changed')
+    sh(api, 'git', 'merge', '--abort')
+    push_from_branch(web, 'second.txt', 'second\n')
+    env = dict(GIT_ENV, GIT_SEQUENCE_EDITOR="sed -i.bak 's/^pick/edit/'")
+    sh(web, 'git', 'rebase', '-q', '-i', 'HEAD~2', env=env)  # stops after the first commit, in the middle of a rebase
+    need(os.path.isdir(os.path.join(web, '.git', 'rebase-merge')), 'fixture: a rebase in progress')
+    code, out, err = migrate(fx, '--apply')
+    need(code == 1 and 'refused: acme-web:' in out and 'rebase is in progress' in out, 'migrate, rebase: %s %s' % (out, err))
+    sh(web, 'git', 'rebase', '--abort')
+    need(migrate(fx, '--apply')[0] == 0, 'the move itself')
+    sh(api, 'git', 'merge', '-q', '-s', 'ours', '--no-commit', '--no-ff', 'main')
+    sh(web, 'git', 'rebase', '-q', '-i', 'HEAD~2', env=env)
+    before = orig_state(fx)
+    for extra in ((), ('--apply',)):
+        code, out, err = fx.run('--return-originals', *extra)
+        need(code == 1 and 'acme-api: skipped: on %s, not switched: a merge is in progress' % FEATURE in out and 'acme-web: skipped' in out
+             and 'rebase is in progress' in out, 'return-originals %s: %s %s' % (extra or 'dry', out, err))
+    need(orig_state(fx) == before and os.path.isdir(os.path.join(web, '.git', 'rebase-merge')), 'nothing moved, the rebase is still there')
+    # refresh leaves a clean original with a merge in progress alone too
+
+
+@case
+def a_linked_worktree_that_holds_the_default_branch_skips_the_switch_in_the_dry_run_too(fx):
+    mig_ready(fx)
+    api = os.path.join(fx.projects, 'acme-api')
+    wt = os.path.join(fx.tmp, 'wt-api')
+    sh(api, 'git', 'worktree', 'add', '-q', wt, 'main')
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0 and 'linked worktree(s) stay where they are' in out, 'migrate lists it: %s %s' % (out, err))
+    before = original_hash(api)
+    line = 'acme-api: skipped: on %s, not switched: branch main is checked out in the linked worktree' % FEATURE
+    for extra in ((), ('--apply',)):
+        code, out, err = fx.run('--return-originals', *extra)
+        need(code == 1 and line in out, '%s: %s %s' % (extra or 'dry run', out, err))
+    need(original_hash(api) == before and os.path.isdir(wt) and sh(api, 'git', 'rev-parse', '--abbrev-ref', 'HEAD') == FEATURE, 'the original did not move')
+
+
+@case
+def a_submodule_with_dirty_content_is_an_uncommitted_change_for_both_commands(fx):
+    mig_ready(fx)
+    api = os.path.join(fx.projects, 'acme-api')
+    subbare, subseed = os.path.join(fx.tmp, 'remotes', 'sub.git'), os.path.join(fx.tmp, 'seed-sub')
+    os.makedirs(subseed)
+    open(os.path.join(subseed, 'lib.txt'), 'w').write('lib\n')
+    fx.init_repo(subseed, subbare)
+    sh(api, 'git', '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', subbare, 'vendor/sub')
+    sh(api, 'git', 'commit', '-q', '-m', 'submodule')
+    sh(api, 'git', 'push', '-q')
+    need(sh(api, 'git', 'status', '--porcelain') == '', 'fixture: clean')
+    sub = os.path.join(api, 'vendor', 'sub')
+    open(os.path.join(sub, 'lib.txt'), 'a').write('dirty content\n')
+    before, snap = orig_state(fx), fx.snapshot()
+    code, out, err = migrate(fx, '--apply')
+    need(code == 1 and 'refused: acme-api: uncommitted change: vendor/sub' in out, 'migrate: %s %s' % (out, err))
+    need(orig_state(fx) == before and fx.snapshot() == snap, 'nothing changed')
+    sh(sub, 'git', 'checkout', '-q', '--', 'lib.txt')
+    need(migrate(fx, '--apply')[0] == 0, 'clean: the move itself')
+    open(os.path.join(sub, 'new.txt'), 'w').write('untracked in the submodule\n')
+    before = original_hash(api)
+    for extra in ((), ('--apply',)):
+        code, out, err = fx.run('--return-originals', *extra)
+        need(code == 1 and 'acme-api: skipped: on %s, not switched: uncommitted change: vendor/sub' % FEATURE in out, 'return-originals: %s %s' % (out, err))
+    need(original_hash(api) == before, 'the original did not move')
+
+
+MIG4_SESSIONS = [('Acme-Dev2', 'Quoter engine', 'acme-api, acme-web', 'own', 'acme-quoter'),
+                 ('Acme-Dev1', 'Base', 'all', 'main', 'acme'),
+                 ('Acme-Dev3', 'Docs lane', 'acme-docs', 'own', '—'), ('Acme-Dev4', 'Spare lane', 'acme-docs', 'own', '—'), PLANNER]
+MIG4_WAVES = [('W1', '☐', 'Acme-Dev2', 'H1', '—', 1), ('W2', '🔄', 'Acme-Dev1', 'H1', '—', 1), ('W3', '☐', 'Acme-Dev3', 'H1', '—', 1),
+              ('W4', '🔄', 'Acme-Dev1', 'H1', '—', 1), ('W5', '☐', 'Acme-Dev1', 'H1', '—', 1)]  # Dev4 has a session and shifts but no wave: Max sessions stays 3
+MIG4_ENV = ENV_ROWS + [('Acme-Dev4', 4, 300, 3000, 'acme-dev4')]
+
+
+def mig4_s7(projects):
+    return ''.join(plan_st.prompt(w, 'a', 'Work in %s/acme-api/src and %s/acme-docs.\nOwn note for %s.' % (projects, projects, w), claim=True) for w, *_ in MIG4_WAVES)
+
+
+MIG4CFG = {'sessions': MIG4_SESSIONS, 'env_rows': MIG4_ENV, 'brain_hook': True, 'waves': MIG4_WAVES, 's7': mig4_s7}
+
+
+@case
+def dev1_with_two_started_waves_and_one_pending_moves_next_to_three_devs_with_shifts_and_repos_all(fx):
+    mig_ready(fx, claim=False)  # W2 and W4 are 🔄 in the plan, W5 is ☐
+    hook = os.path.join(fx.projects, 'acme-docs', '.git', 'hooks', 'pre-push')  # Repos = all reaches acme-docs: it needs the hook the others have
+    open(hook, 'w').write('#!/bin/sh\nexit 0\n')
+    os.chmod(hook, 0o755)
+    code, out, err = migrate(fx)
+    need(code == 0 and 'migrate Acme-Dev1: 3 repo(s)' in out and 'would set Workspace main -> own, shifts 400/4000, project id acme-dev1' in out, 'dry run: %s %s' % (out, err))
+    code, out, err = migrate(fx, '--apply')
+    need(code == 0 and 'done: Acme-Dev1 now works in its own folder.' in out, 'apply: %s %s' % (out, err))
+    new = exec_text(fx, 'remote')
+    for w in ('W2', 'W4', 'W5'):
+        need(fence_of(new, w)[1].startswith('SESSION: Acme-Dev1 · cwd %s/Acme-Dev1 ·' % fx.projects), '%s stamped' % w)
+        old = exec_text(fx)
+    for w in ('W1', 'W3'):
+        need(fence_of(new, w) == fence_of(old, w), '%s of another dev is untouched' % w)
+    rows = env_rows_of(new)
+    need(len(rows) == 4, 'four environment rows: %s' % rows)
+    need(sum('Acme-Dev1' in r and '400' in r and '4000' in r for r in rows) == 1, 'Dev1 got the next free pair: %s' % rows)
+    for dev, a_, b_ in (('Acme-Dev2', '100', '1000'), ('Acme-Dev3', '200', '2000'), ('Acme-Dev4', '300', '3000')):
+        need(sum(dev in r and ' %s ' % a_ in r and ' %s ' % b_ in r for r in rows) == 1, '%s keeps its shifts: %s' % (dev, rows))
+    need(dev1_row(fx, 'remote') == 'own', 'own')
+    for r in ('acme-api', 'acme-web', 'acme-docs'):
+        need(os.path.isdir(fx.ws('Acme-Dev1', r, '.git')), 'clone of %s' % r)
+    need(sp(fx, '--check')[0] == 0, 'the plan is valid')
+    need(migrate(fx, '--apply')[1].count('nothing to move') == 1, 'a second run has nothing left')
+
+
 CONFIG = {
+    'return_originals_skips_an_original_whose_ignored_file_the_switch_would_overwrite_in_the_dry_run_and_the_apply': MIGCFG,
+    'return_originals_refuses_an_identical_ignored_file_too_until_it_is_moved': MIGCFG,
+    'return_originals_checks_the_fast_forward_target_after_the_fetch': MIGCFG,
+    'migrate_dry_run_on_a_re_run_stops_where_the_apply_stops': MIGCFG,
+    'an_own_dev_with_a_prompt_to_stamp_leaves_its_clone_alone_when_the_originals_are_already_back_on_main': MIGCFG,
+    'an_own_dev_follows_an_original_on_its_branch_by_fast_forward_and_a_clone_that_cannot_is_a_note': MIGCFG,
+    'refresh_skips_an_original_and_the_brain_clone_whose_ignored_file_the_fast_forward_would_overwrite': NMCFG,
+    'git_itself_refuses_to_overwrite_an_ignored_file_for_switch_and_merge': MIGCFG,
+    'migrate_rerun_after_an_interruption_follows_an_original_that_moved_on': {},
+    'migrate_never_resets_a_dev_clone_that_holds_work_and_says_whether_the_row_is_written': MIGCFG,
+    'migrate_says_the_row_is_already_written_when_it_stops_after_step_4': MIGCFG,
+    'migrate_on_an_own_dev_with_only_pending_waves_still_stamps_them': MIGCFG,
+    'only_origin_counts_as_the_remote_of_the_current_branch': MIGCFG,
+    'a_default_branch_that_is_not_main_is_where_originals_return_and_refresh_goes': MIGCFG,
+    'a_merge_or_a_rebase_in_progress_in_an_original_stops_migrate_and_return_originals': MIGCFG,
+    'a_linked_worktree_that_holds_the_default_branch_skips_the_switch_in_the_dry_run_too': MIGCFG,
+    'a_submodule_with_dirty_content_is_an_uncommitted_change_for_both_commands': MIGCFG,
+    'dev1_with_two_started_waves_and_one_pending_moves_next_to_three_devs_with_shifts_and_repos_all': MIG4CFG,
+    'migrate_with_a_planner_draft_on_the_dev_row_conflicts_at_the_planners_sync_and_loses_nothing': MIGCFG,
+    'an_old_local_only_branch_and_a_stash_never_stop_migrate_or_return_originals': MIGCFG,
+    'migrate_checks_the_originals_again_right_before_the_row_flips': MIGCFG,
+    'migrate_refuses_each_missing_piece_before_changing_anything': MIGCFG,
+    'migrate_dry_run_writes_nothing_and_lists_the_stamp_lines': MIGCFG,
+    'migrate_moves_the_dev_stamps_its_waves_and_leaves_the_originals_alone': MIGCFG,
+    'migrate_prints_where_to_open_what_stays_behind_and_the_empty_database': MIGCFG,
+    'migrate_on_an_own_dev_says_so_and_changes_nothing': MIGCFG,
+    'migrate_interrupted_after_step_2_3_or_4_finishes_on_the_next_run': MIGCFG,
+    'migrate_stops_before_the_plan_when_a_clone_differs_from_its_original': MIGCFG,
+    'migrate_leaves_an_unpublished_planner_draft_in_the_working_tree_and_out_of_the_commit': MIGCFG,
+    'migrate_with_a_planner_draft_commit_unpushed_merges_when_it_is_away_from_the_row': MIGCFG,
+    'return_originals_puts_each_original_back_and_skips_what_it_must': MIGCFG,
+    'return_originals_is_refused_in_a_legacy_plan_and_while_a_started_wave_is_at_the_root': MIGCFG,
+    'the_0_28_project_goes_through_migrate_return_originals_and_the_planner_at_the_root': MIGCFG,
     'planner_dry_run_prints_the_plan_and_writes_nothing': PCFG, 'planner_create_builds_clean_clones_and_an_own_brain_clone': PCFG,
     'planner_create_refuses_without_a_brain_remote_or_hook': PCFG, 'planner_create_refuses_until_the_planner_row_is_pushed': PCFG, 'planner_create_refuses_a_brain_without_pre_push': PCFG,
     'planner_refresh_pulls_clean_skips_dirty_and_other_branch_and_syncs_the_brain': PCFG,
@@ -1438,6 +3251,25 @@ CONFIG = {
     'planner_repair_reports_a_failing_brain_clone_as_one_error_line': PCFG,
     'planner_repair_reclone_with_a_different_identity_exits_1': PCFG,
     'planner_repair_never_writes_through_a_link_into_the_main_clone': PCFG,
+    'session_model_planner_works_in_its_folder_and_never_at_the_project_root': NMCFG,
+    'nm_create_clones_only_the_brain_clone_with_its_checks': NMCFG, 'nm_create_refuses_without_remote_hook_or_pushed_row': NMCFG,
+    'nm_refresh_fast_forwards_only_clean_originals_on_their_default_branch': NMCFG,
+    'nm_refresh_exits_0_and_syncs_the_brain_when_nothing_fails': NMCFG,
+    'nm_refresh_stops_at_a_silent_remote_and_goes_on_with_the_others': NMCFG,
+    'nm_status_one_line_per_original_and_ok_only_when_default_clean_and_equal': NMCFG,
+    'nm_repair_restores_the_brain_clone_and_lists_old_code_clones_without_deleting': NMCFG,
+    'nm_remove_refuses_unpushed_or_dirty_old_clones_and_never_touches_an_original': NMCFG,
+    'nm_repair_names_the_refusal_of_a_whole_folder_on_every_leftover': NMCFG,
+    'nm_leftover_whose_commit_is_held_only_by_a_local_tag_is_not_safe_to_delete': NMCFG,
+    'nm_leftover_with_git_ignored_content_names_it_on_the_same_line': NMCFG,
+    'nm_leftover_with_a_stash_or_an_unpushed_branch_is_not_safe_to_delete': NMCFG,
+    'nm_leftover_that_is_clean_and_pushed_is_safe_to_delete': NMCFG,
+    'nm_a_symlink_into_a_session_folder_is_not_an_original': NMCFG,
+    'nm_leftover_with_regenerable_output_is_safe_and_with_real_ignored_content_is_not_and_repair_and_remove_agree': NMCFG,
+    'nm_leftover_whose_commit_is_held_only_by_a_custom_ref_is_not_safe_but_a_reflog_only_commit_is': NMCFG,
+    'nm_the_remote_is_asked_for_tags_once_per_clone': NMCFG, 'nm_a_symlink_into_a_folder_of_no_session_is_not_an_original_either': NMCFG,
+    'nm_refresh_only_fast_forwards_even_when_the_clone_asks_for_a_merge_commit': NMCFG,
+    'legacy_planner_output_equals_0_28_4': {},
     'planner_settings_lose_the_env_block': PCFG, 'planner_create_and_repair_store_the_roots_in_the_brain_clone': PCFG,
     'the_planner_clone_resolves_its_root_with_only_brain': PCFG,
     'a_brain_that_is_a_folder_of_its_repo_gets_a_whole_repo_clone': dict(PCFG, sub_repo=True),
@@ -1477,7 +3309,7 @@ def main():
     ap.add_argument('--keep', action='store_true')
     ap.add_argument('--mutation', action='store_true')
     args = ap.parse_args()
-    passed = total = 0
+    passed = total = skipped = 0
     outputs = []
     for fn in CASES:
         if args.only and args.only not in fn.__name__:
@@ -1495,6 +3327,9 @@ def main():
                 outputs += fx.output
             print('PASS ' + fn.__name__)
             passed += 1
+        except Skip as why:
+            print('SKIP %s: %s' % (fn.__name__, why))
+            skipped += 1
         except Exception as exc:  # noqa: BLE001
             print('FAIL %s: %s' % (fn.__name__, exc))
         finally:
@@ -1507,8 +3342,8 @@ def main():
     else:
         print('PASS no_secret_in_output')
         passed += 1
-    print('%d/%d passed' % (passed, total))
-    return 0 if passed == total else 1
+    print('%d/%d passed%s' % (passed, total, ' · %d SKIP' % skipped if skipped else ''))
+    return 0 if passed + skipped == total else 1
 
 
 if __name__ == '__main__':

@@ -217,26 +217,28 @@ of behaviour; this phrase re-plans only its PENDING waves — never ✅ or start
 3. ONE `adcm-toolkits:executor` runs `session-plan --brain <docs_dir> --add-columns` (it adds the `Session` and `Milestone` columns before assigning),
    writes the `Root:` line and the tables, runs the env census steps (Step 4b.3), then `session-plan --check` and `--stamp`. Closed waves (done, merged,
    or superseded: tags supersed, superad, sustitu, reemplaz) need no Session or Milestone and sit in H0; a started wave never waits for the previous wave
-   of its session. Rows of the previous release with `Repos` — and `Workspace` — keep meaning brain-only and warn: re-plan them.
+   of its session. Rows of the previous release with `Repos` — and `Workspace` — keep meaning brain-only and warn: re-plan them. A plan with a dev on Workspace `main` (0.28) keeps working with one warning;
+   `references/sessions.md` §14 moves it to the 0.29 model.
 4. The audit runs AFTER the stamp: ONE scoped `adcm-toolkits:auditor` (Step 6b), then `plan-audit --seal` (it refuses a report older than the documents it
    fingerprints), then the courier close. After planning, the prompts page wave list must hold every open wave (`prompts-regen` warns about the missing ones).
-5. The main session prints, for the owner to run with `!`, `session-workspace --brain <docs_dir> --session <S> --create --apply` for every `own`
+5. The main session prints, for the owner to run with `!`, `session-workspace --brain <docs_dir> --session <S> --create --apply` for every dev
    session (it clones, so it is never run by an agent); the owner opens each session at `<root>/<Session>/` and accepts the trust dialog once, not once per repo.
 
 ## Planner session
 
-On 'abre un planner' / 'sesión planner' / 'seguir planeando' / 'open a planner' / 'planner session': one more session that keeps planning while the devs
+The planner is the main session: it opens at the project root (the folder that holds the brain and the repos), sees the originals, every dev's folder and the shared brain, and clones no code. On 'abre un planner' / 'sesión planner' / 'seguir planeando' / 'open a planner' / 'planner session': one session that keeps planning while the devs
 execute (canon: `references/sessions.md` §12). It needs an explicit-sessions brain; the steps:
-1. Run from the main session. ONE `adcm-toolkits:executor` adds the row `| <Project>-Planner | Planning | — | planner | — |` to the `### Sessions` table of `execute.md` §5
+1. Run from the project root. ONE `adcm-toolkits:executor` adds the row `| <Project>-Planner | — | planner | — |` (one cell per column of the table: a table with a Goal column takes `Planning` after the name) to the `### Sessions` table of `execute.md` §5
    (no environment row, no Preview, no wave), runs `session-plan --brain <docs_dir> --check` until it is clean, and then commits and pushes the row:
    `brain-lock --brain <docs_dir> commit -m "docs: planner row" --push -- execute.md` (the planner's clone of the brain is cloned from the pushed branch: without its row there,
    `--planner-prompt` exits 1, and `session-workspace --create` refuses, its dry run prints `would refuse`, until the row is upstream).
 2. Give the owner, to run with `!`, `session-workspace --brain <docs_dir> --session <Project>-Planner --create` (the dry run) and then the same with `--apply`
-   (it clones, so never an agent). The owner opens `<root>/<Project>-Planner/` once and accepts the trust dialog.
+   (it clones, so never an agent). It makes ONE clone, the brain's, at `<root>/<Project>-Planner/<brain>`: no code clones. The planner reads the shared brain and edits and publishes only from that clone.
 3. The owner pastes the planner prompt: the Planner block of `prompts.html`, or `session-plan --brain <docs_dir> --planner-prompt` (`status-digest --prompt` from
-   the planner's folder prints the same steps).
+   the project root prints the same steps). It starts with `session-workspace --brain <docs_dir> --session <Project>-Planner --refresh` (fast-forwards the clean originals, syncs the brain clone) and reads
+   `status-digest --brain <docs_dir> --devs` when it needs to know what each dev is doing (`references/sessions.md` §13).
 Rules (the owner's decisions): ONE planner per project · its own clone of the brain · it adds waves and re-plans ☐ waves nobody has claimed · 🔄 and ✅
-waves are untouchable: a change that affects one becomes a NEW follow-up wave · ONE atomic publish (`session-plan --publish`) · Claude never merges.
+waves are untouchable: a change that affects one becomes a NEW follow-up wave · ONE atomic publish (`session-plan --publish`) · Claude never merges. Nothing writes to the originals (guard rule O1; its limits are in `references/sessions.md` §13); a project still on 0.28 moves with `references/sessions.md` §14.
 
 ## Execution flow
 
@@ -470,8 +472,8 @@ propose scope cuts or more sessions — never silently compress estimates to fit
 
 Optional: a plan for ONE developer skips it (implicit mode, nothing changes). Step 4 is already the four-question call, so this is a second,
 single AskUserQuestion. Canon: `references/sessions.md`. A session is one developer: an own folder with ALL the project's repos
-(`Repos` = all) and an own local environment, named `<Project>-Dev<N>` with devs counted from 1; the `main` session works in the main clones and is `<Project>-Dev1` (e.g. `Acme-Dev1`
-main, `Acme-Dev2` and `Acme-Dev3` own).
+(`Repos` = all) and an own local environment, named `<Project>-Dev<N>` with devs counted from 1 (`Acme-Dev1`, `Acme-Dev2`, …); every dev, Dev1 included, works in `<root>/<Session>/`,
+never in the original clones, which stay on their default branch for the owner's review (`references/sessions.md` §13). The planner is the main session and works at the project root.
 1. The main session proposes N devs and splits the waves from the Step 3 dependency DAG and estimates: a wave goes to a session by
    continuity (it follows the wave it builds on) and by load (balanced `Duration (sessions)` per milestone), never by repo or by type. Only real
    dependencies (a wave needs what another delivers) order sessions, and one that crosses sessions points to an earlier milestone. Files,
@@ -481,7 +483,7 @@ main, `Acme-Dev2` and `Acme-Dev3` own).
    Sessions and Milestones tables and `Max sessions` in §5, and `Session`/`Milestone`/`Duration (sessions)` in `timeframe-plan.md`. With
    `Max sessions` above 1 it then runs `env-census --brain <docs_dir>`, pastes its `Env census` line and the `--table` output (`references/sessions.md`
    §8); archived or legacy repos go in the `Env census ignore` line or out of an explicit `Repos` list; when a stack exists and hits remain it pastes the five
-   labelled blocks of `--wave` (wave `WENV-<n>`, `--id` overrides) where each says, as the first wave of the first open milestone, in the main session, renders its
+   labelled blocks of `--wave` (wave `WENV-<n>`, `--id` overrides) where each says, as the first wave of the first open milestone, in a dev session, renders its
    section 7 prompt from `wave-prompt.tmpl` like any wave, and writes `Env wave`; every own-session wave that migrates or resets depends on it, so it sits in a later milestone. No local stack → no wave.
    Then `session-plan --brain <docs_dir> --check` must exit 0 (bare launchers; without the plugin `python3 {{skill_dir}}/templates/<script>.py`).
 
@@ -610,9 +612,9 @@ Legacy brains keep `### <Wave> — <title>`, one prompt per wave. Non-negotiable
    project has no screenshot helper, the first UI task creates one. MR evidence (screenshots/video in the MR) is asked in phase a step 3a and uploaded by `mr-evidence`: `references/orchestrator-rule.md`, "MR evidence".
 
 With sessions (Step 4b), prompts of own sessions take ports, URLs, paths and container names from the session variables (the `ENV:` line,
-`.session-env`), never the fixed values of the main clone, and every phase a/c carries the rebase steps (`references/sessions.md` §6). Shifted values use the standard forms `$((<base port> + SESSION_DEV_SHIFT))`, `$((<base port> + SESSION_STACK_SHIFT))` and `${SESSION_PROJECT_ID}`. The last
+`.session-env`), never the fixed values of the original clones, and every phase a/c carries the rebase steps (`references/sessions.md` §6). Shifted values use the standard forms `$((<base port> + SESSION_DEV_SHIFT))`, `$((<base port> + SESSION_STACK_SHIFT))` and `${SESSION_PROJECT_ID}`. The last
 act of Step 6 is `session-plan --stamp --brain <docs_dir>`: it writes the `SESSION:` line (2nd line inside each pending fence), the `ENV:` line
-(own sessions), the `REBASE:` line (two or more sessions; it names origin plus the wave's base branch) and fixes the repo paths of every pending prompt. Its `cwd` is where the session OPENS: the session's root `<root>/<Session>/` (the folder that holds its clones; one per session, never inside a repo), the project root (the nearest folder that holds both the brain and the workspace root (`~/acme` for `~/acme/ai/ai-brain` + `~/acme/projects`); when the common folder is the home directory or above it, or is the brain or the workspace root itself, the brain's parent) for the `main` session, the brain for a session without repos. A prompt never tells the author to open the session in a clone: repo commands use absolute paths or `cd <repo>` from the session root. `session-plan --check` warns about a pending fence still stamped with another cwd (`run --stamp`). A stamp changes the §7 fingerprint,
+(own sessions), the `REBASE:` line (two or more sessions; it names origin plus the wave's base branch) and fixes the repo paths of every pending prompt. Its `cwd` is where the session OPENS: the session's root `<root>/<Session>/` (the folder that holds its clones; one per session, never inside a repo), the brain for a session without repos; the project root (the nearest folder that holds both the brain and the workspace root (`~/acme` for `~/acme/ai/ai-brain` + `~/acme/projects`); when the common folder is the home directory or above it, or is the brain or the workspace root itself, the brain's parent) belongs to the planner, and to a 0.28 `main` dev. A prompt never tells the author to open the session in a clone: repo commands use absolute paths or `cd <repo>` from the session root. `session-plan --check` warns about a pending fence still stamped with another cwd (`run --stamp`). A stamp changes the §7 fingerprint,
 so it runs BEFORE Step 6b and the seal comes after it: the audit runs after the stamp, and `plan-audit --seal` refuses a report older than the documents.
 
 ### Step 6b — Plan-contradiction audit (mandatory, after Step 6 and before Step 7)
@@ -631,7 +633,7 @@ Pending waves only: `plan-audit` exempts waves that are done or already started.
 re-audits those waves in scoped mode before it closes: `plan-audit --check` exit 2, the scoped `plan-audit-brief.md`, then `--seal`.
 A brain renovated to this protocol runs Step 6b once for its pending waves. With sessions, the audit also cross-checks that dependencies between
 sessions point to an earlier milestone and that each SESSION line matches the wave map (it quotes `session-plan --check`). Shared files between
-sessions are never a finding; a fixed port, path or container name of the main clone inside a pending own-session prompt is a contradiction,
+sessions are never a finding; a fixed port, path or container name of the original clones inside a pending own-session prompt is a contradiction,
 found with `env-census --brain <docs_dir> --prompts` (it ends with `ENV PROMPTS: N fixed values in M waves`).
 
 ### Step 7 — The visual artifacts (plans.html + prompts.html)

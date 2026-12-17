@@ -47,7 +47,7 @@ Rules when instantiating:
   literally, never fill them here.
 - Sessions (a SESSION line; canon: references/sessions.md): a session is one developer. In an own session's prompt, ports, URLs,
   paths and container names come from the session variables (the `ENV:` line, `.session-env`: `SESSION_DEV_SHIFT`,
-  `SESSION_STACK_SHIFT`, `SESSION_PROJECT_ID`), never the fixed values of the main clone. With a `REBASE:` line (two or more
+  `SESSION_STACK_SHIFT`, `SESSION_PROJECT_ID`), never the fixed values of the original clones. With a `REBASE:` line (two or more
   sessions), phase a carries step 3b and the rebase before the MR, and phase c the rebase before its push; without it, drop them.
   The `PLAN: <Wave> · <fp>` line (4th, or after ENV/REBASE) is the prompt's fingerprint: phase a's CLAIM step passes it to `session-plan --claim`; copy it, never edit it. Phase d's doc-sync closes a wave that is already 🔄 (the CLAIM flipped it at phase a).
 - Write for the orchestrator at high effort: dense, precise, zero ambiguity, no filler. Must still run on any model.

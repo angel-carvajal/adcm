@@ -992,6 +992,46 @@ def case_module_flag_reaches_session_plan(ctx, t):
     t.eq(r.rc, 0, "--check with the module is stable: " + r.text[:160])
 
 
+def session_model_brain(ctx, workspace, name="proj"):
+    """A real explicit plan with the real session_plan.py beside the script: <proj>/projects/{acme-api}, <proj>/ai/ai-brain,
+    one dev (`workspace`) and a planner row."""
+    shutil.copyfile(os.path.join(HERE, "session_plan.py"), os.path.join(ctx.bin, "session_plan.py"))
+    if os.path.isfile(os.path.join(HERE, "status_digest.py")):
+        shutil.copyfile(os.path.join(HERE, "status_digest.py"), os.path.join(ctx.bin, "status_digest.py"))
+    os.makedirs(ctx.path(name + "/projects/acme-api"))
+    task = ("# Acme — Task tracker\n\n## Wave map\n\n"
+            "| Status | Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |\n|---|---|---|---|---|---|---|---|---|\n"
+            "| ☐ | **W1** | T-1 | — | x | main | Acme-Dev1 | H1 | — |\n")
+    sec5 = ("## 5. Wave map (identity)\n\n| Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |\n|---|---|---|---|---|---|---|---|\n"
+            "| **W1** | T-1 | — | x | main | Acme-Dev1 | H1 | — |\n\n### Sessions\n\n| Session | Goal | Repos | Workspace | Preview |\n|---|---|---|---|---|\n"
+            "| Acme-Dev1 | Dev | acme-api | %s | acme-dev1 |\n| Acme-Planner | Planning | — | planner | — |\n\n"
+            "### Milestones\n\n| Milestone | Title | Exit |\n|---|---|---|\n| H1 | One | W1 merged |\n\n" % workspace)
+    md = execute_md("### W1 · a — Alpha — ☐ pending\n" + fence("one"))
+    md = md.replace("## 7. Wave prompts", sec5 + "## 7. Wave prompts", 1)
+    return ctx.brain(name + "/ai/ai-brain", md, task)
+
+
+def case_session_model_planner_block_uses_the_project_root(ctx, t):
+    """With the real sibling: the Planner block of a session-model plan (no dev on main) is the new prompt, cwd = the project root;
+    a legacy plan (a dev on main) keeps the old block, cwd = the planner's folder."""
+    brain = session_model_brain(ctx, "own")
+    r = ctx.run("W1", "prompts.html", brain, "--init", "--project", "Acme", plan=None)
+    t.eq(r.rc, 0, "run: " + r.text[:200])
+    d = blob(ctx.read("prompts.html"))
+    t.ok(d.get("planner"), "planner block: " + r.text[:300])
+    t.eq(d["planner"]["name"], "Acme-Planner", "planner block present")
+    t.has(d["planner"]["prompt"], "SESSION: Acme-Planner · cwd ~/proj · waits —", "step zero names the project root as cwd (HOME is the temp root)")
+    t.has(d["planner"]["prompt"], "the project root", "the new prompt text")
+    t.eq(d["plan"]["planner"]["folder"], "~/proj/projects/Acme-Planner", "the plan blob carries the folder")
+    t.eq(d["plan"]["planner"]["cwd"], "~/proj", "the plan blob carries the project root as cwd")
+    legacy = session_model_brain(ctx, "main", "leg")
+    r = ctx.run("W1", "leg.html", legacy, "--init", "--project", "Acme", plan=None)
+    t.eq(r.rc, 0, "legacy run: " + r.text[:200])
+    d = blob(ctx.read("leg.html"))
+    t.has(d["planner"]["prompt"], "SESSION: Acme-Planner · cwd ~/leg/projects/Acme-Planner · waits —", "legacy: the planner's folder")
+    t.ok("folder" not in d["plan"]["planner"] and "the project root" not in d["planner"]["prompt"], "legacy block is the 0.28 one")
+
+
 CASES = [
     ("gate_cell_dash_values_are_not_gates", case_gate_cell_dash_values_are_not_gates),
     ("real_sibling_and_gate_cell", case_real_sibling_and_gate_cell),    ("contract-hooks", case_contract_hooks),
@@ -999,6 +1039,7 @@ CASES = [
     ("planner_block", case_planner_block),
     ("planner_check_names_block", case_planner_check_names_block),
     ("module_flag_reaches_session_plan", case_module_flag_reaches_session_plan),
+    ("session_model_planner_block_uses_the_project_root", case_session_model_planner_block_uses_the_project_root),
     ("ids_lowercase_suffix", case_ids_lowercase_suffix),
     ("multi_delivery", case_multi_delivery),
     ("bold_status", case_bold_status),

@@ -14,6 +14,13 @@ scheduling / messaging tools) · R1 lock at the 3rd compaction · R1b handoff ga
 (Bash+Grep+Glob+LS 25, Read 8). Direct mode (`modo directo`, `sin tanto lío`; off with `modo orquestador`) switches off
 R2, R3, R6, X1 and X2 only.
 
+O1 (after T0, before the sub-agent return, so it binds every thread and neither direct mode nor the counters lift it): an
+original code clone (`<root>/<repo>`, a git clone directly under a `projects/` folder whose `ai-brain` link points at a brain)
+takes no Write/Edit/MultiEdit/NotebookEdit and no Bash that writes to it (git that writes, redirects, tee, rm, mv, cp into it,
+sed -i, ...). Active only when that brain's plan is explicit, no dev is Workspace `main` and no 🔄 wave is stamped at the
+project root (read with session_plan.py, found next to the plugin's skills or in $ADCM_GUARD_PLAN_DIR; verdict cached per brain
+in <state>/originals-*.json by file stats). The shared brain behind each `ai-brain` link stays writable. Fails open and silent.
+
 State: one JSON per session under $ADCM_GUARD_STATE_DIR, else $CLAUDE_PLUGIN_DATA/orchestrator-guard-state, else
 <config>/adcm-toolkits/orchestrator-guard-state; flock (when available) + atomic replace. projects/<hash>.json
 remembers the last handoff. Env ADCM_GUARD_BASH_CAP / ADCM_GUARD_READ_CAP can only lower the caps.
@@ -961,6 +968,646 @@ def plain(cmd):
     return True
 
 
+# ---------------------------------------------------------------- O1: original clones stay on main
+
+PLAN_DIR_ENV = "ADCM_GUARD_PLAN_DIR"  # where session_plan.py lives when the hook runs from a copy (tests); default: the plugin's own
+PLAN_SUBDIR = os.path.join("skills", "execution-prompt-architect", "templates")
+GIT_WRITES = {"add", "commit", "switch", "checkout", "restore", "reset", "merge", "rebase", "cherry-pick", "revert", "am",
+              "apply", "stash", "clean", "rm", "mv", "push", "pull", "fetch", "branch", "tag", "worktree", "update-ref", "gc",
+              "filter-branch"}
+DRY_SHORT = {"add", "rm", "clean", "push", "mv"}  # `-n` is --dry-run only here (commit -n is --no-verify)
+GIT_VALUE_OPTS = {"-c", "--namespace", "--super-prefix", "--config-env", "--exec-path"}
+BRANCH_WRITE = {"-d", "-D", "--delete", "-m", "-M", "--move", "-c", "-C", "--copy", "-f", "--force", "-u", "--set-upstream-to",
+                "--unset-upstream", "--edit-description", "--track", "--no-track"}
+TAG_WRITE = {"-d", "--delete", "-a", "--annotate", "-s", "--sign", "-f", "--force", "-m", "--message", "-F", "--file", "-u",
+             "--local-user"}
+LISTING = {"-l", "--list", "--show-current", "--contains", "--no-contains", "--merged", "--no-merged", "--points-at", "--verify",
+           "-v"}
+GIT_READS = {"status", "log", "diff", "show", "blame", "annotate", "grep", "ls-files", "ls-tree", "ls-remote", "cat-file", "rev-parse",
+             "rev-list", "describe", "shortlog", "merge-base", "name-rev", "for-each-ref", "show-ref", "count-objects", "check-ignore",
+             "check-attr", "diff-tree", "diff-index", "diff-files", "var", "version", "help", "whatchanged", "cherry", "range-diff",
+             "show-branch", "verify-commit", "verify-tag", "merge-tree", "check-ref-format", "check-mailmap"}
+SUB_READS = {"stash": (("list", "show"), False), "worktree": (("list",), False), "remote": (("show", "get-url", "update"), True),
+             "submodule": (("status", "summary"), True), "notes": (("list", "show"), True), "bisect": (("log",), False),
+             "sparse-checkout": (("list",), False), "bundle": (("verify", "list-heads"), False),
+             "lfs": (("ls-files", "status", "env", "version", "logs", "locks"), False)}  # subcommand -> (reading words, bare form reads)
+CONFIG_WRITE = {"--add", "--unset", "--unset-all", "--replace-all", "--rename-section", "--remove-section", "-e", "--edit"}
+INPLACE_ARG = {"sed": set("efl"), "perl": set("eEMmIFxCdDV")}  # short switches that take the rest of the cluster as their value
+TAR_SAFE = "zjJavpkmhswWPSUBlyZtcrudo"
+RM_LIKE = {"shred", "truncate", "touch", "mkdir", "chmod", "chown", "tee"}
+ENTRY_VERBS = {"rm", "rmdir", "unlink", "mv"}
+DEST_LIKE = {"cp", "install", "rsync", "ln"}
+HEREDOC_RE = re.compile(r"(?<!<)<<(?!<)(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|\\?([A-Za-z_][\w.-]*))")
+WORD_RE = re.compile(r"[~/][^\s'\";|&()<>`$]*")
+
+
+def real(path):
+    return fs(os.path.realpath, path, default=path)
+
+
+def under(path, root):
+    p, r = path.casefold(), root.casefold().rstrip(os.sep)
+    return p == r or p.startswith(r + os.sep)
+
+
+def sig(path):
+    st = fs(os.stat, path, default=None)
+    return [st.st_mtime_ns, st.st_size] if st else None
+
+
+FEED_HEAD_RE = re.compile(r"^\s*(?:(?:sudo|env|exec|command|time|nohup)\s+(?:-\S+\s+)*)*(?:\S*/)?(?:bash|sh|zsh|dash|ksh)\b")
+FEED_SUB_RE = re.compile(r"\b(?:bash|sh|zsh|dash|ksh)\s+(?:-\w+\s+)*-c\s+[\"']?\$\(\s*cat\s*$")
+FEED_PIPE_RE = re.compile(r"\|\s*(?:sudo\s+)?(?:\S*/)?(?:bash|sh|zsh|dash|ksh)\b")
+
+
+def heredocs_in(line, stack):
+    """([(delimiter, dash, feeds a shell)] of the real `<<` operators of one line, the quote stack left open at its end). A `<<` inside
+    quotes is text; one inside `$(` is real, even when that sits in double quotes."""
+    spots, i, n = set(), 0, len(line)
+    while i < n:
+        c, top = line[i], stack[-1] if stack else ""
+        if top == "'":
+            if c == "'":
+                stack.pop()
+        elif c == "\\":
+            i += 1
+        elif top == '"':
+            if c == '"':
+                stack.pop()
+            elif line.startswith("$(", i):
+                stack.append("$(")
+                i += 1
+        elif c in "'\"":
+            stack.append(c)
+        elif line.startswith("$(", i):
+            stack.append("$(")
+            i += 1
+        elif c == ")" and top == "$(":
+            stack.pop()
+        elif c == "#" and (i == 0 or line[i - 1] in " \t;&|("):
+            break
+        elif line.startswith("<<", i):  # MUTATION-KEY: o_quoted_heredoc
+            spots.add(i)
+            i += 1
+        i += 1
+    out = []
+    for m in HEREDOC_RE.finditer(line):
+        if m.start() in spots:
+            head = re.split(r"[;&|(]", line[:m.start()])[-1]
+            feeds = bool(FEED_HEAD_RE.match(head) or FEED_SUB_RE.search(line[:m.start()]) or FEED_PIPE_RE.search(line[m.end():]))
+            out.append((m.group(2) or m.group(3) or m.group(4), bool(m.group(1)), feeds))
+    return out, stack
+
+
+def strip_heredocs(cmd):
+    """The command without heredoc bodies: their text is data, never commands, unless a shell reads it (`bash <<EOF`, `| bash`):
+    then the body is the script and stays to be judged."""
+    out, waiting, stack = [], [], []
+    for line in cmd.split("\n"):
+        if waiting:
+            if (line.strip() if waiting[0][1] else line) == waiting[0][0]:
+                waiting.pop(0)
+            elif waiting[0][2]:  # MUTATION-KEY: o_shell_heredoc
+                out.append(line)
+            continue
+        out.append(line)
+        found, stack = heredocs_in(line, stack)
+        waiting += found
+    return "\n".join(out)
+
+
+def clones_of(root):
+    """{name: (real dir, real docs dir its `ai-brain` symlink points at, or None)} of the git clones directly under the
+    root; a symlink into a session folder is not an original."""
+    out, top = {}, real(root).casefold()
+    for name in sorted(fs(os.listdir, root, default=[])):
+        path = os.path.join(root, name)
+        if not (fs(os.path.isdir, path) and fs(os.path.exists, os.path.join(path, ".git"))):
+            continue
+        here = real(path)
+        if os.path.dirname(here).casefold() != top:
+            continue
+        link = os.path.join(path, "ai-brain")
+        out[name] = (here, real(link) if fs(os.path.islink, link) else None)
+    return out
+
+
+def compute_active(folder, docs):
+    """The plan's verdict, read with session_plan's own parsers: {"active", "root", "repos"}. Active = explicit, no dev on Workspace
+    `main`, and no 🔄 wave whose SESSION line is stamped at the project root. The root is the plan's (Root line, else the
+    nearest ancestor with `projects/`); repos = the names its Sessions rows list (`*` when a dev has every clone)."""
+    import contextlib
+    import io
+    off = {"active": False}
+    if not os.path.isfile(os.path.join(folder, "session_plan.py")):
+        raise ImportError("session_plan.py not found")
+    if folder not in sys.path:
+        sys.path.insert(0, folder)
+    with contextlib.redirect_stderr(io.StringIO()):
+        import session_plan as sp
+    task, execute = sp.read(os.path.join(docs, "task.md")), sp.read(os.path.join(docs, "execute.md"))
+    rows, order, by_task, _ = sp.parse_wave_map(task)
+    erows, eorder, by_exec, _ = sp.parse_wave_map(execute, "execute.md")
+    rows, order = (rows, order) if order else (erows, eorder)
+    explicit = bool(by_task or by_exec)
+    if not explicit:  # MUTATION-KEY: o_implicit
+        return off
+    devs = [x for x in sp.parse_sessions(sp.section5(execute)) if x["workspace"] != "planner"]
+    if not devs or sp.is_legacy(x["workspace"] for x in devs):  # MUTATION-KEY: o_legacy
+        return off
+    root, exists = sp.find_root(docs, None, sp.parse_meta(execute)["root"])
+    if not exists:
+        return off
+    tops = {real(os.path.expanduser(sp.project_root(docs, root))), real(os.path.dirname(root)), real(root)}
+    blocks = sp.s7_blocks(execute)
+    for wave in order:
+        if rows[wave]["glyph"] != "🔄":
+            continue
+        for line in blocks.get(wave, []):
+            m = sp.SESSION_LINE.match(line)
+            if m:
+                if real(os.path.abspath(os.path.expanduser(m.group(2)))) in tops:  # MUTATION-KEY: o_started_at_root
+                    return off
+                break
+    repos = ["*"] if any(x["all"] for x in devs) else sorted({r for x in devs for r in x["repos"]})
+    return {"active": True, "root": root, "repos": repos}
+
+
+def plan_active(docs):
+    """compute_active, cached per docs dir by the stat of task.md, execute.md and session_plan.py."""
+    import hashlib
+    folder = os.environ.get(PLAN_DIR_ENV) or os.path.join(PLUGIN_ROOT, PLAN_SUBDIR)
+    key = [sig(os.path.join(docs, "task.md")), sig(os.path.join(docs, "execute.md")), sig(os.path.join(folder, "session_plan.py"))]
+    cache = os.path.join(state_dir(), "originals-" + hashlib.sha1(docs.encode("utf-8", "replace")).hexdigest()[:16] + ".json")
+    saved = read_json(cache)
+    if saved.get("key") == key and isinstance(saved.get("verdict"), dict):
+        return saved["verdict"]
+    verdict = compute_active(folder, docs)
+    try:
+        write_json(cache, {"key": key, "verdict": verdict})
+    except (OSError, ValueError):
+        pass
+    return verdict
+
+
+def brain_docs(starts):
+    """Real docs dirs of the brains in reach: an `ai-brain` link on any ancestor of a start (a clone, original or dev), on a clone
+    directly under a `projects/` folder above it, or, when none shows, on the grandchildren of the cwd (a small folder only:
+    a project root whose workspace root has another name)."""
+    out, seen = [], set()
+
+    def add(link):
+        if fs(os.path.islink, link):
+            target = real(link)
+            if target not in out and fs(os.path.isdir, target):
+                out.append(target)
+    for start in starts[:40]:
+        for d in {start, real(start)}:
+            while d and d not in seen:
+                seen.add(d)
+                add(os.path.join(d, "ai-brain"))
+                cand = d if os.path.basename(d) == "projects" else os.path.join(d, "projects")
+                if fs(os.path.isdir, cand):
+                    for name in fs(os.listdir, cand, default=[])[:200]:
+                        add(os.path.join(cand, name, "ai-brain"))
+                parent = os.path.dirname(d)
+                d = None if parent == d else parent
+    if not out and starts:
+        kids = fs(os.listdir, starts[0], default=[])
+        for name in kids[:12] if len(kids) <= 12 else []:  # MUTATION-KEY: o_scan
+            sub = fs(os.listdir, os.path.join(starts[0], name), default=[])
+            for inner in sub[:30] if len(sub) <= 30 else []:
+                add(os.path.join(starts[0], name, inner, "ai-brain"))
+    return out
+
+
+def protected_clones(starts):
+    """([(name, real dir, workspace root)] of the originals under an active plan, [real docs dirs of every brain]).
+    An original is protected when its link reaches that plan's brain or the plan's Sessions name it (`*`: every clone, with no
+    link or this one); a clone the plan does not name and that has no link stays free."""
+    prot, brains = [], []
+    for docs in brain_docs(starts):
+        verdict = plan_active(docs)
+        brains.append(docs)
+        if not verdict.get("active"):
+            continue
+        root, repos = verdict["root"], verdict["repos"]
+        for name, (here, brain) in clones_of(root).items():
+            brains += [brain] if brain else []
+            if brain == docs or (brain is None and "*" in repos) or name in repos:  # MUTATION-KEY: o_named_repos
+                prot.append((name, here, root))
+    return prot, brains
+
+
+def original_hit(toks, here, prot, brains, entry=False):
+    """(name, root) of the first word that resolves into a protected original; the shared brain is exempt. `entry`: the verb acts
+    on the directory entry itself (rm, mv, the link ln makes), so the word is judged by its parent folder, not by a link's target."""
+    for tok in toks:
+        for p in expand(tok, here):
+            rp = os.path.join(real(os.path.dirname(p)), os.path.basename(p)) if entry else real(p)  # MUTATION-KEY: o_entry
+            if any(under(rp, b) for b in brains):  # MUTATION-KEY: o_brain_exempt
+                continue
+            for name, folder, root in prot:
+                if under(rp, folder):
+                    return name, root
+    return None
+
+
+def scope_subshells(cmd):
+    """`(a; b)` -> `bash -c 'a; b'`: a cd inside parentheses must not leak out of them. Top level only, quote- and `$(`-aware;
+    anything unbalanced is left as it is."""
+    import shlex
+    out, i, n, quote = [], 0, len(cmd), None
+    while i < n:
+        ch = cmd[i]
+        if quote:
+            out.append(ch)
+            if ch == "\\" and quote == '"' and i + 1 < n:
+                out.append(cmd[i + 1])
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch == "\\" and i + 1 < n:
+            out.append(cmd[i:i + 2])
+            i += 1
+        elif ch in "'\"":
+            quote = ch
+            out.append(ch)
+        elif ch == "(" and (not out or out[-1][-1:] not in "$<>(") and cmd[i + 1:i + 2] != "(":
+            depth, j, q = 1, i + 1, None
+            while j < n and depth:
+                c = cmd[j]
+                if q:
+                    q = None if c == q else q
+                elif c == "\\":
+                    j += 1
+                elif c in "'\"":
+                    q = c
+                elif c == "(":
+                    depth += 1
+                elif c == ")":
+                    depth -= 1
+                j += 1
+            inner = cmd[i + 1:j - 1]
+            if depth or not inner.strip():
+                out.append(ch)
+            else:
+                out.append("bash -c " + shlex.quote(inner))
+                i = j - 1
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def git_parts(argv, here):
+    """(subcommand, its args, [dirs the command acts on]) of a git command: cwd, every -C, --work-tree, --git-dir, GIT_DIR."""
+    stop = next((i for i, a in enumerate(argv) if a in MARKERS), len(argv))
+    core, env = argv[:stop], [a for a in argv[stop:] if a.startswith("GIT_")]
+    eff, dirs, i = here, [], 1
+    while i < len(core):
+        a = core[i]
+        val = core[i + 1] if i + 1 < len(core) else ""
+        if a == "-C":
+            eff = (expand(val, eff) or [eff])[0]
+            i += 2
+        elif a in ("--git-dir", "--work-tree"):
+            dirs.append(val)
+            i += 2
+        elif a.startswith(("--git-dir=", "--work-tree=")):
+            dirs.append(a.split("=", 1)[1])
+            i += 1
+        elif a in GIT_VALUE_OPTS:
+            i += 2
+        elif a.startswith("-"):
+            i += 1
+        else:
+            break
+    dirs += [a.split("=", 1)[1] for a in env if a.startswith(("GIT_DIR=", "GIT_WORK_TREE="))]
+    dirs = [(expand(d, eff) or [d])[0] for d in dirs]
+    return (core[i] if i < len(core) else None), core[i + 1:], [eff] + dirs
+
+
+def positional(rest):
+    return [a for a in rest if not a.startswith("-")]
+
+
+def branch_tag_writes(sub, rest):
+    shorts = [a for a in rest if a.startswith("-") and not a.startswith("--")]
+    wr = BRANCH_WRITE if sub == "branch" else TAG_WRITE
+    letters = set("dDmMcCfu") if sub == "branch" else set("dasfmFu")
+    if wr & set(rest) or any(a.split("=", 1)[0] in wr for a in rest) or any(set(a[1:]) & letters for a in shorts):
+        return True
+    if LISTING & set(rest) or any(a.split("=", 1)[0] in LISTING for a in rest) or any(a[1:2] == "n" for a in shorts):
+        return False
+    return bool(positional(rest))
+
+
+def config_writes(opts, pos):
+    if CONFIG_WRITE & set(opts) or pos[:1] in (["set"], ["unset"], ["edit"], ["rename-section"], ["remove-section"]):
+        return True
+    if any(a.startswith(("--get", "--list")) for a in opts) or "-l" in opts or pos[:1] in (["get"], ["list"]):
+        return False
+    return len(pos) > 1
+
+
+def default_branches(path):
+    """Names the clone's default branch goes by: what origin/HEAD points at (read from the file), else main and master."""
+    d = path
+    while d and not fs(os.path.exists, os.path.join(d, ".git")):
+        parent = os.path.dirname(d)
+        d = None if parent == d else parent
+    try:
+        with open(os.path.join(d, ".git", "refs", "remotes", "origin", "HEAD"), encoding="utf-8") as fh:
+            head = fh.read().strip()
+        if head.startswith("ref: refs/remotes/origin/"):
+            return {head[len("ref: refs/remotes/origin/"):], "HEAD"}
+    except (OSError, TypeError, ValueError):
+        pass
+    return {"main", "master", "HEAD"}
+
+
+def pull_writes(opts, pos, eff):
+    """pull moves the original's default branch only when it fast-forwards (`--ff-only`) and names no branch but that one."""
+    if "--ff-only" not in opts or len(pos) > 2:
+        return True
+    return len(pos) == 2 and pos[1].replace("refs/heads/", "", 1) not in default_branches(eff)  # MUTATION-KEY: o_pull_refspec
+
+
+def fetch_writes(opts, pos):
+    """fetch only fills refs/remotes/*; a refspec with a local destination (`a:b`) or --update-head-ok moves a local branch."""
+    if "--update-head-ok" in opts:
+        return True
+    for spec in pos[1:]:
+        _, colon, dest = spec.lstrip("+").partition(":")
+        if colon and dest and not dest.startswith("refs/remotes/"):
+            return True
+    return False
+
+
+def output_files(sub, opts, eff):
+    """Files (or, for format-patch, the folder) a read-only git command is told to write: --output, -o of archive and format-patch."""
+    names = ["--output"] + (["--output-directory"] if sub == "format-patch" else [])
+    short = sub in ("archive", "format-patch")
+    out = []
+    for i, a in enumerate(opts):
+        nxt = opts[i + 1] if i + 1 < len(opts) else ""
+        if a in names or (short and a == "-o"):
+            out.append(nxt)
+        elif a.split("=", 1)[0] in names and "=" in a:
+            out.append(a.split("=", 1)[1])
+        elif short and a.startswith("-o") and not a.startswith("--"):
+            out.append(a[2:])
+    return [os.path.join(eff, expand_home(v)) for v in out if v]
+
+
+def git_effects(sub, rest, dirs):
+    """The folders and files `git <sub> <rest>` changes, to be judged as write targets: [] for a read. Reads are an allowlist: a
+    subcommand that is not listed changes the repository. `--help` / `-h` always pass."""
+    opts = rest[:rest.index("--")] if "--" in rest else rest
+    eff, pos = dirs[0], positional(opts)
+    if sub is None or "--help" in opts or "-h" in opts:
+        return []
+    shorts = [a for a in opts if a.startswith("-") and not a.startswith("--")]
+    if sub in GIT_WRITES and ("--dry-run" in opts or (sub in DRY_SHORT and any("n" in a[1:] for a in shorts))):
+        return []
+    outs = output_files(sub, opts, eff)
+    if sub in GIT_READS or sub == "archive":
+        return outs
+    if sub == "format-patch":
+        return outs if "--stdout" in opts else (outs or dirs)
+    if sub == "bundle" and pos[:1] == ["create"]:  # the bundle file is the only thing written
+        return [os.path.join(eff, expand_home(pos[1]))] if len(pos) > 1 else dirs
+    if sub in SUB_READS:
+        words, bare = SUB_READS[sub]
+        return [] if (pos[0] in words if pos else bare) else dirs
+    if sub == "fetch":
+        write = fetch_writes(opts, pos)
+    elif sub == "pull":
+        write = pull_writes(opts, pos, eff)
+    elif sub == "reflog":
+        write = pos[:1] in (["expire"], ["delete"])
+    elif sub == "fsck":
+        write = "--lost-found" in opts
+    elif sub == "hash-object":
+        write = "-w" in opts
+    elif sub == "symbolic-ref":
+        write = len(pos) != 1 or bool({"-d", "--delete", "-m"} & set(opts))
+    elif sub == "config":
+        write = config_writes(opts, pos)
+    elif sub == "apply":
+        write = not {"--check", "--stat", "--numstat", "--summary"} & set(rest)
+    elif sub in ("branch", "tag"):
+        write = branch_tag_writes(sub, rest)
+    elif sub == "push":  # a path as the remote is the repository that receives the refs
+        remote = pos[0] if pos and ("/" in pos[0] or pos[0][:1] in ".~") else ""
+        return dirs + ([os.path.join(eff, expand_home(remote))] if remote else [])
+    else:
+        write = True
+    return dirs if write else outs
+
+
+def plain_args(argv):
+    """Non-option words of a command, without the operands of redirections (an input file is read, not written)."""
+    out, skip = [], False
+    for tok in argv[1:]:
+        if tok in MARKERS:
+            continue
+        if skip:
+            skip = False
+        elif is_redirect(tok):
+            skip = True
+        elif tok and not tok.startswith("-"):
+            out.append(tok)
+    return out
+
+
+def edits_in_place(prog, argv):
+    """sed / perl run with -i, -i<suffix>, --in-place or a cluster such as -pi; -M..., -I..., -l... and the text of -e are not."""
+    if "--in-place" in argv or any(a.startswith("--in-place=") for a in argv):
+        return True
+    for a in argv[1:]:
+        if a == "--":
+            break
+        if a.startswith("-") and not a.startswith("--"):
+            for ch in a[1:]:
+                if ch == "i":
+                    return True
+                if ch in INPLACE_ARG[prog]:
+                    break
+    return False
+
+
+def flag_value(core, short, long_):
+    """Values of a command's `-x v`, `-xv`, `--long v` and `--long=v` options; `short` is a one-letter string, '' for none."""
+    out = []
+    for i, a in enumerate(core[1:], 1):
+        nxt = core[i + 1] if i + 1 < len(core) else ""
+        if a == "-" + short and short or long_ and a == "--" + long_:
+            out.append(nxt)
+        elif long_ and a.startswith("--" + long_ + "="):
+            out.append(a.split("=", 1)[1])
+        elif short and a.startswith("-" + short) and not a.startswith("--") and len(a) > 2:
+            out.append(a[2:])
+    return out
+
+
+def cluster_has(core, letters, value_letters="", safe=""):
+    """(letters present, {value letter: value}) among the short clusters of a command, reading a cluster left to right while it holds
+    only `safe` switches; a value letter takes the rest of the cluster, or the next word."""
+    seen, values = set(), {}
+    for i, a in enumerate(core[1:], 1):
+        if not a.startswith("-") or a.startswith("--") or len(a) < 2:
+            continue
+        for k, ch in enumerate(a[1:], 1):
+            if ch in value_letters:
+                seen.add(ch)
+                values.setdefault(ch, []).append(a[k + 1:] or (core[i + 1] if i + 1 < len(core) else ""))
+                break
+            if ch in letters:
+                seen.add(ch)
+            if ch not in letters and ch not in safe:
+                break
+    return seen, values
+
+
+def download_targets(prog, core):
+    if prog == "curl":
+        seen, vals = cluster_has(core, "O", "o", "sSLvkfgIiJjRN#")
+        outs = vals.get("o", []) + flag_value(core, "", "output")
+        base = (flag_value(core, "", "output-dir") or [""])[0]
+        remote = "O" in seen or "--remote-name" in core or "--remote-name-all" in core
+        return [os.path.join(base, o) for o in outs if o and o != "-"] + ([base or "."] if remote else [])
+    seen, vals = cluster_has(core, "", "OP", "qvdncrNxkEpKb")  # wget
+    out, prefix = (vals.get("O", []) + flag_value(core, "", "output-document")), (vals.get("P", []) + flag_value(core, "", "directory-prefix"))
+    if "--spider" in core:
+        return []
+    if out:
+        return [os.path.join(prefix[0] if prefix else "", out[0])] if out[0] != "-" else []
+    return prefix[:1] or ["."]
+
+
+def unpack_targets(prog, core):
+    if prog in ("tar", "gtar", "bsdtar"):
+        first = core[1] if len(core) > 1 else ""
+        seen, vals = cluster_has(core, "xO", "CfTXIbVNLHK", TAR_SAFE)
+        if first and not first.startswith("-"):  # old style: tar xzf a.tgz
+            seen2, vals2 = cluster_has(["tar", "-" + first] + core[2:], "xO", "CfTXIbVNLHK", TAR_SAFE)
+            seen, vals = seen | seen2, {k: vals.get(k, []) + vals2.get(k, []) for k in set(vals) | set(vals2)}
+        if not ("x" in seen or "--extract" in core or "--get" in core) or "O" in seen or "--to-stdout" in core:
+            return []
+        return [d for d in vals.get("C", []) + flag_value(core, "", "directory") if d] or ["."]
+    if prog == "unzip":
+        seen, _ = cluster_has(core, "ltpZzvc", "", "oqnjaLUCsSb")
+        return [] if seen else (flag_value(core, "d", "") or ["."])
+    if "--dry-run" in core or "--check" in core or "-C" in core:  # patch
+        return []
+    return flag_value(core, "d", "directory") or ["."]
+
+
+def find_exec(argv):
+    """The commands of a find's -exec / -execdir / -ok / -okdir actions, each up to its `;` or `+`."""
+    out, cur = [], None
+    for a in argv[1:]:
+        if cur is not None:
+            if a in (";", "+"):
+                out.append(cur)
+                cur = None
+            else:
+                cur.append(a)
+        elif a in ("-exec", "-execdir", "-ok", "-okdir"):
+            cur = []
+    return out + ([cur] if cur else [])
+
+
+def shell_targets(prog, argv, args, writes, prev=None):
+    """(through, entry): the words a shell command writes to. `through` follows links (redirects, cp into, sed -i...); `entry`
+    are the operands of the verbs that act on the entry itself (rm, mv, the name ln makes). `prev`: the argv piped into an xargs."""
+    through, entry = list(writes), []
+    core = argv[:next((i for i, a in enumerate(argv) if a in MARKERS), len(argv))]
+    if prog in ENTRY_VERBS:
+        entry += args
+    elif prog in RM_LIKE:
+        through += args
+    elif prog in DEST_LIKE:
+        dest = [argv[i + 1] for i, a in enumerate(argv[:-1]) if a in ("-t", "--target-directory")]
+        dest += [a.split("=", 1)[1] for a in argv if a.startswith("--target-directory=")]
+        (entry if prog == "ln" else through).extend(dest or args[-1:] if len(args) > 1 or dest else [])
+    elif prog == "dd":
+        through += [a[3:] for a in args if a.startswith("of=")]
+    elif prog in INPLACE_ARG and edits_in_place(prog, core):
+        through += args
+    elif prog == "find":
+        if "-delete" in argv:
+            entry += find_roots(argv) or ["."]
+        for sub in find_exec(core):  # the found files are `{}`: the roots of the search stand for them
+            if not sub:
+                continue
+            t, e = shell_targets(os.path.basename(sub[0]), sub, plain_args(sub), [])
+            roots = find_roots(core) or ["."]
+            through += [x for r in t for x in (roots if r == "{}" else [r])]
+            entry += [x for r in e for x in (roots if r == "{}" else [r])]
+    elif prog in ("curl", "wget"):
+        through += download_targets(prog, core)
+    elif prog in ("tar", "gtar", "bsdtar", "unzip", "patch"):
+        through += unpack_targets(prog, core)
+    if XARGS in argv and prev and os.path.basename(prev[0]) == "find":  # find ... | xargs <writer>: the roots are its operands
+        roots = find_roots(prev) or ["."]
+        if prog in ENTRY_VERBS:
+            entry += roots
+        elif prog in RM_LIKE or (prog in INPLACE_ARG and edits_in_place(prog, core)):
+            through += roots
+    return through, entry
+
+
+def originals(tool, ti, cwd):
+    """O1: the message when the call would change an original code clone under an active session plan, else None.
+    Fails open: any error, a missing or unreadable plan, a project without a brain."""
+    try:
+        fault("originals")
+        if tool not in EDITORS and tool != "Bash":
+            return None
+        raw = strip_heredocs(str(ti.get("command") or "")) if tool == "Bash" else ""
+        cmd = scope_subshells(raw)
+        file_path = ti.get("file_path") or ti.get("notebook_path") or ""
+        named = next((v for v in (ti.get("file_path"), ti.get("notebook_path")) if isinstance(v, str) and v), "")  # a non-string is no path
+        path = target_of({"file_path": named}, cwd) if tool in EDITORS and named else ""
+        steps = []
+        for argv, here in (commands(cmd, cwd) if tool == "Bash" else []):
+            if argv[0] not in MARKERS:
+                prog = os.path.basename(argv[0])
+                steps.append((prog, argv, here, git_parts(argv, here) if prog == "git" else None))
+        # where the brain is looked for: the cwd, the file, the absolute words, and where each command really runs (cd, -C)
+        reach = [here for _, _, here, _ in steps] + [d for _, _, _, g in steps if g for d in g[2]]
+        starts = list(dict.fromkeys([cwd or os.getcwd()] + ([path] if path else []) + [
+            expand_home(w) for w in WORD_RE.findall(raw)][:32] + reach[:16]))
+        prot, brains = protected_clones(starts)
+        if not prot:
+            return None
+        found = original_hit([path], cwd, prot, brains) if path else None
+        prev = None
+        for prog, argv, here, g in steps:
+            if g:
+                through, entry = git_effects(g[0], g[1], g[2]), []
+            else:
+                through, entry = shell_targets(prog, argv, plain_args(argv), split_redirects(argv)[1], prev)
+            prev = argv
+            found = found or original_hit(through, here, prot, brains) or original_hit(entry, here, prot, brains, True)
+            if found:
+                break
+        if found:
+            name, root = found
+            return (f"`{name}` es un repo original (main) y no se toca desde ninguna sesión: solo leer, fetch y pull --ff-only; "
+                    f"trabaja en {root}/<DevN>/{name} o en el borrador del planner.")
+    except (Exception, SystemExit):
+        return None
+    return None
+
+
+def expand_home(word):
+    return os.path.expanduser(word) if word.startswith("~") else word
+
+
 def edits_of(tool, ti):
     if tool == "MultiEdit":
         return [e for e in ti.get("edits") or [] if isinstance(e, dict)]
@@ -1197,6 +1844,9 @@ def evaluate(d):
     why = tamper(tool, ti, cwd)
     if why:
         return deny("T0", why)
+    why = originals(tool, ti, cwd)  # before the sub-agent return: it binds every thread, direct mode and the counters included
+    if why:
+        return deny("O1", why)
     if is_sub(d):
         return memory_deny(tool, ti, cwd) if attended() else None
     with session_state(d.get("session_id"), d.get("transcript_path")) as st:

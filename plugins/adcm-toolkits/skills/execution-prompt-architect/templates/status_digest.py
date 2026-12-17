@@ -10,6 +10,7 @@ with status-brief.md produces the same layout.
 Usage
   status_digest.py --brain DOCS_DIR [--module REL] [--lines 40] [--width 160] [--json]
                    [--entry [K]] [--mrs] [--prompt [WAVE:PHASE]] [--session NAME] [--no-git] [--courier PATH] [--version]
+  status_digest.py --brain DOCS_DIR --devs [--module REL] [--width 160] [--json] [--no-git]
   --module REL   read <brain>/REL/task.md and pass `--module REL` to the preflight (no `..`)
   --width N      N >= 60; the DIGEST line is never cut
   --entry [K]    the K-th most recent logbook entry (default 1): <= 40 lines, the last one is
@@ -31,9 +32,24 @@ Usage
                  single-session output, byte for byte (the flag is then ignored with a note on stderr)
   planner        a plan with a `Workspace planner` row: `PLAN: changed <time> by <planner> · <waves>` (latest plan-changes.md row,
                  any session, shed first); `--session <planner>` or the planner's cwd prints `PLANNER [<name>]: <N> plan changes ·
-                 last <time>` instead of PHASE / SPEND / NEXT, and `--prompt` prints `session-plan --planner-prompt`; session-plan's
+                 last <time>` instead of PHASE / SPEND / NEXT, and `--prompt` prints `session-plan --planner-prompt`; in the session
+                 model (no dev is Workspace main: the planner JSON has `folder` and its cwd is the project root) the planner's cwd
+                 (the project root) or `--session <planner>` keeps the PLANNER line and still prints one PHASE line per dev; session-plan's
                  `PLAN line out of date` warning prints as `STALE: PLAN line out of date: <waves> — run --stamp`
   --json         same data as one JSON object; its "text" key holds the plain lines
+  --devs         read-only panel for the planner, the same from any cwd (project root, a dev folder, the planner folder); not combinable with
+                 --entry / --prompt; --lines does not cap it. ALERT lines first (an original clone that is not on its default branch, is dirty
+                 or is ahead of origin/<default>; behind is information), then `DEVS n`, `MR: not checked (<why>)` once when the forge
+                 CLI is missing, not logged in, offline or late (6 s in total, all repos in parallel), then per dev in plan order
+                 `[<Session>] <wave> 🔄 phase <p> | next <wave> · not started · handoff <name> <time>` and per repo `<name>: <branch> ·
+                 <n> uncommitted · <n> unpushed[ (no upstream)][ · stash n][ · MR !n|#n state|none] · fetch <age> · <sha> <age> "<subject>"`
+                 (`folder not created`, `<repo>: missing from the folder`, `<repo>: unreadable (<why>)`), then `ORIGINALS` with one row per
+                 clone under the workspace root (`in use by <dev>` for the originals a Workspace main dev, or the one session of an implicit
+                 plan, works in: no ALERT for those). Local refs only: it never fetches (age = FETCH_HEAD mtime), runs git with
+                 GIT_OPTIONAL_LOCKS=0 and writes no file. The forge asked is the one of each repo's own remote (gh for a GitHub URL, else glab),
+                 for the current branch only. Needs session_plan.py and session_workspace.py beside the script (else `DEVS unavailable`, exit 1);
+                 ends with the usual DIGEST line. --no-git skips git and the forge. STATUS_DIGEST_NOW (epoch) and STATUS_DIGEST_MR_TIMEOUT
+                 (seconds) are test knobs.
   --courier P    courier_preflight.py to run; default <script_dir>/../../artifact-courier/scripts/
                  courier_preflight.py, then <brain>/scripts/courier_preflight.py, then the newest
                  installed adcm-toolkits copy (highest version dir in the plugin cache of
@@ -87,8 +103,9 @@ import subprocess
 import sys
 import time
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor, wait
 
-__version__ = "0.28.4"
+__version__ = "0.29.0"
 
 KNOWN = "✅⛔⏸🔄☐🔀🔬"  # keep in sync with plans-regen.py GL ('✅⛔⏸🔄☐'), which this set extends
 GLYPH_ORDER = KNOWN[0] + KNOWN[3] + KNOWN[1:3] + KNOWN[4:]  # display order: done, doing, blocked, paused, ...
@@ -803,9 +820,9 @@ def audit_withholds(pa, wave):
     return bool(pa) and (pa['state'] in ('blocked', 'missing') or (pa['state'] == 'stale' and wave in pa['stale']))
 
 
-def session_plan(brain, module):
-    """Normalised `session_plan.py --json` (sibling script, 15 s) of an explicit plan, else None: a missing sibling,
-    a timeout, a non-zero exit, bad JSON or `implicit: true` all leave the single-session digest untouched."""
+def plan_json(brain, module):
+    """Raw `session_plan.py --json` (sibling script, 15 s) of any plan, else None: a missing sibling, a timeout, a non-zero exit
+    or bad JSON."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'session_plan.py')
     if not os.path.isfile(script):
         return None
@@ -814,8 +831,19 @@ def session_plan(brain, module):
     if rc != 0:
         return None
     try:
-        j = json.loads(out)
-        if j.get('implicit') or j.get('errors') or not j['sessions']:
+        return json.loads(out)
+    except ValueError:
+        return None
+
+
+def session_plan(brain, module, implicit_ok=False):
+    """Normalised `plan_json` of an explicit plan, else None: a missing sibling, a timeout, a non-zero exit, bad JSON or
+    `implicit: true` all leave the single-session digest untouched (`implicit_ok`: the devs panel keeps the implicit one)."""
+    j = plan_json(brain, module)
+    if j is None:
+        return None
+    try:
+        if (j.get('implicit') and not implicit_ok) or j.get('errors') or not j['sessions']:
             return None
         ids = [str(x['id']) for x in j['sessions']]
         waves = [{'id': str(w['id']), 'session': str(w['session']), 'status': str(w['status']), 'ready': bool(w['ready']),
@@ -829,22 +857,34 @@ def session_plan(brain, module):
             'waiting': {w['id']: [u for u in w['waits'] if u not in done] for w in waves if w['status'] == '☐'},
             'root': j.get('root') if isinstance(j.get('root'), str) else None,
             'planner': tidy(str(j['planner']['name'])) if isinstance(j.get('planner'), dict) and j['planner'].get('name') else None,
+            'planner_cwd': j['planner'].get('cwd') if isinstance(j.get('planner'), dict) and j['planner'].get('folder') else None,  # session model only
             'warnings': [tidy(str(x)) for x in j.get('warnings') or [] if str(x).startswith('PLAN line out of date')]}
 
 
 def session_scope(plan, arg):
-    """(session ids in scope, error|None): --session NAME, else the session the cwd sits in
-    (`<root>/<Session>/...` under the plan's root, or the legacy `.../projects/<Session>/...`), else every session."""
+    """(session ids in scope, error|None): `scope_of` without its planner flag (session_plan's --claim calls this one)."""
+    ids, _, err = scope_of(plan, arg)
+    return ids, err
+
+
+def scope_of(plan, arg):
+    """(session ids in scope, planner here, error|None): --session NAME, else the session the cwd sits in
+    (`<root>/<Session>/...` under the plan's root, or the legacy `.../projects/<Session>/...`), else every session.
+    The 0.28 planner (cwd = its folder) owns no wave: an empty scope. The session model's planner sits at the project
+    root (`planner_cwd`): the scope stays every dev, so the planner view still prints one PHASE line per dev."""
     ids, pl = plan['ids'], plan.get('planner')
+    here = list(ids) if plan.get('planner_cwd') else []
     if arg:
         if arg == pl:
-            return [], None  # the planner owns no wave: an empty scope, run_digest turns it into planner mode
-        return ([arg], None) if arg in ids else (None, 'unknown session %r (known: %s)' % (arg, ', '.join(ids + ([pl] if pl else []))))
+            return here, True, None
+        return ([arg], False, None) if arg in ids else (None, False, 'unknown session %r (known: %s)' % (arg, ', '.join(ids + ([pl] if pl else []))))
     try:
         cwd = os.getcwd()
         parts = re.split(r'[\\/]+', cwd)
     except OSError:
         cwd, parts = None, []
+    if cwd and plan.get('planner_cwd') and os.path.realpath(cwd) == os.path.realpath(os.path.expanduser(plan['planner_cwd'])):
+        return here, True, None
     if cwd and plan.get('root'):
         try:
             rel = os.path.relpath(os.path.realpath(cwd), os.path.realpath(os.path.expanduser(plan['root'])))
@@ -852,15 +892,15 @@ def session_scope(plan, arg):
             rel = os.pardir
         head = re.split(r'[\\/]+', rel)[0]
         if head == pl:
-            return [], None
+            return here, True, None
         if head in ids:
-            return [head], None
+            return [head], False, None
     for i, part in enumerate(parts[:-1]):
         if part == 'projects' and parts[i + 1] == pl:
-            return [], None
+            return here, True, None
         if part == 'projects' and parts[i + 1] in ids:
-            return [parts[i + 1]], None
-    return list(ids), None
+            return [parts[i + 1]], False, None
+    return list(ids), False, None
 
 
 def lane_view(R, px):
@@ -1124,8 +1164,8 @@ def waves_lines(R, trim):
             out.append(s)
         if len(group) > keep:
             out.append('  %s +%d more' % (glyph, len(group) - keep))
-    if R.get('_planner'):
-        return out  # the planner owns no wave: no ready line
+    if R.get('_planner') and R['_scope'] == []:
+        return out  # the 0.28 planner owns no wave: no ready line
     sr = R.get('_scope_ready')  # session lanes: the waves session-plan marks ready, within the scope
     ready = R['ready'] if sr is None else sr
     if ready:
@@ -1269,6 +1309,337 @@ def render(R, width, cap):
     return [x if x.startswith('DIGEST:') else clip(x, width) for x in out]
 
 
+# ---------------------------------------------------------------- devs panel (--devs)
+MR_TIMEOUT = 6  # seconds, in total, for every MR lookup of the panel together
+MR_CMD = {'gh': lambda br: ['gh', 'pr', 'list', '--head', br, '--state', 'all', '--limit', '30', '--json', 'number,state,isCrossRepository'],
+          'glab': lambda br: ['glab', 'mr', 'list', '--source-branch', br, '--all', '--per-page', '1', '--output', 'json']}
+MR_STATE = {'open': 'open', 'opened': 'open', 'merged': 'merged', 'closed': 'closed', 'locked': 'closed'}
+
+
+def mr_timeout():
+    try:
+        return float(os.environ['STATUS_DIGEST_MR_TIMEOUT'])  # a short one for the selftest
+    except (KeyError, ValueError):
+        return MR_TIMEOUT
+
+
+def now_ts():
+    try:
+        return float(os.environ['STATUS_DIGEST_NOW'])  # a fixed clock for the selftest
+    except (KeyError, ValueError):
+        return time.time()
+
+
+def age_of(ts, now):
+    s = max(int(now - ts), 0)
+    for unit, size in (('w', 604800), ('d', 86400), ('h', 3600), ('m', 60)):
+        if s >= size:
+            return '%d%s' % (s // size, unit)
+    return '%ds' % s
+
+
+def repo_state(path, hidden=None):
+    """Read-only state of one clone from its local refs (never fetches, never writes): {'state': 'missing'|'unreadable'|'ok', ...}.
+    ok: branch, oid, born, up (upstream or None), dirty (files: every untracked file whatever status.showUntrackedFiles says, plus
+    the files `hidden` (session_workspace.hidden_changes) finds changed behind an assume-unchanged / skip-worktree flag), hidden,
+    unpushed (commits no remote ref has), stash, last (sha, ts, subject), fetch (FETCH_HEAD mtime or None), remote (origin url)."""
+    if not os.path.isdir(path):
+        return {'state': 'missing'}
+    if not os.path.exists(os.path.join(path, '.git')):
+        return {'state': 'unreadable', 'why': 'not a git clone'}
+
+    def git(*a):
+        return run(['git', '-C', path] + list(a), env=GIT_ENV)
+
+    rc, out, err = git('status', '--porcelain=v2', '--branch', '--untracked-files=all')  # MUTATION-KEY: untracked-all
+    if rc != 0:
+        return {'state': 'unreadable', 'why': clip(tidy(err.strip().splitlines()[-1] if err.strip() else 'git failed'), 60)}
+    head = {}
+    dirty = 0
+    for ln in out.splitlines():
+        if ln.startswith('# '):
+            k, _, v = ln[2:].partition(' ')
+            head[k] = v
+        elif ln:
+            dirty += 1
+    flagged = len(hidden(path)) if hidden else 0  # MUTATION-KEY: hidden-changes
+    dirty += flagged
+    oid, branch = head.get('branch.oid', ''), head.get('branch.head', '?')
+    born = oid not in ('', '(initial)')
+    ab = re.match(r'\+(\d+) -(\d+)$', head.get('branch.ab', ''))
+    up = head.get('branch.upstream') if ab else None  # a gone upstream has no counts: it reads as no upstream
+    if ab:
+        unpushed = int(ab.group(1))
+    else:
+        n = git('rev-list', '--count', 'HEAD', '--not', '--remotes')[1].strip() if born else '0'
+        unpushed = int(n) if n.isdigit() else 0
+    st = {'state': 'ok', 'branch': branch, 'oid': oid, 'born': born, 'up': up, 'dirty': dirty, 'hidden': flagged, 'unpushed': unpushed,
+          'behind': int(ab.group(2)) if ab else None, 'stash': len(git('stash', 'list')[1].splitlines()),
+          'remote': git('config', '--get', 'remote.origin.url')[1].strip(), 'last': None, 'fetch': None}
+    if born:
+        log = git('log', '-1', '--format=%h%x09%ct%x09%s')[1].strip().split('\t', 2)
+        if len(log) == 3 and log[1].isdigit():
+            st['last'] = (log[0], int(log[1]), log[2])
+    fh = git('rev-parse', '--git-path', 'FETCH_HEAD')[1].strip()
+    try:
+        st['fetch'] = os.path.getmtime(os.path.join(path, fh)) if fh else None
+    except OSError:
+        pass
+    return st
+
+
+def local_only(path, current):
+    """(count, newest tip's timestamp) of the local branches, the current one apart, holding commits that no remote branch has."""
+    rows = run(['git', '-C', path, 'for-each-ref', '--format=%(refname:short)%09%(committerdate:unix)', 'refs/heads'], env=GIT_ENV)[1]
+    n, newest = 0, 0
+    for ln in rows.splitlines()[:60]:
+        name, _, ts = ln.partition('\t')
+        if name and name != current and run(['git', '-C', path, 'rev-list', '--count', 'refs/heads/' + name, '--not', '--remotes'],
+                                           env=GIT_ENV)[1].strip() not in ('', '0'):
+            n, newest = n + 1, max(newest, int(ts) if ts.isdigit() else 0)
+    return n, newest
+
+
+def original_state(path, default_branch, hidden=None):
+    """repo_state plus the default branch and the position against origin/<default> (local refs): behind, ahead or None; and what
+    an original may keep without being wrong, local_only (see local_only)."""
+    st = repo_state(path, hidden)
+    if st['state'] != 'ok':
+        return st
+    st['default'] = want = default_branch(path, ask=False)
+    st['vs'] = None
+    if want and st['born']:
+        ab = run(['git', '-C', path, 'rev-list', '--left-right', '--count', 'origin/%s...HEAD' % want], env=GIT_ENV)[1].split()
+        if len(ab) == 2:
+            st['vs'] = (int(ab[0]), int(ab[1]))
+    st['local_only'] = local_only(path, st['branch']) if st['born'] else (0, 0)
+    return st
+
+
+def original_alert(st):
+    """Reasons an original clone is not what the planner expects (default branch, clean, not ahead, comparable with origin); behind,
+    stashes and old local branches are no reason (see original_info)."""
+    if st['state'] == 'missing':
+        return ['missing']
+    if st['state'] != 'ok':
+        return ['unreadable: ' + st['why']]
+    want, out = st['default'], []
+    if not st['born']:
+        out.append('no commits, nothing to compare with origin')
+    elif want is None:
+        out.append('no default branch found, cannot compare with origin')
+    else:
+        if st['branch'] != want:
+            out.append('on %s, default is %s' % (st['branch'], want))
+        if st['vs'] is None:  # MUTATION-KEY: no-origin-alert
+            out.append('no origin/%s, cannot compare' % want)
+    if st['dirty']:
+        out.append('dirty %d%s' % (st['dirty'], ' (%d hidden from git status)' % st['hidden'] if st['hidden'] else ''))
+    if st['vs'] and st['vs'][1]:
+        out.append('ahead %d of origin/%s' % (st['vs'][1], want))
+    return out
+
+
+def original_info(st, now):
+    """What an original keeps that is not an alert but must not read as simply clean: stashes, local branches nothing remote has."""
+    out = ['stash %d' % st['stash']] if st['stash'] else []
+    n, newest = st.get('local_only') or (0, 0)
+    if n:
+        out.append('%d local branch%s with commits on no remote%s' % (n, '' if n == 1 else 'es', ' (newest %s)' % age_of(newest, now) if newest else ''))
+    return out
+
+
+def mr_lookup(path, branch, forge):
+    """('ok', (number, state) | None) or ('skip', reason): one forge CLI call for one branch, killed (whole process group) at the timeout."""
+    cmd = MR_CMD[forge](branch)
+    try:
+        p = subprocess.Popen(cmd, cwd=path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
+                             env=dict(os.environ, GH_PROMPT_DISABLED='1', NO_COLOR='1'), start_new_session=True)
+    except FileNotFoundError:
+        return 'skip', '%s not found' % forge
+    except OSError:
+        return 'skip', '%s failed to start' % forge
+    try:
+        out, err = p.communicate(timeout=mr_timeout())
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, 9)
+        except OSError:
+            pass
+        p.communicate()
+        return 'skip', '%s timed out' % forge
+    if p.returncode != 0:
+        low = err.lower()
+        why = 'not logged in' if re.search(r'auth|log ?in|logged|token|credential', low) else \
+            'offline' if re.search(r'dial|resolve|network|connect|offline|unreachable', low) else 'exit %d' % p.returncode
+        return 'skip', '%s: %s' % (forge, why)
+    try:
+        items = [it for it in json.loads(out or '[]') if not (forge == 'gh' and it.get('isCrossRepository'))]  # MUTATION-KEY: fork-prs
+        if not items:
+            return 'ok', None
+        it = items[0]
+        return 'ok', (int(it.get('number', it.get('iid'))), MR_STATE.get(str(it.get('state', '')).lower(), str(it.get('state', '?')).lower()))
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return 'skip', '%s: unreadable answer' % forge
+
+
+def repo_line(name, st, mr, now, width):
+    """The dev's line for one repo; the last commit's subject goes last so that it is the part cut to fit."""
+    if st['state'] == 'missing':
+        return '  %s: missing from the folder' % name
+    if st['state'] != 'ok':
+        return '  %s: unreadable (%s)' % (name, st['why'])
+    parts = [st['branch'], '%d uncommitted' % st['dirty'], '%d unpushed%s' % (st['unpushed'], '' if st['up'] else ' (no upstream)')]
+    if st['stash']:
+        parts.append('stash %d' % st['stash'])
+    if mr and mr[0] == 'ok':
+        parts.append('MR none' if mr[1] is None else 'MR %s%d %s' % ('#' if forge_of(st) == 'gh' else '!', mr[1][0], mr[1][1]))
+    parts.append('fetch ' + (age_of(st['fetch'], now) if st['fetch'] else 'never'))
+    head = '  %s: %s' % (name, ' · '.join(parts))
+    if not st['last']:
+        return head + ' · no commits'
+    sha, ts, subj = st['last']
+    room = max(width - len(head) - len(sha) - 12, 12)
+    return '%s · %s %s "%s"' % (head, sha, age_of(ts, now), clip(tidy(subj), room))
+
+
+def remote_host(url):
+    """The host of a remote url, or None for a local path, a file:// url or anything without one."""
+    m = re.match(r'^[A-Za-z][\w+.-]*://(?:[^@/]*@)?([^/:]+)', url) or re.match(r'^(?:[^@/:]+@)?([^/:]+):(?!//)', url)
+    return m.group(1).lower() if m else None
+
+
+def forge_of(st):
+    """'gh' or 'glab' by the origin's host; None when the remote is a local path or has no host (nothing to ask)."""
+    host = remote_host((st.get('remote') or '').strip())
+    return None if not host else 'gh' if 'github' in host else 'glab'  # MUTATION-KEY: local-remote
+
+
+def dev_or_original_state(path, original, sw):
+    """One repo's state for the panel: an original's with its default branch and position, a dev repo's with its default branch."""
+    hidden = getattr(sw, 'hidden_changes', None)  # session_workspace's own reader of changes git status hides
+    if original:
+        return original_state(path, sw.default_branch, hidden)
+    st = repo_state(path, hidden)
+    if st['state'] == 'ok':
+        st['default'] = sw.default_branch(path, ask=False)
+    return st
+
+
+def dev_wave(sid, waves, items):
+    """(label, wave id|None, phase|None) of one dev: its 🔄 wave and phase, else the next ready wave marked not started."""
+    mine = [w for w in waves if w['session'] == sid]
+    doing = next((w for w in mine if w['status'] == '🔄'), None)
+    if doing:
+        nw = newest_of([it for it in items if it['wave'] == doing['id']]).get(doing['id'])
+        phase = (nw['next'] or '?') if nw else 'a'
+        return '%s 🔄 phase %s' % (doing['id'], phase), doing['id'], phase
+    nxt = next((w for w in mine if w['ready']), None)
+    if nxt:
+        return 'next %s · not started' % nxt['id'], nxt['id'], None
+    openw = [w for w in mine if not w['closed']]
+    if not openw:
+        return 'all waves closed' if mine else 'no waves', None, None
+    return 'no wave to take (waiting on %s)' % (', '.join(openw[0]['waits']) or '?'), None, None
+
+
+def fetch_mrs(states, targets):
+    """{path: ('ok', (number, state)|None) | ('skip', reason)} for the current branch of each target, in parallel, one shared timeout."""
+    jobs = {p: (states[p]['branch'], forge_of(states[p])) for p in targets
+            if states[p]['state'] == 'ok' and forge_of(states[p]) and not states[p]['branch'].startswith('(')
+            and states[p]['branch'] != states[p].get('default')}  # MUTATION-KEY: default-branch-no-mr
+    ex = ThreadPoolExecutor(max_workers=max(len(jobs), 1))
+    futs = {p: ex.submit(mr_lookup, p, br, fg) for p, (br, fg) in jobs.items()}
+    wait(list(futs.values()), timeout=mr_timeout() + 2)
+    ex.shutdown(wait=False)
+    return {p: f.result() if f.done() else ('skip', '%s timed out' % jobs[p][1]) for p, f in futs.items()}
+
+
+def devs_panel(args, brain, module, R):
+    """The `--devs` text and data: (lines, data, exit code). Read-only: local refs only, no fetch, no file written."""
+    j = plan_json(brain, module)
+    data = {'version': __version__, 'status': R['status'], 'missing': list(R['missing']), 'devs': [], 'originals': [], 'alerts': []}
+    if not isinstance(j, dict) or j.get('errors') or not j.get('sessions'):
+        why = clip(tidy(str(j['errors'][0])), 100) if isinstance(j, dict) and j.get('errors') else \
+            'no session plan: session_plan.py missing, failing or without sessions'
+        return ['DEVS unavailable (%s)' % why, 'DIGEST: partial(devs)'], data, 1
+    try:
+        import session_plan as sp
+        import session_workspace as sw
+    except (ImportError, SystemExit):
+        return ['DEVS unavailable (session_plan.py or session_workspace.py not beside the script)', 'DIGEST: partial(devs)'], data, 1
+    now, implicit = now_ts(), bool(j.get('implicit'))
+    root = os.path.abspath(os.path.expanduser(j.get('root') or ''))
+    proot = os.path.realpath(os.path.expanduser(j.get('project_root') or ''))
+    ids = [str(s['id']) for s in j['sessions']]
+    skip = ids + ([j['planner']['name']] if isinstance(j.get('planner'), dict) and j['planner'].get('name') else [])
+    folders = [os.path.realpath(os.path.join(root, n)) + os.sep for n in skip]
+    originals = [r for r in sp.clones_under(root, skip) if not os.path.realpath(os.path.join(root, r)).startswith(tuple(folders))]
+    devs, used = [], {}  # per dev: (id, folder|None when not created, [(repo, path)], legacy); original -> devs that work in it
+    for s in j['sessions']:
+        folder = os.path.abspath(os.path.expanduser(s.get('cwd') or ''))
+        legacy = implicit or os.path.realpath(folder) == proot  # Workspace main: the dev works in the originals
+        repos = originals if implicit else [str(r) for r in s.get('repos') or []]
+        base = root if legacy else folder
+        devs.append((str(s['id']), base if legacy or os.path.isdir(folder) else None, [(r, os.path.join(base, r)) for r in repos], legacy))
+        for r in repos if legacy else []:
+            used.setdefault(r, []).append(str(s['id']))
+    opaths = {os.path.join(root, r): r for r in originals}
+    paths = list(dict.fromkeys([p for _, b, rs, _ in devs if b for _, p in rs] + list(opaths)))
+    states, mrs, skipped = {}, {}, []
+    if not args.no_git:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            states = dict(zip(paths, ex.map(lambda p: dev_or_original_state(p, p in opaths, sw), paths)))
+        mrs = fetch_mrs(states, [p for _, b, rs, _ in devs if b for _, p in rs])
+        skipped = list(dict.fromkeys(m[1] for m in mrs.values() if m[0] == 'skip'))
+    rows = [(r, states[p], original_alert(states[p]), used.get(r)) for p, r in opaths.items() if p in states]
+    alerts = ['ALERT %s: %s' % (r, ' · '.join(why)) for r, _, why, by in rows if why and not by]
+    lines = alerts + ['DEVS %d%s%s' % (len(devs), ' · implicit plan' if implicit else '', ' · git: off' if args.no_git else '')]
+    if skipped:
+        lines.append('MR: not checked (%s)' % '; '.join(skipped))
+    out = []
+    for sid, base, repos, legacy in devs:
+        label, wid, phase = dev_wave(sid, j['waves'], R['_items'])
+        mine = [it for it in R['_items'] if it['wave'] in {w['id'] for w in j['waves'] if w['session'] == sid}]
+        last = max(mine, key=lambda it: it['mtime']) if mine else None
+        lines.append('[%s] %s · %s' % (sid, label, 'handoff %s %s' % (os.path.basename(last['file'])[:-3], time.strftime(
+            '%Y-%m-%d %H:%M', time.localtime(last['mtime']))) if last else 'no handoff'))
+        dev = {'session': sid, 'wave': wid, 'phase': phase, 'handoff': last['file'] if last else None, 'legacy': legacy, 'repos': []}
+        out.append(dev)
+        if base is None:
+            lines.append('  folder not created')
+        elif not repos:
+            lines.append('  no repos')
+        for name, path in repos if base else []:
+            st = states.get(path)
+            if st is None:
+                lines.append('  %s: git off' % name)
+                continue
+            lines.append(repo_line(name, st, mrs.get(path), now, args.width))
+            mr = mrs.get(path)
+            dev['repos'].append({'name': name, 'state': st['state'], 'branch': st.get('branch'), 'dirty': st.get('dirty'),
+                                 'unpushed': st.get('unpushed'), 'stash': st.get('stash'),
+                                 'mr': list(mr[1]) if mr and mr[0] == 'ok' and mr[1] else None})
+    if rows:
+        lines.append('ORIGINALS')
+    for r, st, why, by in rows:
+        if st['state'] != 'ok':
+            lines.append('  %s: %s' % (r, why[0]))
+            continue
+        vs, want = st['vs'], st['default']
+        pos = 'no origin/%s' % want if vs is None else 'equal to origin/%s' % want if vs == (0, 0) else \
+            ' '.join(x for x in ('behind %d' % vs[0] if vs[0] else '', 'ahead %d' % vs[1] if vs[1] else '') if x) + ' origin/%s' % want
+        pos = 'no commits' if not st['born'] else 'no default branch' if want is None else pos
+        lines.append('  %s: %s' % (r, ' · '.join([st['branch'], 'dirty %d' % st['dirty'] if st['dirty'] else 'clean', pos,
+                                                  'fetch ' + (age_of(st['fetch'], now) if st['fetch'] else 'never')]
+                                                 + original_info(st, now) + (['in use by ' + ', '.join(by)] if by else []))))
+    lines = [clip(x, args.width) for x in lines] + ['DIGEST: ' + ('ok' if R['status'] == 'ok' else 'partial(%s)' % ','.join(R['missing']))]
+    data.update(devs=out, alerts=alerts, mr_skipped=skipped,
+                originals=[{'name': r, 'state': st['state'], 'alert': why, 'in_use_by': by or [], 'info': original_info(st, now) if st['state'] == 'ok' else []}
+                           for r, st, why, by in rows])
+    return lines, data, 0 if R['status'] == 'ok' else 1
+
+
 # ---------------------------------------------------------------- CLI
 class Parser(argparse.ArgumentParser):
     def error(self, message):  # argparse would exit 2, which is the "unparsed" code
@@ -1354,14 +1725,17 @@ def run_digest(args):
                            'entry': {'k': args.entry, 'n': len(es), 'lines': [a, z]}}, body, 0)
     h = R['handoffs'] = read_handoffs(tdir, brain, [r['id'] for r in R['waves']['rows']])
     R['_items'] = h.pop('_items') if h else []
+    if args.devs:
+        lines, data, code = devs_panel(args, brain, module, R)
+        return emit(args, data, lines, code)
     plan = session_plan(brain, module)
     if plan:
         R['_plan'] = plan
-        R['_scope'], err = session_scope(plan, args.session)
+        R['_scope'], at_planner, err = scope_of(plan, args.session)
         if err:
             sys.stderr.write('status_digest.py: error: --session: %s\n' % err)
             return 64
-        R['_planner'] = R['_scope'] == [] and plan.get('planner')  # MUTATION-KEY: planner-scope
+        R['_planner'] = at_planner and plan.get('planner')  # MUTATION-KEY: planner-scope
         R['_scope_ready'] = [w for w in plan['ready'] if plan['of'][w] in R['_scope']]
         R['_scope_waiting'] = list(dict.fromkeys(u for w, us in plan['waiting'].items() if plan['of'][w] in R['_scope'] for u in us))
     elif args.session:
@@ -1376,7 +1750,7 @@ def run_digest(args):
     R['git'] = {'kind': 'off'} if args.no_git else git_info(brain)
     R['plan_audit'] = plan_audit(brain, module, tdir)
     if plan:
-        R['phases'] = [] if R.get('_planner') else lane_view(R, phased_exec(tdir, brain))
+        R['phases'] = [] if R['_scope'] == [] else lane_view(R, phased_exec(tdir, brain))
         for e in R['phases']:
             if e['ph']:
                 e['ph']['withheld'] = audit_withholds(R['plan_audit'], e['ph']['wave'])
@@ -1430,6 +1804,7 @@ def main(argv=None):
     ap.add_argument('--json', action='store_true')
     ap.add_argument('--entry', nargs='?', const=1, type=at_least(1), metavar='K')
     ap.add_argument('--no-git', action='store_true')
+    ap.add_argument('--devs', action='store_true', help='read-only panel: what each dev works on and whether the original repos are untouched')
     ap.add_argument('--mrs', action='store_true', help='add the open MRs/PRs (glab, else gh; best effort)')
     ap.add_argument('--prompt', nargs='?', const='', metavar='WAVE:PHASE',
                     help='print the section 7 prompt of the pending (or named) phase and nothing else')
@@ -1439,6 +1814,8 @@ def main(argv=None):
     args = ap.parse_args(argv)
     if args.module and '..' in re.split(r'[\\/]+', args.module):
         ap.error('--module must not contain ".."')
+    if args.devs and (args.entry or args.prompt is not None):
+        ap.error('--devs cannot be combined with --entry or --prompt')
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding='utf-8', errors='replace')
     try:
