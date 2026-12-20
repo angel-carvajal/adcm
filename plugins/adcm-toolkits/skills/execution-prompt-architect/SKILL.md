@@ -13,7 +13,9 @@ description: >
   qué quedamos', 'status del proyecto', 'project status', 'retomar el proyecto', 'resume
   the project'; and on 'renovate the brain', 'upgrade the brain', 'renueva el brain',
   'actualiza el protocolo', 'planifica sesiones', 'plan sessions', 'abre un planner',
-  'sesión planner', 'seguir planeando', 'open a planner', 'planner session'.
+  'sesión planner', 'seguir planeando', 'open a planner', 'planner session'; and on 'abre un carril
+  de hotfixes', 'carril de hotfixes', 'sesión de hotfix', 'anota un hallazgo', 'open a hotfix lane',
+  'hotfix lane'.
 compatibility: >
   Works with any Claude model. In Claude Code the code analysis fans out to
   sub-agents using the model/effort the user picks; in environments without
@@ -239,6 +241,11 @@ execute (canon: `references/sessions.md` §12). It needs an explicit-sessions br
    `status-digest --brain <docs_dir> --devs` when it needs to know what each dev is doing (`references/sessions.md` §13).
 Rules (the owner's decisions): ONE planner per project · its own clone of the brain · it adds waves and re-plans ☐ waves nobody has claimed · 🔄 and ✅
 waves are untouchable: a change that affects one becomes a NEW follow-up wave · ONE atomic publish (`session-plan --publish`) · Claude never merges. Nothing writes to the originals (guard rule O1; its limits are in `references/sessions.md` §13); a project still on 0.28 moves with `references/sessions.md` §14.
+
+## Hotfix lane
+
+A third kind of session, next to the devs and the planner: one folder with the same repos as a dev and nothing planned, that repairs the findings the owner or the users report, each in a small MR against the base branch. It owns no wave and needs no plan row, seal or claim; its findings live in `hotfixes.md` of the brain, written only by `hotfix-log`. On 'abre un carril de hotfixes' / 'carril de hotfixes' / 'sesión de hotfix' / 'anota un hallazgo' / 'open a hotfix lane' / 'hotfix lane':
+the planner opens it (rows, with `env-census --table` printing the environment row, then `session-plan --publish`, `session-workspace --create`, `hotfix-log init`, the owner opens the folder once and pastes the prompt of the Hotfix block of `prompts.html`) or, for 'anota un hallazgo', adds the finding with `hotfix-log add`. The steps, the commands and the rules are in `references/sessions.md` §15 (the fixed prompt is `templates/hotfix-prompt.tmpl`); the lane is never created by "Renueva el brain".
 
 ## Execution flow
 

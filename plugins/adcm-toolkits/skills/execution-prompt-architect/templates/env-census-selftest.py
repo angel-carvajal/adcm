@@ -538,6 +538,157 @@ def expect_zero_in_a_session_folder_needs_every_repo_of_that_session(fx):
     need(code == 1 and 'acme-web' in err, 'a Repos cell `all` means every original clone: %s %r' % (code, err))
 
 
+HOTFIX = ('Acme-Hotfix', '', 'all', 'hotfix', 'acme-hotfix')
+HOTFIX_ENV = ('Acme-Hotfix', '9', '900', '9000', 'acme-hotfix')
+
+
+def hotfix_model(fx, first=False, devs=True):
+    """0.30.0: the session model plus a `Workspace hotfix` row (Dev 9, shifts 900/9000), before the Devs when `first`; `devs=False`
+    leaves the planner and the hotfix session only."""
+    session_model(fx, [('Acme-Dev1', '1', '100', '1000', 'acme-dev1'), ('Acme-Dev2', '2', '200', '2000', 'acme-quoter'),
+                       ('Acme-Dev3', '3', '300', '3000', 'acme-search'), HOTFIX_ENV] if devs else [HOTFIX_ENV])
+    p = os.path.join(fx.brain, 'execute.md')
+    text = open(p, encoding='utf-8').read()
+    head, body = text.split('### Sessions\n\n', 1)
+    lines = body.split('\n')
+    n = next(i for i, l in enumerate(lines) if not l.startswith('|'))
+    table = lines[:n]
+    if not devs:
+        table = [l for l in table if not l.startswith('| Acme-Dev')]
+    row = '| Acme-Hotfix | Hotfixes | all | hotfix | acme-hotfix |'
+    table = table[:2] + [row] + table[2:] if first else table + [row]
+    open(p, 'w', encoding='utf-8').write(head + '### Sessions\n\n' + '\n'.join(table + lines[n:]))
+
+
+def named(name):
+    def deco(fn):
+        fn.__name__ = name
+        return fn
+    return deco
+
+
+@case(CLEAN)
+@named('first-dev-skips-hotfix')
+def first_dev_skips_hotfix(fx):
+    hotfix_model(fx, first=True)
+    rows = [l for l in open(os.path.join(fx.brain, 'execute.md'), encoding='utf-8') if l.startswith('| Acme-')]
+    need(rows[0].startswith('| Acme-Hotfix'), 'fixture: the hotfix row sits before the Devs: %r' % rows[:2])
+    w = fx.census()['wave']
+    need(w is None or w['session'] == 'Acme-Dev1', 'the environment wave is measured in Dev1, not in the hotfix session: %r' % (w and w['session']))
+    for first in (True, False):
+        hotfix_model(fx, first=first)
+        need(fx.run('--table')[0] == 0 and fx.run()[0] == 0, 'census runs with the hotfix row (first=%s)' % first)
+
+
+@case(CLEAN)
+@named('expect-zero-in-hotfix-folder')
+def expect_zero_in_hotfix_folder(fx):
+    hotfix_model(fx)
+    folder = os.path.join(fx.projects, 'Acme-Hotfix')
+    os.makedirs(folder)
+    code, out, err = fx.run('--root', folder, '--expect-zero')
+    need(code == 1 and err.strip(), 'a hotfix folder with no clones exits 1: %s %r' % (code, err))
+    dev_folder(fx, 'Acme-Hotfix', ['acme-api'])
+    code, out, err = fx.run('--root', folder, '--expect-zero')
+    need(code == 1 and 'acme-web' in err and 'Acme-Hotfix' in err, 'names the clone it lacks: %s %r' % (code, err))
+    dev_folder(fx, 'Acme-Hotfix', ['acme-web'])
+    code, out, err = fx.run('--root', folder, '--expect-zero')
+    need(code == 0 and err.strip() == '', 'its clones are there and clean: %s %r' % (code, err))
+
+
+@case(STACK)
+@named('table-keeps-hotfix-row')
+def table_keeps_hotfix_row(fx):
+    hotfix_model(fx, first=True)
+    out = fx.run('--table')[1]
+    rows = [l for l in out.split('\n') if l.startswith('| Acme-')]
+    need(rows[-1] == '| Acme-Hotfix | 9 | 900 | 9000 | acme-hotfix |' and len(rows) == 4, 'the hotfix row closes the table: %s' % out)
+    need(all('| 9 |' not in r for r in rows[:-1]), 'no Dev takes the hotfix number: %s' % out)
+    p = os.path.join(fx.brain, 'execute.md')
+    text = open(p, encoding='utf-8').read()
+    start = text.index('### Session environment')
+    end = text.index('\n### Milestones')
+    open(p, 'w', encoding='utf-8').write(text[:start] + out.rstrip('\n') + '\n' + text[end:])
+    sp = os.path.join(os.path.dirname(fx.script), 'session_plan.py')
+    q = subprocess.run([sys.executable, '-B', sp, '--brain', fx.brain, '--check'], capture_output=True, text=True, env={'PATH': os.environ.get('PATH', ''), 'HOME': fx.home})
+    need(q.returncode == 0 and 'no row in the Session environment table' not in q.stdout + q.stderr, 'session-plan --check: %s %s%s' % (q.returncode, q.stdout[-300:], q.stderr[-300:]))
+
+
+def paste_and_check(fx, out):
+    """Pastes the `--table` output over the Session environment table and returns session-plan --check's (code, text)."""
+    p = os.path.join(fx.brain, 'execute.md')
+    text = open(p, encoding='utf-8').read()
+    start = text.index('### Session environment') if '### Session environment' in text else text.index('\n### Milestones') + 1
+    end = text.index('\n### Milestones')
+    open(p, 'w', encoding='utf-8').write(text[:start] + out.rstrip('\n') + '\n' + text[end:])
+    sp = os.path.join(os.path.dirname(fx.script), 'session_plan.py')
+    q = subprocess.run([sys.executable, '-B', sp, '--brain', fx.brain, '--check'], capture_output=True, text=True, env={'PATH': os.environ.get('PATH', ''), 'HOME': fx.home})
+    return q.returncode, q.stdout + q.stderr
+
+
+def add_devs(fx, numbers):
+    p = os.path.join(fx.brain, 'execute.md')
+    text = open(p, encoding='utf-8').read()
+    row = '| Acme-Dev3 | Search | acme-api, acme-web | own | acme-search |\n'
+    new = ''.join('| Acme-Dev%d | Extra | acme-api, acme-web | own | acme-extra%d |\n' % (n, n) for n in numbers)
+    open(p, 'w', encoding='utf-8').write(text.replace(row, row + new, 1))
+
+
+@case(STACK)
+@named('table-legacy-keeps-hotfix-numbers')
+def table_legacy_keeps_hotfix_numbers(fx):
+    hotfix_model(fx)
+    p = os.path.join(fx.brain, 'execute.md')
+    text = open(p, encoding='utf-8').read().replace('| Acme-Dev1 | Base | acme-api, acme-web | own | acme-dev1 |', '| Acme-Dev1 | Base | acme-api, acme-web | main | acme |', 1)
+    open(p, 'w', encoding='utf-8').write(text)
+    add_devs(fx, range(4, 11))
+    out = fx.run('--table')[1]
+    rows = [l for l in out.split('\n') if l.startswith('| Acme-')]
+    need(rows[-1] == '| Acme-Hotfix | 9 | 900 | 9000 | acme-hotfix |', 'the hotfix row closes the table: %s' % out)
+    need(sum(' | 9 | ' in r for r in rows) == 1 and not any('| 900 |' in r or '| 9000 |' in r for r in rows[:-1]), 'no Dev takes its number or shifts: %s' % out)
+    code, msg = paste_and_check(fx, out)
+    need(code == 0, 'session-plan --check after pasting: %s %s' % (code, msg[-400:]))
+
+
+@case(STACK)
+@named('table-proposes-hotfix-default')
+def table_proposes_hotfix_default(fx):
+    hotfix_model(fx)
+    p = os.path.join(fx.brain, 'execute.md')
+    text = open(p, encoding='utf-8').read()
+    start = text.index('### Session environment')
+    open(p, 'w', encoding='utf-8').write(text[:start] + text[text.index('### Milestones'):])  # a hotfix row but no environment row
+    out = fx.run('--table')[1]
+    need('| Acme-Hotfix | 9 | 900 | 9000 | acme-hotfix |' in out, 'the default row is proposed: %s' % out)
+    code, msg = paste_and_check(fx, out)
+    need(code == 0, 'session-plan --check after pasting: %s %s' % (code, msg[-400:]))
+
+
+@case(STACK)
+@named('table-proposes-hotfix-next-free')
+def table_proposes_hotfix_next_free(fx):
+    hotfix_model(fx)
+    p = os.path.join(fx.brain, 'execute.md')
+    text = open(p, encoding='utf-8').read()
+    start = text.index('### Session environment')
+    open(p, 'w', encoding='utf-8').write(text[:start] + text[text.index('### Milestones'):])
+    add_devs(fx, range(4, 10))  # Dev9 takes number 9 (and shifts 900/9000 in the table)
+    out = fx.run('--table')[1]
+    need('| Acme-Dev9 | 9 | 900 | 9000 | acme-dev9 |' in out, 'fixture: Dev9 holds 9: %s' % out)
+    need('| Acme-Hotfix | 10 | 1000 | 10000 | acme-hotfix |' in out, 'the next free Dev number upward: %s' % out)
+    code, msg = paste_and_check(fx, out)
+    need(code == 0, 'session-plan --check after pasting: %s %s' % (code, msg[-400:]))
+
+
+@case(CLEAN)
+@named('no-devs-only-hotfix')
+def no_devs_only_hotfix(fx):
+    hotfix_model(fx, devs=False)
+    for args in ((), ('--json',), ('--table',), ('--expect-zero',), ('--prompts',)):
+        code, out, err = fx.run(*args)
+        need('Traceback' not in err and 'Traceback' not in out, '%s: no traceback: %r' % (args, err[-300:]))
+
+
 @case(STACK)
 def root_comes_from_session_plan(fx):
     other = os.path.join(fx.tmp, 'elsewhere', 'projects')

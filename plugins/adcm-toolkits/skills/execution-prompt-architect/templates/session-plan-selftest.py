@@ -37,7 +37,7 @@ def prompt(wid, phase, body, claim=False):
 
 
 def make(root, waves=WAVES, sessions=SESSIONS, milestones=MILESTONES, max_sessions=3, exec_session=None,
-         task_columns=True, s7=None, clones=('acme-api', 'acme-web'), durations=True, extra_dirs=()):
+         task_columns=True, s7=None, clones=('acme-api', 'acme-web'), durations=True, extra_dirs=(), env_rows=None):
     """Create the container under `root`; returns the brain path."""
     projects = os.path.join(root, 'projects')
     os.makedirs(projects, exist_ok=True)
@@ -60,6 +60,9 @@ def make(root, waves=WAVES, sessions=SESSIONS, milestones=MILESTONES, max_sessio
         sec5 += '\n> **Max sessions:** %s\n' % max_sessions if max_sessions is not None else '\n'
         sec5 += '\n### Sessions\n\n| Session | Goal | Repos | Workspace | Preview |\n|---|---|---|---|---|\n' + ''.join(
             '| %s | %s | %s | %s | %s |\n' % s for s in sessions)
+        if env_rows is not None:  # the Session environment table (0.30.0 fixtures)
+            sec5 += '\n### Session environment\n\n| Session | Dev | Dev shift | Stack shift | Project id |\n|---|---|---|---|---|\n' + ''.join(
+                '| %s | %s | %s | %s | %s |\n' % e for e in env_rows)
     if milestones is not None:
         sec5 += '\n### Milestones\n\n| Milestone | Title | Exit |\n|---|---|---|\n' + ''.join('| %s | %s | %s |\n' % m for m in milestones)
     if s7 is None:
@@ -3385,6 +3388,197 @@ def t_model_env_wave_dod_is_judged_per_command_not_per_line(env):
     need(len(warns('c', 'DoD: `%s | tee out`' % other)) == 1, 'a pipe is a command boundary too')
     need(not warns('d', 'DoD: `%s && %s`' % (good, good.replace('--expect-zero', '--expect-zero --prompts'))), 'every command carries its root: no warning')
     need(not warns('e', 'DoD: `env-census --brain B \\\n  --root %(r)s/Acme-Dev2 --expect-zero` exits 0'), 'a backslash-continued command is one command')
+
+
+# ---------------------------------------------------------------- 0.30.0: the hotfix session (third session kind)
+HF_ROW = ('Acme-Hotfix', '', 'all', 'hotfix', 'acme-hotfix')
+HF_DEVS = [('Acme-Dev1', 'Integration', 'all', 'own', 'acme-dev1'), ('Acme-Dev2', 'Quoter engine', 'acme-api', 'own', 'acme-dev2')]
+HF_ENV = [('Acme-Dev1', '1', '100', '1000', 'acme-dev1'), ('Acme-Dev2', '2', '200', '2000', 'acme-dev2'),
+          ('Acme-Hotfix', '9', '900', '9000', 'acme-hotfix')]
+HF_PUB_ENV = [('Acme-Base', '1', '0', '0', '—'), ('Acme-Quoter', '2', '10', '100', 'acme-quoter'),
+              ('Acme-Docs', '3', '20', '200', 'acme-docs'), ('Acme-Hotfix', '9', '900', '9000', 'acme-hotfix')]
+HF_KEYS = ['edges', 'env_census', 'env_wave', 'errors', 'hotfix', 'implicit', 'max_sessions', 'milestones', 'planner', 'project_root',
+           'root', 'sessions', 'total', 'warnings', 'waves']
+
+
+def hcase(name):
+    def deco(fn):
+        CASES.append((name, fn))
+        return fn
+    return deco
+
+
+def hf_brain(env, tag='a', sessions=None, env_rows=HF_ENV, waves=NM_WAVES, **kw):
+    top = os.path.join(env.root, tag)
+    brain = make(top, waves=waves, sessions=HF_DEVS + [HF_ROW] if sessions is None else sessions, env_rows=env_rows, **kw)
+    for c in ('acme-api', 'acme-web'):  # real clones: `all` reads them
+        os.makedirs(os.path.join(top, 'projects', c, '.git'))
+    return brain
+
+
+def hf_errors(env, tag, **kw):
+    return env.plan(hf_brain(env, tag, **kw))[1]['errors']
+
+
+def hf_has(env, tag, text, **kw):
+    errs = hf_errors(env, tag, **kw)
+    need(text in errs, 'no error %r in %r' % (text, errs))
+
+
+@hcase('hotfix-row-parses')
+def t_hotfix_row_parses(env):
+    brain = hf_brain(env)
+    code, p = env.plan(brain)
+    need(code == 0 and p['errors'] == [], 'a plan with a hotfix row is valid: %r' % p['errors'])
+    h = p['hotfix']
+    need(h and h['id'] == 'Acme-Hotfix' and h['all'] is True and h['preview'] == 'acme-hotfix', 'hotfix block %r' % h)
+    need(h['repos'] == ['acme-api', 'acme-web'], 'all = every clone under the root: %r' % h['repos'])
+    need(h['env'] == {'dev': 9, 'dev_shift': 900, 'stack_shift': 9000, 'project_id': 'acme-hotfix'}, 'env row %r' % h['env'])
+    need(sorted(h) == ['all', 'env', 'id', 'preview', 'repos'], 'hotfix keys %r' % sorted(h))
+    need([s['id'] for s in p['sessions']] == ['Acme-Dev1', 'Acme-Dev2'] and [s['lane'] for s in p['sessions']] == [0, 1],
+         'sessions (and lanes) stay dev-only: %r' % p['sessions'])
+    need(not any('Acme-Hotfix' in json.dumps(x) for x in (p['sessions'], p['milestones'], p['waves'])), 'the hotfix is in no list')
+    need(env.run(brain, '--check')[0] == 0, '--check exits 0')
+
+
+@hcase('hotfix-no-row-json-null')
+def t_hotfix_no_row_json_null(env):
+    code, p = env.plan(make(env.root))
+    need(code == 0 and 'hotfix' in p and p['hotfix'] is None, 'null without the row: %r' % p.get('hotfix', 'missing'))
+    need(sorted(p) == HF_KEYS, 'the only new key is hotfix: %r' % sorted(p))
+    need([s['id'] for s in p['sessions']] == ['Acme-Base', 'Acme-Quoter', 'Acme-Docs'], 'devs untouched')
+
+
+@hcase('hotfix-two-rows')
+def t_hotfix_two_rows(env):
+    hf_has(env, 'a', 'more than one hotfix session: Acme-Hotfix, Acme-Fixes',
+           sessions=HF_DEVS + [HF_ROW, ('Acme-Fixes', '', 'all', 'hotfix', 'acme-fixes')])
+
+
+@hcase('hotfix-takes-no-waves')
+def t_hotfix_takes_no_waves(env):
+    msg = 'wave W3 is assigned to the hotfix session Acme-Hotfix: a hotfix session takes no waves'
+    hf_has(env, 'a', msg, waves=edit(NM_WAVES, 'W3', session='Acme-Hotfix'))
+    brain, other, pb, root = planner_setup(env, sessions=PLANNER_SESSIONS + [HF_ROW], env_rows=HF_PUB_ENV)
+    need(env.plan(pb)[0] == 0, 'fixture: the planner clone is valid')
+    for name in ('task.md', 'execute.md'):
+        edit_text(pb, name, '**W5** | T-W5-1 | — | acme-ctx | main | Acme-Docs', '**W5** | T-W5-1 | — | acme-ctx | main | Acme-Hotfix')
+    before = git(pb, 'rev-parse', 'HEAD')
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'give W5 to the hotfix', '--', AUDIT, 'task.md', 'execute.md')
+    need(code != 0 and msg.replace('W3', 'W5') in out + err, '--publish refuses: %d %s %s' % (code, out, err))
+    need(git(pb, 'rev-parse', 'HEAD') == before, 'no commit')
+
+
+@hcase('hotfix-name-rules')
+def t_hotfix_name_rules(env):
+    bad = ('acme-hotfix', '', 'all', 'hotfix', 'acme-hotfix')
+    errs = hf_errors(env, 'a', sessions=HF_DEVS + [bad], env_rows=HF_ENV[:2] + [('acme-hotfix',) + HF_ENV[2][1:]])
+    need(any('hotfix name acme-hotfix does not match' in e for e in errs), 'NAME_RX: %r' % errs)
+    dev = ('Acme-Dev7', '', 'all', 'hotfix', 'acme-hotfix')
+    errs = hf_errors(env, 'b', sessions=HF_DEVS + [dev], env_rows=HF_ENV[:2] + [('Acme-Dev7',) + HF_ENV[2][1:]])
+    need(any('hotfix name Acme-Dev7 ends in Dev<N>' in e for e in errs), 'Dev<N>: %r' % errs)
+
+
+@hcase('hotfix-no-repos')
+def t_hotfix_no_repos(env):
+    hf_has(env, 'a', 'hotfix session Acme-Hotfix has no repos', sessions=HF_DEVS + [('Acme-Hotfix', '', '—', 'hotfix', 'acme-hotfix')])
+
+
+@hcase('hotfix-env-required')
+def t_hotfix_env_required(env):
+    msg = 'hotfix session Acme-Hotfix has no row in the Session environment table'
+    hf_has(env, 'a', msg, env_rows=HF_ENV[:2])
+    hf_has(env, 'b', msg, env_rows=None)
+    hf_has(env, 'c', 'Session environment: hotfix session Acme-Hotfix needs non-zero shifts',
+           env_rows=HF_ENV[:2] + [('Acme-Hotfix', '9', '0', '9000', 'acme-hotfix')])
+    hf_has(env, 'd', 'Session environment: hotfix session Acme-Hotfix needs non-zero shifts',
+           env_rows=HF_ENV[:2] + [('Acme-Hotfix', '9', '900', '0', 'acme-hotfix')])
+    need(not any('Acme-Hotfix' in e for e in hf_errors(env, 'e')), 'the complete row is valid')
+
+
+@hcase('hotfix-env-distinct')
+def t_hotfix_env_distinct(env):
+    hf_has(env, 'a', 'Session environment: Dev 2 is shared by Acme-Dev2, Acme-Hotfix',
+           env_rows=HF_ENV[:2] + [('Acme-Hotfix', '2', '900', '9000', 'acme-hotfix')])
+    hf_has(env, 'b', 'Session environment: Dev shift 200 is shared by Acme-Dev2, Acme-Hotfix',
+           env_rows=HF_ENV[:2] + [('Acme-Hotfix', '9', '200', '9000', 'acme-hotfix')])
+    hf_has(env, 'c', 'Session environment: Stack shift 1000 is shared by Acme-Dev1, Acme-Hotfix',
+           env_rows=HF_ENV[:2] + [('Acme-Hotfix', '9', '900', '1000', 'acme-hotfix')])
+    hf_has(env, 'd', 'Session environment: Project id acme-dev1 is shared by Acme-Dev1, Acme-Hotfix',
+           env_rows=HF_ENV[:2] + [('Acme-Hotfix', '9', '900', '9000', 'acme-dev1')])
+
+
+@hcase('hotfix-counts-as-code-session')
+def t_hotfix_counts_as_code_session(env):
+    done = [('W1', '✅', '—', '—', '—', 1)]
+    brain = make(env.root, waves=done, sessions=[PLANNER_ROW, HF_ROW], env_rows=HF_ENV[2:])
+    code, out, err = env.run(brain, '--check')
+    need(code == 0 and 'needs at least one' not in out, 'planner + hotfix, no dev: %d %s' % (code, out))
+    brain = make(os.path.join(env.root, 'b'), waves=done, sessions=[PLANNER_ROW])
+    has_error(env, brain, 'needs at least one dev session')
+
+
+@hcase('hotfix-repo-without-main-clone')
+def t_hotfix_repo_without_main_clone(env):
+    brain = hf_brain(env, sessions=HF_DEVS + [('Acme-Hotfix', 'Hotfixes', 'acme-nope', 'hotfix', 'acme-hotfix')])
+    code, out, err = env.run(brain, '--check')
+    msg = 'session Acme-Hotfix: repo acme-nope has no main clone in'
+    need(code == 0 and msg in out + err, 'no warning for a hotfix repo without a main clone: %d %s %s' % (code, out, err))
+
+
+@hcase('hotfix-not-in-max-sessions')
+def t_hotfix_not_in_max_sessions(env):
+    brain = hf_brain(env, max_sessions=2)
+    code, p = env.plan(brain)
+    need(code == 0 and p['errors'] == [] and p['max_sessions'] == 2, 'Max sessions 2 with two devs and a hotfix: %r' % p['errors'])
+    need(len(p['sessions']) == 2 and not any('Acme-Hotfix' in json.dumps(m) for m in p['milestones']), 'not counted in milestones')
+
+
+@hcase('publish-ignores-hotfix-log')
+def t_publish_ignores_hotfix_log(env):
+    brain, other, pb, root = planner_setup(env, sessions=PLANNER_SESSIONS + [HF_ROW], env_rows=HF_PUB_ENV)
+    log = os.path.join(pb, 'hotfixes.md')
+    open(log, 'w', encoding='utf-8').write('# Hotfix log\n')  # untracked
+    add_wave_text(pb, root, 'W7')
+    restamp_planner(env, pb, root)
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'add W7', '--', AUDIT, 'task.md', 'execute.md')
+    need(code == 0, 'untracked log: %d %s %s' % (code, out, err))
+    need('hotfixes.md' not in git(pb, 'show', '--name-only', '--format=', 'HEAD'), 'the commit does not hold the log')
+    need(git(pb, 'status', '--porcelain') == '?? hotfixes.md', 'the log stays untracked: %r' % git(pb, 'status', '--porcelain'))
+    git(pb, 'add', 'hotfixes.md')
+    git(pb, 'commit', '-q', '-m', 'log')
+    git(pb, 'push', '-q')
+    open(log, 'a', encoding='utf-8').write('| H-001 | x |\n')  # tracked and modified
+    add_wave_text(pb, root, 'W8', deps='W7')
+    restamp_planner(env, pb, root)
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'add W8', '--', AUDIT, 'task.md', 'execute.md')
+    need(code == 0, 'modified log: %d %s %s' % (code, out, err))
+    need('hotfixes.md' not in git(pb, 'show', '--name-only', '--format=', 'HEAD'), 'the commit does not hold the log')
+
+
+@hcase('publish-refuses-hotfix-log-in-paths')
+def t_publish_refuses_hotfix_log_in_paths(env):
+    brain, other, pb, root = planner_setup(env, sessions=PLANNER_SESSIONS + [HF_ROW], env_rows=HF_PUB_ENV)
+    open(os.path.join(pb, 'hotfixes.md'), 'w', encoding='utf-8').write('# Hotfix log\n')
+    add_wave_text(pb, root, 'W7')
+    restamp_planner(env, pb, root)
+    before = git(pb, 'rev-parse', 'HEAD')
+    code, out, err = pub(env, pb, root, '--publish', '-m', 'add W7', '--', AUDIT, 'task.md', 'execute.md', 'hotfixes.md')
+    need(code != 0 and 'hotfixes.md is written only by hotfix-log' in err, 'refused: %d %s %s' % (code, out, err))
+    need(git(pb, 'rev-parse', 'HEAD') == before, 'no commit')
+
+
+@hcase('claim-unaffected-by-hotfix-log')
+def t_claim_unaffected_by_hotfix_log(env):
+    brain, other, pb, root = planner_setup(env, sessions=PLANNER_SESSIONS + [HF_ROW], env_rows=HF_PUB_ENV)
+    fp = plan_of(brain, 'W4')[0]
+    open(os.path.join(brain, 'hotfixes.md'), 'w', encoding='utf-8').write('# Hotfix log\n| H-001 | x |\n')
+    git(brain, 'add', 'hotfixes.md')
+    git(brain, 'commit', '-q', '-m', 'log')
+    git(brain, 'push', '-q')
+    need(plan_of(brain, 'W4')[0] == fp, 'the PLAN line does not move')
+    code, out, err = claim(env, brain, '--claim', 'W4', '--plan', fp, '--session', 'Acme-Base')
+    need(code == 0 and 'claim ok' in out, 'the fp taken before the log commit is still accepted: %d %s %s' % (code, out, err))
 
 
 def run_suite(script, only=None, keep=False):

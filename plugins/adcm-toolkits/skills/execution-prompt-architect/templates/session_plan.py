@@ -381,9 +381,10 @@ def parse_sessions(lines):
                 repos = [x.strip() for x in (get(ri) or '').split(',') if x.strip() and x.strip() not in DASH]
                 ws = sd.norm(get(wi) or '')
                 brain_only = not get(ri) and not get(wi)  # the previous release's brain-only session
+                named_all = [sd.norm(r) for r in repos] in (['all'], ['todos'])
                 out.append({'id': sid, 'goal': get(gi) or '', 'repos': repos, 'preview': get(pi),
-                            'workspace': ws if ws in ('main', 'planner') else 'own', 'brain_only': brain_only,
-                            'all': not brain_only and (not repos or [sd.norm(r) for r in repos] in (['all'], ['todos']))})
+                            'workspace': ws if ws in ('main', 'planner', 'hotfix') else 'own', 'brain_only': brain_only,
+                            'all': not brain_only and (not repos or named_all), 'named_all': named_all})
         return out
     return []
 
@@ -588,7 +589,7 @@ def build(brain, module, root_override):
     root, root_exists = find_root(brain, root_override or cfg_root, meta['root'])  # --root > adcm.root > the Root line
     proj = os.path.abspath(os.path.expanduser(cfg_project)) if cfg_project else project_root(brain, root)
     plan = {'implicit': not explicit, 'max_sessions': None, 'root': tilde(root),
-            'project_root': tilde(proj), 'planner': None, 'errors': errors,
+            'project_root': tilde(proj), 'planner': None, 'hotfix': None, 'errors': errors,
             'warnings': warnings, 'total': 0, 'sessions': [], 'milestones': [], 'waves': [], 'edges': [],
             'env_census': meta['census'], 'env_wave': meta['env_wave']}
     if not order:
@@ -620,7 +621,8 @@ def build(brain, module, root_override):
     sec5 = section5(exec_text)
     sessions, milestones = parse_sessions(sec5), parse_milestones(sec5)
     planners = [x for x in sessions if x['workspace'] == 'planner']
-    sessions = [x for x in sessions if x['workspace'] != 'planner']  # a planner is not a dev: every list below is dev-only
+    hotfixes = [x for x in sessions if x['workspace'] == 'hotfix']
+    sessions = [x for x in sessions if x['workspace'] not in ('planner', 'hotfix')]  # neither is a dev: every list below is dev-only
     plan['max_sessions'] = parse_max(exec_text)
     ses_of = {w: rows[w]['session'] for w in order}
     ms_of = {w: rows[w]['milestone'] for w in order}
@@ -643,14 +645,15 @@ def build(brain, module, root_override):
         title[w] = title[w] or rows[w]['title']
     env_rows, env_table = parse_env(sec5)
     new_model = explicit and not is_legacy(x['workspace'] for x in sessions)
-    check_planner(plan, brain, root, planners, sessions, env_rows, ses_of, order, explicit, new_model)
+    check_planner(plan, brain, root, planners, sessions, env_rows, ses_of, order, explicit, new_model, bool(hotfixes))
+    check_hotfix(plan, root, hotfixes, sessions, ses_of, order, explicit)
     pids = {x['id'] for x in planners}
     env_rows = [r for r in env_rows if r['session'] not in pids]
     if not explicit:
         return implicit_plan(plan, brain, base, order, deps, glyph, closed, title, dur), {}
     for s in sessions:  # a session is one developer: `all` / empty / — = every clone under the root
         if s['all']:
-            s['repos'] = clones_under(root, [x['id'] for x in sessions])
+            s['repos'] = clones_under(root, [x['id'] for x in sessions + hotfixes])
     legacy = [s['id'] for s in sessions if s['brain_only']]
     if legacy:
         warnings.append('session%s %s: Repos — and Workspace — is the old brain-only session (no repos, cwd = the '
@@ -666,6 +669,7 @@ def build(brain, module, root_override):
                         '(add `| <Project>-Planner | Planning | — | planner | — |`)')
     ctx = {'order': order, 'new_model': new_model, 'deps': deps, 'glyph': glyph, 'closed': closed, 'malformed': malformed, 'title': title,
            'dur': dur, 'ses_of': ses_of, 'ms_of': ms_of, 'sessions': sessions, 'milestones': milestones, 'planner_ids': pids,
+           'hotfixes': hotfixes, 'hotfix_ids': {x['id'] for x in hotfixes},
            'exec_text': exec_text, 'root': root, 'root_exists': root_exists, 'env_rows': env_rows, 'env_table': env_table, 'meta': meta,
            'blocks': s7_blocks(exec_text)}
     explicit_plan(plan, brain, ctx)
@@ -685,7 +689,7 @@ def planner_brain_paths(brain, cwd):
     return repo, os.path.join(repo, rel)
 
 
-def check_planner(plan, brain, root, planners, devs, env_rows, ses_of, order, explicit, new_model=False):
+def check_planner(plan, brain, root, planners, devs, env_rows, ses_of, order, explicit, new_model=False, has_hotfix=False):
     """The `Workspace planner` row: at most one, owns no wave, a name that is no `Dev<N>`, no environment row, no Preview,
     never a dev (every dev list stays without it), explicit sessions with at least one dev. Sets plan['planner']: its `folder`
     `<root>/<Planner>` holds its brain clone; in the session model (`new_model`) its cwd is the project root and `folder` is
@@ -716,7 +720,7 @@ def check_planner(plan, brain, root, planners, devs, env_rows, ses_of, order, ex
         errors.append('planner %s has no Preview: it runs no environment' % n)
     if not explicit:
         errors.append('planner %s needs explicit sessions (a Session column in the wave map)' % n)
-    elif not devs:
+    elif not devs and not has_hotfix:  # a hotfix session counts as the code session a planner needs (0.30.0)
         errors.append('planner %s needs at least one dev session in the Sessions table' % n)
     folder = os.path.join(root, n)
     repo, inner = planner_brain_paths(brain, folder)
@@ -724,6 +728,38 @@ def check_planner(plan, brain, root, planners, devs, env_rows, ses_of, order, ex
                        'brain_repo': tilde(repo)}
     if new_model:
         plan['planner']['folder'] = tilde(folder)
+
+
+def check_hotfix(plan, root, hotfixes, devs, ses_of, order, explicit):
+    """The `Workspace hotfix` row: at most one, owns no wave, a name that is no `Dev<N>`, at least one repo, explicit sessions. Its
+    environment row is checked in validate_env. Sets plan['hotfix'] = {id, repos, all, preview, env}; env is filled by explicit_plan."""
+    errors = plan['errors']
+    if not hotfixes:
+        return
+    if len(hotfixes) > 1:
+        errors.append('more than one hotfix session: %s' % ', '.join(x['id'] for x in hotfixes))
+    h = hotfixes[0]
+    n = h['id']
+    if not NAME_RX.match(n):
+        errors.append('hotfix name %s does not match <Project>-<Name>, default <Project>-Hotfix' % n)
+    if re.search(r'Dev\d+$', n):
+        errors.append('hotfix name %s ends in Dev<N>: a hotfix session is not a dev (default <Project>-Hotfix)' % n)
+    if n in {x['id'] for x in devs}:
+        errors.append('session %s is duplicated in the Sessions table' % n)
+    if os.path.isdir(os.path.join(root, n, '.git')):
+        errors.append('hotfix name %s is already a main clone folder in %s' % (n, tilde(root)))
+    if not h['repos'] and not h['named_all']:
+        errors.append('hotfix session %s has no repos' % n)
+    for r in ([] if h['all'] else h['repos']):
+        if not bare_name(r):
+            errors.append('hotfix session %s: Repos cell %s is not a bare folder name (no path, no . or ..)' % (n, r))
+    for w in order:
+        if ses_of.get(w) == n:
+            errors.append('wave %s is assigned to the hotfix session %s: a hotfix session takes no waves' % (w, n))
+    if not explicit:
+        errors.append('hotfix session %s needs explicit sessions (a Session column in the wave map)' % n)
+    repos = clones_under(root, [x['id'] for x in devs + hotfixes]) if h['all'] else h['repos']
+    plan['hotfix'] = {'id': n, 'repos': repos, 'all': h['all'], 'preview': h['preview'], 'env': None}
 
 
 def in_order(deps_w, order):
@@ -803,7 +839,7 @@ def validate(plan, c):
         if not ses_of[w]:
             if w not in c['malformed']:
                 errors.append('wave %s has no Session' % w)
-        elif ses_of[w] not in sdict and ses_of[w] not in c['planner_ids']:  # a planner-owned wave has its own error
+        elif ses_of[w] not in sdict and ses_of[w] not in c['planner_ids'] | c['hotfix_ids']:  # such a wave has its own error
             errors.append('wave %s: session %s is not in the Sessions table' % (w, ses_of[w]))
         if not ms_of[w]:
             if w not in c['malformed']:
@@ -826,7 +862,7 @@ def validate(plan, c):
             errors.append('milestone %s has %d active sessions (%s), above Max sessions %d'
                           % (m['id'], len(active), ', '.join(active), plan['max_sessions']))
     pv = {}
-    for s in sessions:
+    for s in sessions + c['hotfixes']:
         if s['preview'] and not SAFE_ENV_VALUE.match(s['preview']):
             errors.append('session %s: Preview %r is not a plain identifier (letters, digits, dot, dash, underscore): '
                           'it is written to .session-env, which the shell sources' % (s['id'], s['preview']))
@@ -842,7 +878,7 @@ def validate(plan, c):
     if len(mains) > 1:
         errors.append('more than one session is Workspace main: ' + ', '.join(mains))
     if c['root_exists']:
-        for s in sessions:
+        for s in sessions + c['hotfixes']:
             for r in ([] if s['all'] else s['repos']):
                 if not os.path.isdir(os.path.join(root, r)):
                     warnings.append('session %s: repo %s has no main clone in %s' % (s['id'], r, tilde(root)))
@@ -855,6 +891,9 @@ def validate_env(plan, c, sdict, stage, waves):
     errors, warnings = plan['errors'], plan['warnings']
     sessions, meta, order = c['sessions'], c['meta'], c['order']
     own = [s['id'] for s in sessions if s['workspace'] == 'own' and not s['brain_only']]
+    hot = [x['id'] for x in c['hotfixes']]
+    known = dict(sdict)  # the sessions a row may name: the devs and the hotfix session
+    known.update({x['id']: x for x in c['hotfixes']})
     by = {}
     if not c['env_table']:
         if own:
@@ -863,7 +902,7 @@ def validate_env(plan, c, sdict, stage, waves):
     else:
         for r in c['env_rows']:
             sid = r['session']
-            if sid not in sdict:
+            if sid not in known:
                 errors.append('Session environment: session %s is not in the Sessions table' % sid)
             elif sid in by:
                 errors.append('Session environment: session %s has more than one row' % sid)
@@ -874,7 +913,7 @@ def validate_env(plan, c, sdict, stage, waves):
             if sid not in by:
                 errors.append('Session environment: own session %s has no row' % sid)
         for sid, r in by.items():
-            s = sdict.get(sid)
+            s = known.get(sid)
             if r['dev'] is not None and r['dev'] <= 0:
                 errors.append('Session environment: session %s has Dev %d, devs count from 1' % (sid, r['dev']))
             if s and s['workspace'] == 'main' and (r['dev_shift'], r['stack_shift']) != (0, 0) \
@@ -882,10 +921,12 @@ def validate_env(plan, c, sdict, stage, waves):
                 errors.append('Session environment: main session %s must have dev shift 0 and stack shift 0' % sid)
             if sid in own and 0 in (r['dev_shift'], r['stack_shift']):
                 errors.append('Session environment: own session %s needs non-zero shifts' % sid)
+            if sid in hot and 0 in (r['dev_shift'], r['stack_shift']):
+                errors.append('Session environment: hotfix session %s needs non-zero shifts' % sid)
         for key, label in (('dev', 'Dev'), ('dev_shift', 'Dev shift'), ('stack_shift', 'Stack shift')):
             seen = {}
             for sid, r in by.items():
-                if r[key] is not None and sid in sdict:
+                if r[key] is not None and sid in known:
                     seen.setdefault(r[key], []).append(sid)
             for v, ids in sorted(seen.items()):
                 if len(ids) > 1:
@@ -896,11 +937,14 @@ def validate_env(plan, c, sdict, stage, waves):
                 errors.append('Session environment: session %s: Project id %r is not a plain identifier (letters, digits, '
                               'dot, dash, underscore): it is written to .session-env, which the shell sources'
                               % (sid, r['project_id']))
-            if r['project_id'] and sid in sdict:
+            if r['project_id'] and sid in known:
                 pids.setdefault(r['project_id'], []).append(sid)
         for v, ids in sorted(pids.items()):
             if len(ids) > 1:
                 errors.append('Session environment: Project id %s is shared by %s' % (v, ', '.join(ids)))
+    for sid in hot[:1]:  # the row is not optional for a hotfix session (the table or its row may be missing altogether)
+        if sid not in by:
+            errors.append('hotfix session %s has no row in the Session environment table' % sid)
     census, ew = meta['census'], meta['env_wave']
     if meta['census_error'] is not None:
         errors.append('Env census line does not read `<hits> hits · <files> files · stack <supabase|compose|none> · '
@@ -1032,6 +1076,9 @@ def explicit_plan(plan, brain, c):
             plan['warnings'].append('%s: %s (prompts older than 0.28.0): renovate the brain, then re-render execute.md §7 (sessions.md §7)'
                                     % (NOCLAIM, ', '.join(bare)))
     env = validate_env(plan, c, sdict, stage, waves)
+    if plan['hotfix']:
+        e = env.get(plan['hotfix']['id'])
+        plan['hotfix']['env'] = {k: e[k] for k in ('dev', 'dev_shift', 'stack_shift', 'project_id')} if e else None
     for i, s in enumerate(sessions):
         e = env.get(s['id'])
         plan['sessions'].append({'id': s['id'], 'goal': s['goal'], 'repos': s['repos'], 'preview': s['preview'],
@@ -1714,6 +1761,7 @@ def run_claim(brain, module, root_override, wid, fp_arg, session_arg, verify_onl
 # ---------------------------------------------------------------- planner: publish and standing prompt
 EXIT_PUBLISH = 7  # --publish: a changed or removed wave is not ☐ at HEAD (refused before any edit)
 CHANGES = 'plan-changes.md'
+HOTFIX_LOG = 'hotfixes.md'  # at the brain's docs root; written only by hotfix-log, never by --publish
 CHANGES_HEAD = ('# Plan changes\n\nOne row per `session-plan --publish` (the planner appends it): time · planner · waves '
                 '(+ added, ~ changed, - removed) · message.\n\n| Time | Planner | Waves | Message |\n|---|---|---|---|\n')
 PLAN_FILES = ('task.md', 'execute.md') + DETAILED + TIMEFRAMES
@@ -1953,6 +2001,8 @@ def run_publish(brain, module, root_override, msg, msg_file, paths):
     text = msg if msg is not None else read(msg_file)
     if not (text or '').strip():
         return say(64, 'the commit message is empty or %s is unreadable' % msg_file)
+    if any(os.path.basename(os.path.normpath(p)) == HOTFIX_LOG for p in paths):
+        return say(1, 'refusing to publish: %s is written only by hotfix-log: take it out of PATHS' % HOTFIX_LOG)
 
     def go():
         plan, _ = build(brain, module, root_override)
@@ -2000,7 +2050,7 @@ def run_publish(brain, module, root_override, msg, msg_file, paths):
             return say(1, 'refusing to publish: plan-audit is not sealed and current for this tree (%s): run the plan auditor, then '
                        '`plan-audit --brain %s --seal`, and list qa/plan-audit.md in PATHS' % ('; '.join(why), tilde(brain)))
         scope = '' if folder == '.' else folder.rstrip('/') + '/'
-        left = sorted(p[len(scope):] for p in brain_lock.dirty_paths(brain) if p.startswith(scope) and p[len(scope):] != CHANGES
+        left = sorted(p[len(scope):] for p in brain_lock.dirty_paths(brain) if p.startswith(scope) and p[len(scope):] not in (CHANGES, HOTFIX_LOG)
                       and not any(p == n or p.startswith(n.rstrip('/') + '/') for n in named))
         if left:
             return say(1, 'refusing to publish: changed or untracked files under the docs dir are not in PATHS: %s: PATHS must hold every '

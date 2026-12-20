@@ -2,7 +2,7 @@
 """renovate_check.py - what does an existing brain lack against the current execution protocol?
 
 Reads <brain>/execute.md, task.md, artifacts.json, scripts/ and map/ and reports, block by block, whether the
-brain carries the current protocol (adcm-toolkits 0.29.0) or what a renovation has to add. Read-only,
+brain carries the current protocol (adcm-toolkits 0.30.0) or what a renovation has to add. Read-only,
 stdlib only, Python >= 3.8, deterministic (no clock, stable ordering, UTF-8 stdout). The only write is
 --copy-scripts; execute.md, task.md, the registry and any memory/CLAUDE.md note are corrected by an executor
 from this report, never by this script.
@@ -30,7 +30,7 @@ Usage
                     stats, text
 
 Blocks (ok | missing | partial | outdated | needed | n/a)
-  SCRIPTS    the sixteen files of scripts/ (since 0.25.0 also session_plan.py and brain_lock.py, since 0.26.0 env_census.py, which
+  SCRIPTS    the eighteen files of scripts/ (since 0.25.0 also session_plan.py and brain_lock.py, since 0.26.0 env_census.py, since 0.30.0 hotfix_log.py and hotfix-prompt.tmpl, which
              are siblings: prompts-regen.py exits 1 without session_plan.py; status_digest.py falls back to
              the single-session output; session_workspace.py is never copied to a brain); a copy that differs from its
              template is `outdated` when its sha256 is in script-releases.json (next to the templates: an untouched copy
@@ -99,13 +99,13 @@ import shutil
 import sys
 import unicodedata
 
-__version__ = "0.29.0"
+__version__ = "0.30.0"
 TARGET = __version__
 
 SCRIPTS = ("status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl",
            "prompts-regen.py", "prompts-html.tmpl", "courier_preflight.py", "plan_audit.py", "docsync_apply.py",
            "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md", "spend_report.py",
-           "session_plan.py", "brain_lock.py", "env_census.py")
+           "session_plan.py", "brain_lock.py", "env_census.py", "hotfix_log.py", "hotfix-prompt.tmpl")
 RELEASES = "script-releases.json"
 TABLE_WARN = 'review: %s missing or unreadable next to the templates → every differing copy reads as custom' % RELEASES
 CACHE_MARK = "plugins" + "/cache/"  # built from parts: this file must not trip its own cache-dep check

@@ -33,7 +33,8 @@ whitespace or code span in the URL, and non-http(s)/mailto schemes, stay plain t
 §0/§1 are located by their leading number ("1. T", "1) T" or "1 T"; first match wins).
 §0+§1 become one "Schedule" section: §0 table, pure-CSS Gantt, §1 table. Weeks come from
 §1's week column ("1-2", "Wk 3"), else §4 (one row = one period, wave ids in its waves
-cell), else the dependency graph; lanes from a §1 column headed exactly "Session" (else "stream"), else lanes inherited
+cell), else the dependency graph; lanes from a §1 column headed exactly "Session" (else "stream"; a Sessions-table row with Workspace
+`planner` or `hotfix` owns no wave, so it never gets a lane or a legend entry), else lanes inherited
 along dependency chains; milestones from §3; .g-today only if task.md shows execution
 started. Everything else is mini-markdown (nested lists, [ ]/[x], pipe tables, fenced
 code, blockquotes, inline code/bold/italic/strike/links).

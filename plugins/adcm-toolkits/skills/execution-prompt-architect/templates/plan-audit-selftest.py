@@ -465,13 +465,33 @@ def c_lock_without_fcntl(b):
     has(b.get('qa/plan-audit.md'), 'plan-audit:seal:start')
 
 
+def c_seal_unaffected_by_hotfix_log(b):
+    """0.30.0: hotfixes.md is written by hotfix-log, never a plan document: a commit that only touches it leaves the seal current."""
+    b.sealed()
+    git_env = dict(b.env, GIT_AUTHOR_NAME='Acme', GIT_AUTHOR_EMAIL='a@example.invalid', GIT_COMMITTER_NAME='Acme',
+                   GIT_COMMITTER_EMAIL='a@example.invalid')
+    run = lambda *a: subprocess.run(['git', '-C', b.root] + list(a), env=git_env, capture_output=True, text=True, check=True)  # noqa: E731
+    run('init', '-q', '-b', 'main')
+    run('add', '-A')
+    run('commit', '-q', '-m', 'init')
+    eq(b.run('--check')[0], 0, 'sealed before the log')
+    b.put('hotfixes.md', '# Hotfix log\n> Written only by `hotfix-log`. Last ID: H-001\n\n| ID | Finding |\n|---|---|\n| H-001 | x |\n')
+    run('add', 'hotfixes.md')
+    run('commit', '-q', '-m', 'log: H-001')
+    rc, out = b.run('--check')
+    eq(rc, 0, 'a commit that only touches hotfixes.md keeps the seal ' + out)
+    b.put('hotfixes.md', b.get('hotfixes.md') + '| H-002 | y |\n')
+    eq(b.run('--check')[0], 0, 'an uncommitted edit of the log keeps it too')
+
+
 CASES = [(n[2:], f) for n, f in sorted(globals().items(), key=lambda kv: kv[0]) if n.startswith('c_')]
 ORDER = ['missing_report', 'fail_verdict', 'open_gt_zero', 'malformed_first_line', 'unsealed', 'sealed_ok',
          'plan_line_is_not_a_change', 'seal_rows_carry_their_own_time', 'tick_only_ok', 'status_flip_and_date_ok', 'text_change_one_wave', 'change_in_other_wave',
          'wave_without_blocks', 'prefix_id_not_confused', 'seal_idempotent', 'seal_refuses_old_report', 'exempt_closed_waves', 'started_and_merged_after_stamp', 'json_shape', 'module', 'real_templates', 'exempt_done_wave', 'exempt_started_wave',
          'failed_phase_a_not_started', 'not_started_later_wave_stale', 'usage_64',
-         'lock_waits', 'lock_reentrant_run', 'lock_without_fcntl']
+         'lock_waits', 'lock_reentrant_run', 'lock_without_fcntl', 'seal_unaffected_by_hotfix_log']
 CASES.sort(key=lambda c: ORDER.index(c[0]))
+CASES = [(n.replace('_', '-') if 'hotfix_log' in n else n, f) for n, f in CASES]  # 0.30.0 case names are hyphenated
 
 
 def run_suite(script, only=None, quiet=False):

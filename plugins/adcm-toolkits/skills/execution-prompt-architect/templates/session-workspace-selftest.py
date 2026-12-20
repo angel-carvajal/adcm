@@ -901,6 +901,88 @@ def no_env_row_warns_and_writes_no_file(fx):
     need('env: no environment row' in fx.run('--session', 'Acme-Dev2', '--status')[1], 'status must say no row')
 
 
+HF = 'Acme-Hotfix'
+HF_SESSIONS = SESSIONS + [(HF, 'Hotfixes', 'all', 'hotfix', 'acme-hotfix')]
+HF_ENV_ROWS = ENV_ROWS + [(HF, 9, 900, 9000, 'acme-hotfix')]
+HF_CFG = {'sessions': HF_SESSIONS, 'env_rows': HF_ENV_ROWS}
+
+
+def hf_created(fx):
+    code, out, err = fx.run('--session', HF, '--create', '--apply')
+    need(code == 0, 'hotfix create exit %s: %s %s' % (code, out, err))
+    return out
+
+
+@case
+def hotfix_create(fx):
+    out = hf_created(fx)
+    need('trust' in out.lower() and fx.cfg in out, 'result must carry the trust line and config dir')
+    for r in REPOS:
+        main, d = os.path.join(fx.projects, r), fx.ws(HF, r)
+        need(os.path.isdir(os.path.join(d, '.git')) and os.path.isfile(os.path.join(d, 'app.txt')), r + ' not cloned')
+        need(sh(d, 'git', 'config', 'user.name') == 'Acme Dev' and sh(d, 'git', 'config', 'user.email') == 'dev@acme.example', 'identity')
+        need(os.access(os.path.join(d, '.git', 'hooks', 'pre-push'), os.X_OK), 'pre-push hook missing or not executable')
+        link = os.path.join(d, 'ai-brain')
+        need(os.readlink(link) == '../../../ai/ai-brain' and os.path.samefile(link, os.path.join(main, 'ai-brain')), 'brain link: %s' % os.readlink(link))
+        need(sh(d, 'git', 'status', '--porcelain') == '', 'fresh workspace must be clean')
+        need('autoMemoryDirectory' not in json.load(open(os.path.join(d, '.claude', 'settings.local.json'))), 'no clone may carry the memory key')
+    need(json.load(open(fx.ws(HF, '.claude', 'settings.local.json'))).get('autoMemoryDirectory') == fx.memory_dir(fx.proj),
+         'one memory link at the session root')
+    env = open(fx.ws(HF, '.session-env'), encoding='utf-8').read().split('\n')
+    for kv in ('SESSION_NAME=Acme-Hotfix', 'SESSION_DEV=9', 'SESSION_DEV_SHIFT=900', 'SESSION_STACK_SHIFT=9000',
+               'SESSION_PROJECT_ID=acme-hotfix'):
+        need(kv in env, '%s missing in .session-env: %s' % (kv, env))
+    need('| projects/Acme-Hotfix/ | Session workspace (acme-api, acme-web) | per clone |'
+         in open(os.path.join(fx.brain, 'README.md'), encoding='utf-8').read(), 'README row missing')
+    need(sh(fx.brain, 'git', 'status', '--porcelain') == '', 'brain left dirty')
+
+
+@case
+def hotfix_create_dry(fx):
+    before = fx.snapshot()
+    code, out, err = fx.run('--session', HF, '--create')
+    need(code == 0 and 'would clone' in out and 'plan only' in out, 'dry run output: %s %s' % (out, err))
+    need(fx.snapshot() == before and not os.path.exists(fx.ws(HF)), 'a dry run created or changed something')
+
+
+@case
+def hotfix_status_remove_repair_refresh(fx):
+    hf_created(fx)
+    code, out, err = fx.run('--session', HF, '--status')
+    need(code == 0 and 'env: .session-env ok · dev 9 · dev shift 900 · stack shift 9000 · project acme-hotfix' in out, 'status: %s %s' % (out, err))
+    code, out, err = fx.run('--session', HF, '--repair', '--apply')
+    need(code == 0 and out.rstrip().split('\n')[-1] == 'repair: nothing to change', 'repair: %s %s' % (out, err))
+    code, out, err = fx.run('--session', HF, '--refresh')
+    need(code == 1 and '--refresh is for the planner' in out, 'refresh must answer as for a dev: %s %s' % (out, err))
+    before = fx.snapshot()
+    need(fx.run('--session', HF, '--remove')[0] == 0 and fx.snapshot() == before, 'remove without --apply changed the tree')
+    code, out, err = fx.run('--session', HF, '--remove', '--apply')
+    need(code == 0 and not os.path.exists(fx.ws(HF)), 'remove: %s %s' % (out, err))
+    need('projects/Acme-Hotfix/' not in open(os.path.join(fx.brain, 'README.md'), encoding='utf-8').read(), 'README row not dropped')
+
+
+@case
+def hotfix_migrate_refused(fx):
+    before = fx.snapshot()
+    code, out, err = fx.run('--session', HF, '--migrate', '--apply')
+    need(code == 1 and 'a hotfix session never worked in the originals: nothing to migrate' in out, 'migrate: %s %s' % (code, out + err))
+    need(fx.snapshot() == before, 'a refused migrate changed the tree')
+
+
+@case
+def hotfix_unknown_session_lists_hotfix(fx):
+    code, out, err = fx.run('--status', '--session', 'Acme-Nope')
+    need(code == 1 and 'unknown session Acme-Nope (known: ' in out + err and 'Acme-Hotfix' in (out + err).split('known:')[1], 'known list: %s %s' % (out, err))
+
+
+@case
+def hotfix_no_env_row(fx):
+    # the plan (session_plan) makes a hotfix session without an environment row an error, so there is no folder to build
+    code, out, err = fx.run('--session', HF, '--create', '--apply')
+    need(code == 1 and 'has no row in the Session environment table' in out + err, 'no env row: %s %s' % (code, out + err))
+    need(not os.path.exists(fx.ws(HF)) and not os.path.exists(fx.ws(HF, '.session-env')), 'nothing may be created')
+
+
 @case
 def create_clones_every_project_repo_by_default(fx):
     created(fx)
@@ -3274,6 +3356,9 @@ CONFIG = {
     'the_planner_clone_resolves_its_root_with_only_brain': PCFG,
     'a_brain_that_is_a_folder_of_its_repo_gets_a_whole_repo_clone': dict(PCFG, sub_repo=True),
     'create_writes_the_session_env': {'env_rows': ENV_ROWS},
+    'hotfix_create': HF_CFG, 'hotfix_create_dry': HF_CFG, 'hotfix_status_remove_repair_refresh': HF_CFG,
+    'hotfix_unknown_session_lists_hotfix': HF_CFG,
+    'hotfix_migrate_refused': HF_CFG, 'hotfix_no_env_row': {'sessions': HF_SESSIONS, 'env_rows': ENV_ROWS},
     'unsafe_project_id_or_preview_refuses_and_writes_no_env': {'env_rows': ENV_ROWS},
     'create_clones_every_project_repo_by_default': {'sessions': [('Acme-Dev2', 'Quoter engine', 'all', 'own', 'acme-quoter')]
                                                     + SESSIONS[1:]},

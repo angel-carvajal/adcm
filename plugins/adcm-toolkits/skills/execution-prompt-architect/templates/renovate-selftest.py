@@ -5,7 +5,7 @@ Usage:
   python3 renovate-selftest.py [--checker PATH] [--only NAME] [--keep]
 
 Builds one throwaway `tempfile` tree per case (brains holding execute.md, task.md,
-artifacts.json, scripts/ and a fake skill dir `skilltpl/templates/` whose sixteen template files
+artifacts.json, scripts/ and a fake skill dir `skilltpl/templates/` whose eighteen template files
 have known content), runs the checker as a subprocess (`--brain <dir> --skill-dir <tmp>/skilltpl
 [flags]`, PYTHONDONTWRITEBYTECODE=1, HOME=<tmp>) and prints `PASS|FAIL|SKIP <case> [- why]`.
 Exit code 1 when any case FAILs.
@@ -35,12 +35,12 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RELEASE = "0.29.0"  # what plugin.json, the template Protocol line and __version__ must all say
+RELEASE = "0.30.0"  # what plugin.json, the template Protocol line and __version__ must all say
 VERSION = RELEASE  # the checker's own __version__ (read in main) drives the fixtures
 FILES = ("status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl",
          "prompts-regen.py", "prompts-html.tmpl", "courier_preflight.py", "plan_audit.py", "docsync_apply.py",
          "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md", "spend_report.py",
-         "session_plan.py", "brain_lock.py", "env_census.py")
+         "session_plan.py", "brain_lock.py", "env_census.py", "hotfix_log.py", "hotfix-prompt.tmpl")
 TYPES = ("executor", "auditor", "researcher", "courier", "digester")
 MAP_FILES = ("utilities.md", "patterns.md", "where-to-look.md")
 BLOCKS = ("scripts", "artifacts", "execute", "task", "rules", "map", "context", "modules")
@@ -553,7 +553,7 @@ def case_legacy_08(ctx, t):
     t.eq(dig(d, "protocol", "found"), None, "protocol.found (prose 'adcm-toolkits 0.8.0' is not a Protocol line)")
     t.eq(dig(d, "protocol", "inferred"), "0.8", "protocol.inferred")
     t.eq(blk(d, "scripts", "state"), "missing", "scripts.state")
-    t.eq(sorted(blk(d, "scripts", "missing") or []), sorted(FILES), "scripts.missing lists the sixteen files")
+    t.eq(sorted(blk(d, "scripts", "missing") or []), sorted(FILES), "scripts.missing lists the eighteen files")
     t.eq([blk(d, "scripts", "outdated"), blk(d, "scripts", "copied")], [[], []], "scripts outdated/copied")
     t.eq([blk(d, "artifacts", "state"), blk(d, "artifacts", "total")], ["missing", 2], "artifacts state/total")
     rows = [{"file": "plans.html", "suggest": plans_cmd("en")},
@@ -586,7 +586,7 @@ def case_legacy_011(ctx, t):
         t.eq(sorted(blk(d, "scripts", "missing") or []),
              sorted(["status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl", "courier_preflight.py",
                      "plan_audit.py", "docsync_apply.py", "handoff.md.tmpl", "docsync-brief.md", "plan-audit-brief.md",
-                     "spend_report.py", "session_plan.py", "brain_lock.py", "env_census.py"]),
+                     "spend_report.py", "session_plan.py", "brain_lock.py", "env_census.py", "hotfix_log.py", "hotfix-prompt.tmpl"]),
              "scripts.missing")
         t.eq(blk(d, "scripts", "state"), "missing", "scripts.state (missing wins; custom is informational)")
         t.eq([blk(d, "artifacts", "state"), blk(d, "artifacts", "total")], ["missing", 2], "artifacts state/total")
@@ -857,8 +857,8 @@ def case_copy_scripts(ctx, t):
     a, b = legacy_08(ctx, "brain", under="a"), legacy_08(ctx, "brain", under="b")
     d = both(ctx, t, a, "--copy-scripts", rc=1, twin=b, ro=False)
     if d:
-        t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(FILES), "scripts.copied lists the sixteen files")
-        t.ok(files_ok(b) and files_ok(a), "the sixteen files appear with the template content")
+        t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(FILES), "scripts.copied lists the eighteen files")
+        t.ok(files_ok(b) and files_ok(a), "the eighteen files appear with the template content")
         t.eq(d.get("needed"), ["artifacts", "execute", "task"], "needed after the copy")
     d = both(ctx, t, b, rc=1)
     if d:
@@ -906,8 +906,8 @@ def case_copy_scripts(ctx, t):
         d = both(ctx, t, a, "--skill-dir", sd, "--copy-scripts", rc=1, twin=b, ro=False)
         if d:
             t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(FILES),
-                 "scripts.copied lists all sixteen files (courier_preflight.py from ../artifact-courier or ../../artifact-courier)")
-            t.ok(files_ok(a) and files_ok(b), "the sixteen files appear with the template content")
+                 "scripts.copied lists all eighteen files (courier_preflight.py from ../artifact-courier or ../../artifact-courier)")
+            t.ok(files_ok(a) and files_ok(b), "the eighteen files appear with the template content")
         d = both(ctx, t, b, "--skill-dir", sd, rc=1)
         if d:
             t.eq([blk(d, "scripts", "state"), blk(d, "scripts", "missing")], ["ok", []], "second run: scripts ok")
@@ -1925,9 +1925,9 @@ def case_session_protocol(ctx, t):
     sd = real_skill(ctx)
     try:
         old = old_release_scripts()  # the 0.24.1 copies, as a real 0.24.x brain holds them
-        t.eq(sorted(set(FILES) - set(old)), ["brain_lock.py", "env_census.py", "session_plan.py"], "0.24.1 lacks exactly the three session scripts")
+        t.eq(sorted(set(FILES) - set(old)), ["brain_lock.py", "env_census.py", "hotfix-prompt.tmpl", "hotfix_log.py", "session_plan.py"], "0.24.1 lacks exactly the three session scripts and the two hotfix files")
     except Skip:  # no git (the plugin cache): the current templates stand in for the 0.24.1 copies, minus the two session scripts
-        old = {n: read(real_template(n)) for n in FILES if n not in ("brain_lock.py", "env_census.py", "session_plan.py")}
+        old = {n: read(real_template(n)) for n in FILES if n not in ("brain_lock.py", "env_census.py", "session_plan.py", "hotfix_log.py", "hotfix-prompt.tmpl")}
     fx = {"skills": {"W2", "W3"}}
     ex = dict(fx, session_rule=False, brain_lock=False)
     a = ctx.brain("old", under="a", execute=exec_doc(W3, **ex), task=task_doc(W3), art=ok_rows(), scripts=old)
@@ -1938,7 +1938,7 @@ def case_session_protocol(ctx, t):
     known = sorted(blk(d, "scripts", "outdated") or []) if d else []  # the untouched 0.24.1 copies the plain copy replaces
     if d:
         t.eq(d.get("needed"), ["scripts", "execute"], "needed")
-        t.eq(sorted(blk(d, "scripts", "missing") or []), ["brain_lock.py", "env_census.py", "session_plan.py"], "scripts.missing")
+        t.eq(sorted(blk(d, "scripts", "missing") or []), ["brain_lock.py", "env_census.py", "hotfix-prompt.tmpl", "hotfix_log.py", "session_plan.py"], "scripts.missing")
         t.eq(blk(d, "scripts", "custom"), [], "scripts.custom (an untouched 0.24.1 copy is a known release)")
         markers_check(t, d, session_rule=False, brain_lock=False)
         line = exec_line(d)
@@ -1947,7 +1947,7 @@ def case_session_protocol(ctx, t):
              "plain SCRIPTS line names both files")
     d = both(ctx, t, a, "--skill-dir", sd, "--copy-scripts", "--invariants", rc=1, twin=b, ro=False)
     if d:
-        t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(known + ["brain_lock.py", "env_census.py", "session_plan.py"]),
+        t.eq(sorted(blk(d, "scripts", "copied") or []), sorted(known + ["brain_lock.py", "env_census.py", "session_plan.py", "hotfix_log.py", "hotfix-prompt.tmpl"]),
              "scripts.copied: the two session scripts plus the known-release copies")
         t.eq(blk(d, "scripts", "custom"), [], "no custom copy in an untouched 0.24.1 brain")
         t.ok(not os.path.exists(os.path.join(b, "scripts", "session_workspace.py")), "session_workspace.py is never copied to a brain")
@@ -1978,6 +1978,7 @@ def case_session_protocol(ctx, t):
              "the shipped execute.md.tmpl carries both literals the check looks for")
 
 
+OLD_029 = "194bc7a"  # adcm-toolkits 0.29.0: the last release before the hotfix lane
 OLD_REL = "57a5b02"  # adcm-toolkits 0.24.1: the last release before the session scripts
 
 
@@ -2015,7 +2016,7 @@ def case_table_current(ctx, t):
     t.ok(isinstance(table, dict), f"{path} is a JSON object")
     if not isinstance(table, dict):
         return
-    t.eq(sorted(table), sorted(FILES), "the table has exactly the sixteen SCRIPTS files")
+    t.eq(sorted(table), sorted(FILES), "the table has exactly the eighteen SCRIPTS files")
     for n in FILES:
         src = real_template(n)
         if not os.path.isfile(src):
@@ -2087,7 +2088,7 @@ def case_release_aware(ctx, t):
 
 def case_real_old_brain(ctx, t):
     """(d) a brain seeded with the 0.24.1 scripts (git show) is read against the REAL table: the untouched copies are
-    outdated, not custom; plain --copy-scripts brings all sixteen to the current templates; a hand-edited copy reads custom."""
+    outdated, not custom; plain --copy-scripts brings all eighteen to the current templates; a hand-edited copy reads custom."""
     old = old_release_scripts()
     sd = real_skill(ctx)
     if not os.path.isfile(os.path.join(sd, "templates", "script-releases.json")):
@@ -2098,20 +2099,59 @@ def case_real_old_brain(ctx, t):
     t.tag = "(0.24.1 brain) "
     d = both(ctx, t, a, "--skill-dir", sd, rc=1)
     if d:
-        t.eq(sorted(blk(d, "scripts", "missing") or []), ["brain_lock.py", "env_census.py", "session_plan.py"], "scripts.missing")
+        t.eq(sorted(blk(d, "scripts", "missing") or []), ["brain_lock.py", "env_census.py", "hotfix-prompt.tmpl", "hotfix_log.py", "session_plan.py"], "scripts.missing")
         t.eq(sorted(blk(d, "scripts", "outdated") or []), sorted(n for n in FILES if n not in unchanged and n in old), "scripts.outdated: the other ten")
         t.eq(blk(d, "scripts", "custom"), [], "scripts.custom")
         t.ok(all(n in old and old[n] == read(real_template(n)) for n in unchanged), "the three unchanged files equal the current templates (ok)")
     d = both(ctx, t, a, "--skill-dir", sd, "--copy-scripts", rc=0, twin=b, ro=False)
     if d:
         t.eq([blk(d, "scripts", k) for k in ("state", "missing", "outdated", "custom")], ["ok", [], [], []], "SCRIPTS ok after the plain copy")
-        t.ok(all(read(os.path.join(b, "scripts", n)) == read(real_template(n)) for n in FILES), "all sixteen equal the current templates")
+        t.ok(all(read(os.path.join(b, "scripts", n)) == read(real_template(n)) for n in FILES), "all eighteen equal the current templates")
     t.tag = "(hand-edited) "
     with open(os.path.join(b, "scripts", "plans-regen.py"), "a", encoding="utf-8") as fh:
         fh.write("# my own tweak\n")
     d = both(ctx, t, b, "--skill-dir", sd)
     if d:
         t.eq([blk(d, "scripts", "state"), blk(d, "scripts", "custom"), blk(d, "scripts", "outdated")], ["ok", ["plans-regen.py"], []], "one custom copy, up-to-date")
+
+
+def release_scripts(rev):
+    """{file: content} of the scripts/ files as the commit `rev` shipped them; Skip without a .git or without that commit.
+    A file the release did not have is absent from the result."""
+    top = (git_out("rev-parse", "--show-toplevel") or "").strip()
+    if not top or git_out("cat-file", "-t", rev) is None:
+        raise Skip(f"no .git or no commit {rev} in this tree")
+    out = {}
+    for n in FILES:
+        rel = os.path.relpath(os.path.realpath(real_template(n)), os.path.realpath(top))
+        body = git_out("show", f"{rev}:{rel}")
+        if body is not None:
+            out[n] = body
+    return out
+
+
+def case_hotfix_files_0290(ctx, t):
+    """0.30.0: a brain on the 0.29.0 scripts lacks exactly hotfix_log.py and hotfix-prompt.tmpl; the untouched 0.29.0 copies are
+    known releases (outdated, never custom) and the plain copy refreshes them and brings both files."""
+    old = release_scripts(OLD_029)
+    sd = real_skill(ctx)
+    new = ["hotfix-prompt.tmpl", "hotfix_log.py"]
+    t.eq(sorted(set(FILES) - set(old)), new, "0.29.0 lacks exactly the two hotfix files")
+    a = fresh(ctx, "old", under="a", scripts=old)
+    b = fresh(ctx, "old", under="b", scripts=old)
+    t.tag = "(0.29.0 brain) "
+    d = both(ctx, t, a, "--skill-dir", sd, rc=1)
+    if d:
+        t.eq(sorted(blk(d, "scripts", "missing") or []), new, "scripts.missing is exactly the two hotfix files")
+        t.eq(blk(d, "scripts", "custom"), [], "scripts.custom: an untouched 0.29.0 copy is a known release")
+        outd = sorted(blk(d, "scripts", "outdated") or [])
+        t.ok(outd and all(n in old and old[n] != read(real_template(n)) for n in outd), f"scripts.outdated holds only changed 0.29.0 copies, got {outd}")
+        t.ok("status_digest.py" in outd and "session_plan.py" in outd, "the 0.29.0 status_digest.py and session_plan.py read as outdated")
+    d = both(ctx, t, a, "--skill-dir", sd, "--copy-scripts", rc=0, twin=b, ro=False)
+    if d:
+        t.eq(sorted(set(blk(d, "scripts", "copied") or []) & set(new)), new, "scripts.copied brings both hotfix files")
+        t.eq([blk(d, "scripts", k) for k in ("state", "missing", "outdated", "custom")], ["ok", [], [], []], "SCRIPTS ok after the plain copy")
+        t.ok(all(read(os.path.join(b, "scripts", n)) == read(real_template(n)) for n in FILES), "all eighteen equal the current templates")
 
 
 STALE_LINEAR = {  # place -> (relative path from the container / brain, stale line)
@@ -2287,6 +2327,7 @@ CASES = [
     ("merge_markers", case_merge_markers),
     ("phase_markers", case_phase_markers),
     ("markers_028", case_markers_028),
+    ("hotfix_files_0290", case_hotfix_files_0290),
     ("real_execute_template", case_real_execute_template),
     ("modules", case_modules),
     ("regen_none_ok", case_regen_none_ok),

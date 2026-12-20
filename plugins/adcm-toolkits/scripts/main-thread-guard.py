@@ -1112,6 +1112,7 @@ def compute_active(folder, docs):
     explicit = bool(by_task or by_exec)
     if not explicit:  # MUTATION-KEY: o_implicit
         return off
+    # code sessions = every row but the planner's: a `hotfix` row counts (planner + hotfix alone keeps O1 on) and is never `main` (0.30.0)
     devs = [x for x in sp.parse_sessions(sp.section5(execute)) if x["workspace"] != "planner"]
     if not devs or sp.is_legacy(x["workspace"] for x in devs):  # MUTATION-KEY: o_legacy
         return off

@@ -2,9 +2,9 @@
 
 Canonical reference for brains worked by several developers at once. Read on Step 4b, on 'planifica sesiones' / 'plan sessions', and
 whenever a wave prompt carries a `SESSION:` line. The scripts are `templates/session_plan.py`, `templates/env_census.py` and
-`templates/brain_lock.py` (copied to a brain) and `templates/session_workspace.py` (NEVER copied to a brain; the owner runs `--create` and `--remove`, the sessions run the rest). Their launchers
-are `session-plan`, `env-census`, `brain-lock` and `session-workspace`; without the plugin, `python3 {{skill_dir}}/templates/<script>.py`.
-Since 0.29 the planner is the main session and every dev works in its own folder: §1 has the model, §12 the planner, §13 the originals and the `status-digest --devs` panel, §14 the move from 0.28.
+`templates/brain_lock.py` and `templates/hotfix_log.py` (copied to a brain) and `templates/session_workspace.py` (NEVER copied to a brain; the owner runs `--create` and `--remove`, the sessions run the rest). Their launchers
+are `session-plan`, `env-census`, `brain-lock`, `hotfix-log` and `session-workspace`; without the plugin, `python3 {{skill_dir}}/templates/<script>.py`.
+Since 0.29 the planner is the main session and every dev works in its own folder: §1 has the model, §12 the planner, §13 the originals and the `status-digest --devs` panel, §14 the move from 0.28, §15 the hotfix lane (0.30).
 
 ## 1. Model
 
@@ -19,6 +19,7 @@ Since 0.29 the planner is the main session and every dev works in its own folder
 - **The planner is the main session.** It opens at the project root (the folder that holds the brain and the repos), sees everything (the originals, every dev's folder, the
   shared brain, the project memory) and no longer clones code. It reads the shared brain and edits and publishes the plan from its draft clone of the brain,
   `<root>/<Planner>/<brain>` (§12). It owns no wave and is not a dev.
+- **The hotfix session** (0.30, optional) is a third kind: a folder like a dev's, with every repo, that repairs reported findings and owns no wave (§15). It is not a dev: it is never counted in `Max sessions`, has no milestone and no lane in `plans.html`.
 - **Assignment.** Waves go to a session by continuity (a wave goes where the wave it builds on went) and by load (the sessions' sums of
   `Duration (sessions)` per milestone stay balanced), never by repo or by type of work. Only real dependencies (a wave needs what another
   delivers) order sessions. Two sessions MAY touch the same files, migrations, lockfiles and CI/deploy config: §6 (rebase) absorbs it.
@@ -73,13 +74,13 @@ reemplaz) needs neither: it is reported in `H0`, is never stamped and blocks nob
 - `Max sessions` = how many developers. It caps the sessions ACTIVE (with an open wave) in one stage; above it, `session-plan` errors.
 - `Repos`: `all` (default; also an empty cell or `—`) = every git clone directly under the root, session folders skipped. A list is bare folder
   names (no path, no `.`/`..`); anything else is an error of `session-plan`.
-- `Workspace`: `own` (default) = `<root>/<Session>/<repo>/`, for every dev; `planner` = §12. `main` (a dev that stays in the originals `<root>/<repo>/`) is the 0.28 model:
+- `Workspace`: `own` (default) = `<root>/<Session>/<repo>/`, for every dev; `planner` = §12; `hotfix` = the hotfix lane, §15. `main` (a dev that stays in the originals `<root>/<repo>/`) is the 0.28 model:
   it still parses, at most ONE session may be `main`, and `--check` warns to move it (§14). A plan with no `main` dev is the 0.29 model.
 - `Preview`: the session's `tailnet-preview` slug, one profile per session clone; two sessions never share one.
 - `Preview` and `Project id` are plain identifiers (letters, digits, dot, dash, underscore; the first a letter or digit), because `session-workspace --create`
   writes them to `.session-env`, which the shell sources (`. ../.session-env`). `session-plan --check` reports anything else as an error naming the
   session, the column and the value, and `--create` refuses to write the file.
-- `session-plan --check` rejects: unknown dependency, cycle, a dependency across sessions inside the same stage (it must point to an earlier
+- `session-plan --check` rejects (the hotfix rules are in §15): unknown dependency, cycle, a dependency across sessions inside the same stage (it must point to an earlier
   milestone), a dependency on a later stage, a bad or duplicate session name, a session or milestone missing from its table, Session in §5 ≠
   `task.md`, more active sessions in a stage than `Max sessions`, a repeated `Preview`, more than one `main`, and the §8 environment errors.
   Warnings: a listed repo with no original clone, a 🔄 wave on an `own` session, the §8 environment warnings; in the 0.29 model also a 🔄 wave whose SESSION line is
@@ -203,6 +204,7 @@ with errors exit 1. The `--create` dry run prints the plan and marks `would refu
   only the name is judged, never the files inside, so the dry run lists each such folder with its number of files, `dist (3 files)`, and a hand-written file in one is yours
   to notice; the refusal names the rest), a symlinked folder, or an entry that is not one of the session's repos. Otherwise it deletes only `<root>/<Session>/` (with its `.session-env`, `SESSION-ENV.md` and the root `.claude/`) and the README row.
   This stricter check reaches 0.28 plans too.
+- Hotfix session (§15): `--create`, `--status`, `--remove`, `--repair` and `--refresh` work as for a dev (full clones of every repo, `.session-env` from its own environment row); `--migrate` refuses (it never worked in the originals).
 - Planner (§12): `--create` clones only the brain; `--refresh` fast-forwards the clean originals and syncs the brain clone; `--status` prints one line per original;
   `--repair` lists old 0.28 code clones as `safe to delete` or `NOT safe to delete: <why>` and deletes nothing.
 - `--migrate --session <Dev>` (dry run) and `--apply`, then `--return-originals` (dry run, no `--session`) and `--apply`: moving a dev out of the originals, §14. `--migrate` refuses (exit 1, nothing changed) on an uncommitted change (untracked and hidden ones too), a merge, rebase or similar operation in progress, a stash, a detached HEAD, a current branch `origin` lacks or commits of it that `origin` does not have (the dev folder is cloned from `origin`; another remote does not count); other local branches are listed and stay. `--return-originals` switches an original to its default branch only when it is clean, nothing is in progress and the commits of its current branch are on `origin`; a stash or an old branch is information. Neither command, nor `--refresh`, ever overwrites a git-ignored file you wrote: see "When `--return-originals` skips".
@@ -313,7 +315,7 @@ never merges. Triggers: 'abre un planner', 'sesión planner', 'seguir planeando'
 
 **Declaration.** A row of `### Sessions` with Workspace `planner`, default name `<Project>-Planner`: `| Acme-Planner | — | planner | — |`. At most one;
 it owns no wave, has no environment row and no Preview, its name does not end in `Dev<N>`, it is not counted in `Max sessions`, and it needs explicit
-sessions with at least one dev. `session-plan --json` carries `planner: {name, cwd, brain, brain_repo}` (null without one; in the 0.29 model `cwd` is the project root and a `folder` key holds `<root>/<Planner>`, where its brain clone lives); `sessions`, `waves` and every
+sessions with at least one dev or a hotfix session (§15). `session-plan --json` carries `planner: {name, cwd, brain, brain_repo}` (null without one; in the 0.29 model `cwd` is the project root and a `folder` key holds `<root>/<Planner>`, where its brain clone lives); `sessions`, `waves` and every
 per-session list stay dev-only, so the planner is never a lane of `plans.html` or of the digest. `session-plan --check` errors name the broken rule.
 
 **Workspace.** From the planner (or any session at the project root) an executor adds the row, runs `--check` and then commits and pushes it with `brain-lock --brain <docs_dir> commit -m "docs: planner row" --push -- execute.md` (the planner's clone of the brain must contain its own row, or `--planner-prompt` there exits 1; `session-workspace --create` refuses, and its dry run prints `would refuse`, while the row is not in the brain's upstream branch); the owner runs, with `!`, `session-workspace --brain <docs_dir>
@@ -358,6 +360,8 @@ a dev never starts from a prompt the planner has not re-stamped.
 **Seal and doc-sync.** `plan-audit --seal` writes the time each row was sealed (`Sealed` per row, not one time for the block), so the seal time follows each
 wave. Doc-sync B runs `session-plan --stamp` after `docsync-apply --write`, so the stamped lines of the closed waves are
 removed and the PLAN lines stay in step. `--publish` forgives exactly that change, removing the whole stamp run of a closed fence (a closed wave's, or one whose section-7 heading says ✅), and no other edit of a ✅ or 🔄 wave.
+
+**Hotfix findings.** A project with a hotfix lane (§15) gives the planner two more things: it may add findings (`hotfix-log add`) and it sees the ones the lane passed up (`➡ to planner`): `status-digest` from the project root prints `Hotfix: 2 pending · 1 in progress · 3 in review · 1 to planner` and, when a `➡` row has no wave yet, `to planner, no wave yet: H-004`. The planner turns such a finding into a NEW wave with the usual publish and records it with `hotfix-log wave H-004 W7`. It never fixes code.
 
 ## 13. The originals and the dev panel (0.29)
 
@@ -438,3 +442,75 @@ What to do is in §13 (a dev already `own` with work left in an original): the o
 **What happens to the 0.28 planner folder.** `<root>/Acme-Planner/` held clean clones of every repo plus the brain clone `<root>/Acme-Planner/<brain>`. The brain clone stays and keeps being the planner's draft clone; the code clones are no longer used. `--repair` (step 5) lists each as `safe to delete` or `NOT safe to delete: <why>` (unpushed commits, a stash, dirty or ignored content, a commit held only by a local tag) and deletes nothing: the owner deletes the safe ones by hand, and looks at the others first. A planner that never existed in 0.28 runs the steps of §12 instead. Dev1's old clones are the originals themselves: they are not deleted, only returned in step 6.
 
 **New plans** start in the 0.29 model: Dev1 is `own` from the start, the originals are never a dev's workspace, and the shifts begin at 100/1000.
+
+## 15. Hotfix lane (0.30)
+
+A third kind of session, next to the devs and the planner, for findings that arrive outside any wave: something the owner or the people who use the platform report. One folder with the same repos as a dev and nothing planned; each finding ends in a small MR against the base branch, assigned to the Reviewer. It needs no wave-map row, no §7 prompt, no `PLAN` line, no audit seal and no claim, and Claude never merges. Out of scope: a production branch, tags, carrying a fix between branches, deployments, deadlines, intake from other systems, more than one hotfix session per project, and a project with no Sessions table (the lane needs the 0.29 model: planner at the root, sessions in subfolders; `session-plan --check` says what is missing). Devs keep sending what is outside their wave to their handoff.
+
+**Declaration.** A row of `### Sessions` with Workspace `hotfix` and its row in `### Session environment` (the row is mandatory):
+
+```
+| Acme-Hotfix | all | hotfix | acme-hotfix |
+| Acme-Hotfix | 9 | 900 | 9000 | acme-hotfix |
+```
+
+One cell per column of each table (a table with a Goal column takes `Hotfixes` after the name). Default name `<Project>-Hotfix`; it matches the session-name rule, does not end in `Dev<N>` and is not the folder of an original clone. `Repos` is `all` or bare folder names, at least one. Environment: Dev **9**, shifts **900** and **9000**, project id `<base>-hotfix` (a plain identifier, as §2 requires); when 9 is taken the next free number upward, and both shifts are non-zero and unique like any session's. The existing devs' shifts do not change and the base ports stay the originals'. `session-plan --check` errors name the broken rule: more than one hotfix session, a name that ends in `Dev<N>`, a wave assigned to it (`a hotfix session takes no waves`), no environment row or a zero shift, a repeated Preview. It is not counted in `Max sessions`, has no milestone and no lane in `plans.html`; `session-plan --json` carries it under `hotfix: {id, repos, all, preview, env}` (null without one) and keeps `sessions` and `waves` dev-only. A planner needs a dev session OR a hotfix session, so a project can be left with the planner and the lane only; rule O1 of the guard (§13) stays active then and the originals stay untouchable. `env-census --table` keeps the hotfix row and takes its numbers into account; when the plan has the Sessions row but no environment row it proposes the default one (Dev 9, shifts 900 and 9000, `<base>-hotfix`, or the next free number upward), so the row can be pasted instead of typed; `env-census --expect-zero --root <root>/<Session>` knows its folder.
+
+**The log.** One file per project, `hotfixes.md`, always at the documents root, one rule for every command: `--brain` is the folder you give `session-plan`. A brain with modules (`<docs>/modules/<m>/`) still has ONE log, at `<docs>/hotfixes.md`: pass `--brain <docs> --module modules/<m>`, or `--brain <docs>/modules/<m>` (what a session's `ai-brain` link may point at), which infers the module; `--module` takes the `modules/<m>` form and must agree with the folder, and the module only says which plan to read. A folder counts as a module only when `<docs>/modules/<m>` itself holds `task.md` or `execute.md`, `<docs>` is a documents folder and both sit in the same git work tree (the outermost such `modules` wins, matched whatever the case on disk); a `modules` folder anywhere else in the path is just a name, and the folder you pass is the root. A folder with no `task.md`, `execute.md` or `modules/` (a module folder with no plan included) is refused (exit 6), and `init` refuses when another `hotfixes.md` exists above or below the documents root. The file is written only by `hotfix-log`, never edited by hand, and must not be git-ignored (a write refuses naming the rule that ignores it). A row per finding:
+
+```
+| ID | Finding | Reported by | In | Repos | Branch | MR | State | Note |
+| H-001 | Quote total omits the VAT line | client | 2026-12-19 | acme-web | hotfix/H-001-quote-total-omits-the-vat-line | acme-web!87 | 👀 in review |  |
+```
+
+IDs are consecutive and never reused, computed under the brain lock on the confirmed text. The finding is free text (`|`, newlines, backticks and 2 000 characters are kept; the table keeps one line and the full text goes to the `## Details` block under the ID); the branch slug is always safe. States:
+
+| State | Glyph | Meaning |
+|---|---|---|
+| pending | ☐ | reported, nobody on it |
+| in progress | 🔄 | taken: Repos and Branch set |
+| in review | 👀 | MR(s) open (one per repo; the MR cell takes several: `web!87, api!45`) |
+| closed | ✅ | every MR merged (the date goes in the Note) |
+| to planner | ➡ | too big for the lane; the Note says why, and `→ W7` once the planner made it a wave |
+| discarded | ✖ | could not be reproduced or the owner dropped it; the Note says why |
+
+A reopened row (👀 or ✖ back to ☐) keeps what it had in its Note as `(was <branch> · <MRs>)` and the next `take` of it gets the branch with `-2` (then `-3` …), so nothing is reused. `(was ` is the script's own marker: text you type that contains it is stored as `[was ` (the words stay).
+
+**Commands.** Launcher `hotfix-log` (without the plugin: `python3 {{skill_dir}}/templates/hotfix_log.py`). The global options go BEFORE the command: `hotfix-log --brain <docs_dir> [--module M] [--root DIR] [--session NAME] COMMAND`. Your session is read from the folder you stand in (`<root>/<Session>/…`, or the project root for the planner); `--session` names it when the cwd does not. `list` only reads the working copy of the brain (it does not sync); every write, `sync` included, brings the brain up to date first.
+
+| Command | Does | Who |
+|---|---|---|
+| `init` | creates the empty log (no-op when it exists) | planner, hotfix |
+| `add --finding TEXT [--by WHO] [--detail TEXT \| --detail-file PATH]` | a ☐ row; prints its ID | planner, hotfix |
+| `take ID --repos a,b` | ☐ → 🔄, sets Repos (from the session's repos) and the Branch `hotfix/H-NNN-<slug>`; the Branch is read with `list --json` | hotfix |
+| `review ID --mr REF [--mr REF …]` | 🔄 → 👀; REF is `repo!N` (GitLab) or `repo#N` (GitHub), repo one of the row's | hotfix |
+| `close ID` | 👀 → ✅ by hand | hotfix |
+| `to-planner ID --note TEXT` | ☐ or 🔄 → ➡ | hotfix |
+| `wave ID W` | a ➡ row gets `→ W`; W must be a wave of the plan | planner |
+| `discard ID --reason TEXT` | ☐, 🔄 or 👀 → ✖ | hotfix |
+| `reopen ID --note TEXT` | 👀 or ✖ → ☐ | hotfix |
+| `sync [--dry-run]` | reads the forge (`gh` or `glab`, asked in the hotfix session's clone of each repo) for every 👀 row: all MRs merged → ✅; one closed unmerged → ☐ with a note; a forge that does not answer leaves the row as it is | hotfix |
+| `list [--state S] [--json]` | read only | any session |
+
+A dev session is refused with the reason (its findings go to its handoff). Exit codes: 0 done · 1 git or the forge failed or offline (the commit stays local and clean; the next write pushes it) · 3 conflict after one retry · 4 verification failed · 6 refused (session not allowed, invalid state change, unknown ID, malformed or uncommitted file, a documents folder it cannot place, `hotfixes.md` ignored by git, lane not open) · 64 usage (also a `--brain` folder that does not exist) · 75 brain lock timeout (`HOTFIX_LOG_LOCK_TIMEOUT` seconds sets the wait).
+
+**Where it writes.** Each session runs the script in its own copy of the brain: the hotfix session in the shared brain (the `ai-brain` link of its repos), the planner in its draft clone. A write syncs, commits ONLY `hotfixes.md` (HEAD's text plus its own edit, so another session's uncommitted hunk never travels), pushes under the lock and leaves the tree clean; if it fails halfway it undoes its change. Two writers at once both get in, with different IDs. A row in the working copy that the committed file lacks, or a row a command targets that differs from the committed copy (a hand edit or an interrupted write), makes the write refuse with exit 6 and leaves the file as it is; a malformed file refuses naming the line and never renumbers. `session-plan --publish` ignores `hotfixes.md` (a change of it upstream never refuses a publish, the seal and the `PLAN` fingerprints do not measure it) and refuses it in PATHS (`written only by hotfix-log`).
+
+**If a write was interrupted** (a killed command, a hand edit), the next write refuses with exit 6 and prints, for instance:
+
+```
+hotfix-log: hotfixes.md:10: row H-009 is not committed (hand edit or an interrupted write): the line is still in the file, copy it if you need it, then restore the file with `git -C <documents root> checkout -- hotfixes.md` (or remove the line) and run the command again
+```
+
+(`differs from the committed copy` instead of `is not committed` when the row exists but was edited.) Copy the line if it holds something that matters, run the `git checkout` command exactly as printed (it is the brain's own repo), then run the command again; the finding is dictated again or added again, the IDs stay consecutive.
+
+**Opening the lane (the planner does it; the owner runs what clones).** From the planner session:
+1. In its clone of the brain, add the two rows above to the `### Sessions` and `### Session environment` tables of `execute.md` §5, then `session-plan --brain <planner brain> --check` (clean) and `session-plan --brain <planner brain> --publish -m "docs: open the hotfix lane" -- execute.md` (PATHS are relative to the `--brain` folder: with a brain of modules and `--module modules/<m>` write `modules/<m>/execute.md`). After adding the Sessions row, `env-census --brain <planner brain> --table` prints the environment row to paste. The rows touch no wave, so a sealed plan stays sealed; an unaudited plan is refused as always (audit and seal first).
+2. The owner runs, with `!`: `session-workspace --brain <docs_dir> --session Acme-Hotfix --create` (the dry run) and then the same with `--apply`. It clones every repo into `<root>/Acme-Hotfix/`, links `ai-brain` in each (to whatever the originals' link points at: a module folder in a brain of modules), writes `.session-env` (`SESSION_DEV=9`, shifts 900 and 9000, `SESSION_PROJECT_ID=acme-hotfix`) and `SESSION-ENV.md`, links the memory and commits the README row.
+3. `hotfix-log --brain <planner brain> [--module modules/<m>] init` creates and pushes the empty `hotfixes.md` at the documents root (without it every other write exits 6 with `no hotfixes.md in the brain: run `hotfix-log init` first`). The hotfix session itself passes `--brain <its folder>/<repo>/ai-brain`, the link, whatever it points at; it reads the planner's rows after its own `sync`.
+4. The owner opens `<root>/Acme-Hotfix/` in Claude Code once and accepts the trust dialog, and pastes the lane's prompt: the Hotfix block of `prompts.html` (regenerate the page once the row is published, from the shared brain (never the planner's clone): `prompts-regen <wave ids> <prompts.html> --brain <docs_dir> [--module modules/<m>]`; `prompts-regen` renders `templates/hotfix-prompt.tmpl`, LAUNCH apart from the copyable body). Findings are then dictated to that session or added by the planner with `hotfix-log add`.
+Existing brains get `hotfix_log.py` and its launcher with `brain-renovate`; the lane is never created by a renovation.
+
+**The prompt (`templates/hotfix-prompt.tmpl`).** The main session of the lane orchestrates (it decides and delegates; an `adcm-toolkits:executor` writes the code). Per finding: check `pwd` is the session's folder → `sync` and `list` → `take` → size filter (not a defect, a design decision, or more than one module → `to-planner`, tell the owner, stop that finding) → branch `hotfix/H-NNN-<slug>` from `origin/<base>` just fetched, in each repo of the row → reproduce first (a failing test or documented steps; without it ask the owner for data once, then `discard` with the reason) → the executor with files limited to what the reproduction points at, the test that failed now passing → risk filter (money, permissions or access, data or migrations, or MORE THAN 8 FILES: one `adcm-toolkits:auditor` (Opus) before the MR; otherwise no audit and no simplify pass) → MR against the base branch assigned to the Reviewer, with the finding, the reproduction, the fix and the test output (frontend: the `mr-evidence` screenshots), then `review` → the next finding WITHOUT waiting for the merge (the rule of one open MR per session does not apply here; a finding that touches the files of an unmerged hotfix waits ☐) → on requested changes the same branch, `git rebase origin/<base>` and `--force-with-lease` when the base moved → the usual close with the «Para ti» list. It never merges and never edits the plan: what needs planning goes up with `to-planner`. A write refused for a hand edit or an interrupted write (exit 6, `is not committed` / `differs from the committed copy`) is quoted to the owner, never fixed by hand; offline (exit 1) it goes on.
+
+**Seen from outside.** `status-digest` from the project root adds `Hotfix: 2 pending · 1 in review` (and ` · folder Acme-Hotfix not created` until the folder exists); inside the hotfix folder it prints `HOTFIX [Acme-Hotfix] findings: …` and the open rows (id, state, MRs or repos, finding); `--devs` adds the session's entry `[Acme-Hotfix] findings: …` with its repos (`folder not created` while it is missing). A plan with only the planner and the hotfix session (no devs) works. A log it cannot read shows `ALERT hotfixes.md …` and the digest goes on; a folder that is not the plan's hotfix session shows `HOTFIX folder … is not a session of the plan`. `main-thread-guard` treats its folder as any session folder (writable) and never counts it as a dev when it looks for legacy plans.

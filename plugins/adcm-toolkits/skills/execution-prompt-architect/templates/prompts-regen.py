@@ -13,7 +13,7 @@ placeholders are substituted in ONE pass (a prompt that mentions one is never re
 doc comment of the template (one that is not the shell marker) is dropped from the page.
 
 Data (one object, key order fixed, `& < >` written as \\u0026 \\u003c \\u003e like design-board.py):
-  {"v":7,"lang":..,"project":..,"plan":<session-plan --json>,"planner":{"name","launch","prompt"}(only with a planner),"lines":[str,...],
+  {"v":7,"lang":..,"project":..,"plan":<session-plan --json>,"planner":{"name","launch","prompt"}(only with a planner),"hotfix":{"name","launch","prompt"}(only with a hotfix row),"lines":[str,...],
    "waves":[{"id","title","status"(glyph),"gate":bool,"session","open":"a".."e"|null,
              "phases":[{"p":"a".."e"|null,"title","status"(text),"launch":str|null,"cd":str,
                         "collapsed":bool,"deliveries":[{"heading":str|null,"t":[int,...]}]}]}]}
@@ -35,6 +35,12 @@ Planner: when the plan's `planner` key is set, `session_plan.py --planner-prompt
 shell draws the Planner section from it (LAUNCH in its own element, the fence body alone in the copyable block, the page's own copy button, a nav
 pill). No key when the plan has none, or when the prompt cannot be had (a warning on stderr). `--check` names a missing, different or removed
 Planner block.
+
+Hotfix lane (0.30.0): when the plan's `hotfix` key is set (a `Workspace hotfix` row), `data.hotfix` = {name, launch, prompt} is rendered here from
+`hotfix-prompt.tmpl` (next to this script: LAUNCH line, then one text fence; placeholders SESSION, CWD, BRAIN, MODULE, REPOS) and the page gains ONE
+section `#hotfix` (inside <main>, after the wave sections: a static skeleton that a small inline script fills in from the blob) and a static nav
+pill, so the shell and its marker stay as they are. No `hotfix` key (or null) or a missing template (a warning on stderr) = no key, no markup: the page is the one of 0.29.0.
+`--check` names a missing, different or removed Hotfix block.
 
 Old pages: v1-v6 pages (cards, the v5 blob or the v6 static Planner section) are rebuilt whole and report `shell: rebuilt vA→v7`. A v5-v7 page
 has no cards and is accepted. Project name precedence: --project > `project` in the old JSON > the old
@@ -83,6 +89,7 @@ import sys
 GLYPH = re.compile(r'(✅|⛔|⏸|🔄|☐)')
 DATA_RE = re.compile(r'<script type="application/json" id="prompts-data">(.*?)</script>', re.S)
 MARKER = 'prompts-html'
+HOTFIX_TMPL = 'hotfix-prompt.tmpl'
 HERE = pathlib.Path(__file__).resolve().parent  # the template and the sibling scripts sit next to this one
 
 
@@ -433,13 +440,74 @@ def planner_data(brain, plan, module=None):
         return None
     return {'name': str(plan['planner'].get('name', '')), 'launch': m.group(1)[len('LAUNCH:'):].strip(), 'prompt': m.group(2)}
 
+def hotfix_data(root, plan, module=None):
+    """{name, launch, prompt} of the hotfix lane for a plan with a `hotfix` row, rendered from `hotfix-prompt.tmpl` (same shape as the planner's),
+    else None. A missing or malformed template warns on stderr and gives None."""
+    hf = plan.get('hotfix')
+    if not isinstance(hf, dict) or not hf.get('id'):
+        return None
+    name = str(hf['id'])
+    vals = {'SESSION': name, 'CWD': f"{str(plan.get('root') or '').rstrip('/')}/{name}", 'BRAIN': tilde(pathlib.Path(root).resolve()),
+            'MODULE': f' --module {module}' if module else '', 'REPOS': ', '.join(str(r) for r in hf.get('repos') or []) or 'all repos'}
+    try:
+        text = (HERE / HOTFIX_TMPL).read_text(encoding='utf-8')
+    except OSError:
+        text = ''
+    m = re.match(r'(LAUNCH:[^\n]*)\n+```\w*\n(.*?)\n```\s*\Z', re.sub(r'\{\{(SESSION|CWD|BRAIN|MODULE|REPOS)\}\}', lambda k: vals[k.group(1)], text), re.S)
+    if not m:
+        print(f'prompts-regen: {HOTFIX_TMPL} unavailable next to the script: Hotfix block skipped', file=sys.stderr)
+        return None
+    return {'name': name, 'launch': m.group(1)[len('LAUNCH:'):].strip(), 'prompt': m.group(2)}
 
-def planner_diff(old, now):
-    """Why the Planner block differs between the old blob and the new data, else ''."""
-    before, after = (old or {}).get('planner'), now.get('planner')
+
+def tilde(path):
+    """`path` with the home directory written as ~ (the prompts of the brain do the same)."""
+    home, s = str(pathlib.Path.home()), str(path)
+    return '~' + s[len(home):] if home not in ('', '/') and (s == home or s.startswith(home + '/')) else s
+
+
+def hotfix_section(lang):
+    """The static skeleton of the hotfix block plus the script that draws it from `data.hotfix` (the page's own copy button style)."""
+    ui = {'es': {'h': 'Hotfix', 'standing': 'Prompt permanente', 'copy': 'Copiar', 'copyprompt': 'Copiar prompt', 'copied': 'Copiado ✓',
+                 'manual': 'Selecciona y copia (Cmd+C)'},
+          'en': {'h': 'Hotfix', 'standing': 'Standing prompt', 'copy': 'Copy', 'copyprompt': 'Copy prompt', 'copied': 'Copied ✓',
+                 'manual': 'Select and copy (Cmd+C)'}}[lang if lang in ('es', 'en') else 'es']
+    script = (
+        "document.addEventListener('DOMContentLoaded',()=>{const D=JSON.parse(document.getElementById('prompts-data').textContent),h=D.hotfix,S=" + dump_data(ui) + ";if(!h)return;\n"
+        "const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};\n"
+        "const copy=async(txt,b,l)=>{const done=m=>{b.textContent=m;b.classList.add('done');setTimeout(()=>{b.textContent=l;b.classList.remove('done')},2000)};\n"
+        "try{await navigator.clipboard.writeText(txt);done(S.copied)}catch(e){const ta=el('textarea');ta.style.cssText='position:fixed;opacity:0;left:0;top:0';"
+        "ta.value=txt;document.body.append(ta);ta.select();let ok=false;try{ok=document.execCommand('copy')}catch(_){}ta.remove();"
+        "if(ok)done(S.copied);else{b.textContent=S.manual;setTimeout(()=>{b.textContent=l},3000)}}};\n"
+        "const btn=(txt,l)=>{const b=el('button','copy',l);b.type='button';b.onclick=()=>copy(txt,b,l);return b};\n"
+        "document.getElementById('hf-h').textContent=S.h+' · '+h.name;const body=document.getElementById('hf-body'),lc=el('div','launch'),\n"
+        "dl=el('div','dl'),bar=el('div','pbar'),pre=el('pre'),code=el('code',null,h.prompt);\n"
+        "lc.append(el('span','tid','LAUNCH'),el('code',null,h.launch),btn(h.launch,S.copy));pre.append(code);\n"
+        "bar.append(el('span','h',S.standing),btn(h.prompt,S.copyprompt));dl.append(bar,pre);body.append(lc,dl)})")
+    return ('<section class="sec" id="hotfix" aria-labelledby="hf-h">\n  <div class="sec-h"><h2 id="hf-h"></h2></div>\n  <div id="hf-body"></div>\n</section>\n'
+            f'<script id="hotfix-js">\n{script}\n</script>\n')
+
+
+def add_hotfix(text, lang):
+    """Insert the hotfix section after the last section of <main> (else before </body>) and its pill before the nav's spacer; a page with
+    neither anchor (a bare stand-in template) is returned as it is."""
+    sec = hotfix_section(lang)
+    for anchor in ('</main>', '</body>'):
+        if anchor in text:
+            text = text.replace(anchor, sec + anchor, 1)
+            break
+    else:
+        return text
+    pill = '<a class="pill" id="nav-hotfix" href="#hotfix">Hotfix</a>\n  '
+    return text.replace('<span class="grow">', pill + '<span class="grow">', 1) if '<span class="grow">' in text else text
+
+
+def planner_diff(old, now, key='planner', label='Planner'):
+    """Why the `key` block (Planner, Hotfix) differs between the old blob and the new data, else ''."""
+    before, after = (old or {}).get(key), now.get(key)
     if before == after:
         return ''
-    return 'Planner block ' + ('missing' if not before else 'removed' if not after else 'differs')
+    return label + ' block ' + ('missing' if not before else 'removed' if not after else 'differs')
 
 
 def load_plan(brain, session_json, module=None):
@@ -587,9 +655,13 @@ def main():
     project = args.project or (old_project(old_text) if old_text else None) or brain_project(brain)
     data = build(brain, allow, args.lang, titles_path, old_text, args.closed, plan, project)
     pdata = planner_data(root, plan, args.module)
-    if pdata:
-        data = {**{k: v for k, v in data.items() if k != 'lines'}, 'planner': pdata, 'lines': data['lines']}
+    hdata = hotfix_data(root, plan, args.module)
+    blocks = {k: v for k, v in (('planner', pdata), ('hotfix', hdata)) if v}
+    if blocks:
+        data = {**{k: v for k, v in data.items() if k != 'lines'}, **blocks, 'lines': data['lines']}
     new_text = render(tmpl, data)
+    if hdata:
+        new_text = add_hotfix(new_text, data['lang'])
 
     now_v = shell_version(tmpl, MARKER)
     was_v = shell_version(old_text, MARKER) if old_text else now_v
@@ -604,7 +676,7 @@ def main():
             print(f'  --check: {out} is up to date ({len(allow)} waves)')
             return
         diffing = changed_waves(old_data(old_text), data, allow)
-        why = planner_diff(old_data(old_text), data)
+        why = ' · '.join(x for x in (planner_diff(old_data(old_text), data), planner_diff(old_data(old_text), data, 'hotfix', 'Hotfix')) if x)
         print(f'  --check: {out} is STALE, {len(diffing)}/{len(allow)} waves differ: {diffing} · {shell_line}' + (f' · {why}' if why else ''))
         sys.exit(1)
 

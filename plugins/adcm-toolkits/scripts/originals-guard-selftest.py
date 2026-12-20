@@ -35,15 +35,16 @@ H.Ctx.__init__ = _init_with_plan_dir
 
 SESSIONS = ("| Session | Goal | Repos | Workspace | Preview |\n|---|---|---|---|---|\n| Acme-Dev1 | Build | {repos} | {ws} | — |\n"
             "| Acme-Planner | Planning | — | planner | — |\n")
+HOTFIX_ROW = "| Acme-Hotfix | Hotfixes | all | hotfix | acme-hotfix |\n"
 
 
 class World:
     """<base>/ai/ai-brain (docs) · <base>/projects/{web,api} originals · {Acme-Dev1/web} dev clone · Acme-Planner/ai-brain."""
 
     def __init__(self, c, base="proj", glyph="☐", ws="own", explicit=True, stamp=None, link=True, keep_docs=True,
-                 rootname="projects", rootline=False, repos="web"):
+                 rootname="projects", rootline=False, repos="web", hotfix=False, devs=True):
         self.c, self.P = c, c.path(base)
-        self.rootline, self.repos = rootline, repos
+        self.rootline, self.repos, self.hotfix_row, self.devs = rootline, repos, hotfix, devs
         c.prompt("modo directo")  # R2 off: bulk cases make many calls; O1 does not depend on it (see the direct-mode case)
         self.R, self.docs = os.path.join(self.P, rootname), os.path.join(self.P, "ai", "ai-brain")
         self.web, self.api = os.path.join(self.R, "web"), os.path.join(self.R, "api")
@@ -54,6 +55,14 @@ class World:
         for d in (self.web, self.api, self.devweb):
             os.makedirs(os.path.join(d, ".git"), exist_ok=True)
             open(os.path.join(d, "README.md"), "w").close()
+        self.hotfix, self.hotfixweb = os.path.join(self.R, "Acme-Hotfix"), os.path.join(self.R, "Acme-Hotfix", "web")
+        self.hotfixapi = os.path.join(self.hotfix, "api")
+        if hotfix:
+            for d in (self.hotfixweb, self.hotfixapi):
+                os.makedirs(os.path.join(d, ".git"))
+                open(os.path.join(d, "README.md"), "w").close()
+            if link:
+                os.symlink("../../../ai/ai-brain", os.path.join(self.hotfixweb, "ai-brain"))  # the session's brain link
         if link:
             for d, rel in ((self.web, "../../ai/ai-brain"), (self.api, "../../ai/ai-brain"), (self.devweb, "../../../ai/ai-brain")):
                 os.symlink(rel, os.path.join(d, "ai-brain"))
@@ -72,7 +81,10 @@ class World:
         if explicit:
             if self.rootline:
                 sec5 += "\n> **Root:** %s\n" % os.path.relpath(self.R, self.docs)
-            sec5 += ("\n> **Max sessions:** 2\n\n### Sessions\n\n" + SESSIONS.format(ws=ws, repos=self.repos)
+            table = SESSIONS.format(ws=ws, repos=self.repos)
+            if not self.devs:
+                table = table.replace("| Acme-Dev1 | Build | %s | %s | — |\n" % (self.repos, ws), "")
+            sec5 += ("\n> **Max sessions:** 2\n\n### Sessions\n\n" + table + (HOTFIX_ROW if self.hotfix_row else "")
                      + "\n### Milestones\n\n| Milestone | Title | Exit |\n|---|---|---|\n| H1 | Base | W1 merged |\n")
         s7 = ""
         if stamp:
@@ -695,6 +707,195 @@ def cases():
                      allow_all(c, w.planner, in_planner, subs=(False,)), allow_all(c, plain, unrelated, subs=(False,)),
                      allow_all(c, w.dev, [x for x in in_dev if dev not in x][:20], subs=(True,)))
 
+    @add("hotfix-folder-writable")
+    def _(c):
+        w = World(c, hotfix=True)
+        d = q(w.hotfixweb)
+        cmds = [f"git -C {d} commit -m x", f"git -C {d} checkout -b hotfix/H-001-x", f"git -C {d} push -u origin HEAD", f"echo x > {d}/f", f"rm -rf {d}/build",
+                f"cd {d} && git add -A && git commit -m x", "git commit -m x", "echo x > f"]
+        edits = [allowed(c.tool(t, {"file_path": os.path.join(w.hotfixweb, "src", "a.txt"), "content": "x", "old_string": "a", "new_string": "b"}, sub=s))
+                 for t in ("Write", "Edit") for s in (False, True)]
+        c.cwd = w.hotfixweb
+        return first(*edits, allow_all(c, w.hotfixweb, cmds), allow_all(c, w.hotfix, cmds[:5]))
+
+    @add("originals-denied-from-hotfix")
+    def _(c):
+        w = World(c, hotfix=True)
+        web = q(w.web)
+        cmds = [f"git -C {web} commit -m x", f"cd {web} && git add .", f"echo x > {web}/f", f"rm {web}/f", "git -C ../../web commit -m x", "echo x > ../../web/f"]
+        c.cwd = w.hotfixweb
+        edit = denied(c.tool("Write", {"file_path": os.path.join(w.web, "f"), "content": "x"}), "O1", "`web`")
+        return first(edit, deny_all(c, w.hotfixweb, cmds[:3] + [cmds[4], cmds[5]], "web"), deny_all(c, w.hotfix, cmds[:3], "web"))
+
+    @add("planner-plus-hotfix-only-active")
+    def _(c):
+        w = World(c, hotfix=True, devs=False)
+        cmd = f"git -C {q(w.web)} commit -m x"
+        return first(deny_all(c, w.hotfixweb, [cmd, f"echo x > {q(w.web)}/f"], "web"), allow_all(c, w.hotfixweb, ["git commit -m x"]))
+
+    @add("hotfix-not-legacy")
+    def _(c):
+        w = World(c, hotfix=True)
+        cmd = f"git -C {q(w.web)} commit -m x"
+        got = [deny_all(c, w.devweb, [cmd], "web", subs=(False,)), deny_all(c, w.hotfixweb, [cmd], "web", subs=(False,))]
+        w.docs_write("☐", "main", True)  # a Workspace main dev stays the 0.28 model whatever else the table holds
+        return first(*got, allow_all(c, w.devweb, [cmd], subs=(False,)))
+
+    # Tables of real tool calls: (label, tool, payload). Tool "Bash" payload is the command, any other tool payload is a file path.
+    # Tokens: @H = the hotfix clone (quoted, absolute) · @O = the original `web` (quoted, absolute) · @UP = relative path from the cwd to <root>
+    # ("../.." from the clone, ".." from the session root). Every entry runs from both cwds, as main thread and as sub-agent.
+    HOTFIX_ALLOWED = [
+        ("git fetch", "Bash", "git fetch"),
+        ("git fetch prune", "Bash", "git fetch origin --prune"),
+        ("git switch -c from origin/main", "Bash", "git switch -c hotfix/H-012-total-leaves-out-vat origin/main"),
+        ("git checkout -b", "Bash", "git checkout -b hotfix/H-013-x origin/main"),
+        ("git add -A", "Bash", "git add -A"),
+        ("git add path", "Bash", "git add src/total.ts tests/total.test.ts"),
+        ("git commit -m", "Bash", 'git commit -m "fix(total): include VAT in the total"'),
+        ("git commit -am", "Bash", "git commit -am 'fix: vat'"),
+        ("git commit --amend", "Bash", "git commit --amend --no-edit"),
+        ("git push -u origin", "Bash", "git push -u origin hotfix/H-012-total-leaves-out-vat"),
+        ("git rebase origin/main", "Bash", "git rebase origin/main"),
+        ("git rebase --continue", "Bash", "git rebase --continue"),
+        ("git push --force-with-lease", "Bash", "git push --force-with-lease origin hotfix/H-012-total-leaves-out-vat"),
+        ("git stash", "Bash", "git stash"),
+        ("git stash pop", "Bash", "git stash pop"),
+        ("git restore file", "Bash", "git restore src/total.ts"),
+        ("git restore --staged", "Bash", "git restore --staged ."),
+        ("git status + diff + log", "Bash", "git status --short && git diff && git log --oneline -5"),
+        ("git -C clone commit", "Bash", 'git -C @H commit -m "fix: vat"'),
+        ("git -C clone add", "Bash", "git -C @H add -A"),
+        ("git -C clone push", "Bash", "git -C @H push -u origin HEAD"),
+        ("git -C clone fetch", "Bash", "git -C @H fetch origin"),
+        ("npm test", "Bash", "npm test"),
+        ("npm run build", "Bash", "npm run build"),
+        ("pnpm install", "Bash", "pnpm install --frozen-lockfile"),
+        ("pnpm test filter", "Bash", "pnpm test -- --run total"),
+        ("yarn install", "Bash", "yarn install"),
+        ("pytest -q", "Bash", "pytest -q tests/test_total.py"),
+        ("python3 -m pytest", "Bash", "python3 -m pytest -x -q"),
+        ("python3 -m pip install", "Bash", "python3 -m pip install -r requirements.txt"),
+        ("make test", "Bash", "make test"),
+        ("make build", "Bash", "make build"),
+        ("echo > file", "Bash", "echo 'export const VAT = 0.16' > src/vat.ts"),
+        ("echo >> file", "Bash", "echo 'more' >> CHANGELOG.md"),
+        ("redirect abs path", "Bash", "echo x > @H/src/vat.ts"),
+        ("printf > file", "Bash", "printf '%s\\n' one two > notes.txt"),
+        ("sed -i", "Bash", "sed -i 's/0.15/0.16/' src/vat.ts"),
+        ("sed -i abs path", "Bash", "sed -i.bak 's/a/b/' @H/src/vat.ts"),
+        ("mkdir -p", "Bash", "mkdir -p src/lib/tax"),
+        ("rm file in clone", "Bash", "rm src/old-total.ts"),
+        ("rm -rf build dir", "Bash", "rm -rf dist"),
+        ("rm abs path in clone", "Bash", "rm @H/src/old-total.ts"),
+        ("cp inside clone", "Bash", "cp src/total.ts src/total.bak"),
+        ("mv inside clone", "Bash", "mv src/total.ts src/totals.ts"),
+        ("touch", "Bash", "touch src/new.ts"),
+        ("gh pr create", "Bash", "gh pr create --fill --title 'H-012: total leaves out VAT' --base main"),
+        ("glab mr create", "Bash", "glab mr create --fill --target-branch main --title 'H-012: total leaves out VAT'"),
+        ("hotfix-log take", "Bash", "hotfix-log take H-012 --repos web"),
+        ("hotfix-log review", "Bash", "hotfix-log review H-012 --mr 'web!87'"),
+        ("cross-repo cd ../api commit", "Bash", 'cd ../api && git commit -m "fix: vat in api"', "web"),
+        ("cross-repo git -C ../api", "Bash", "git -C ../api commit -am 'fix: vat'", "web"),
+        ("cross-repo cd api commit", "Bash", 'cd api && git commit -m "fix: vat in api"', "root"),
+        ("cross-repo abs api clone add", "Bash", "git -C @HA add -A && git -C @HA commit -m x"),
+        ("cross-repo write in api clone", "Bash", "echo x > @HA/src/vat.ts"),
+        ("cross-repo Write in api clone", "Write", "@HA/src/vat.ts"),
+        ("brain handoff via abs brain path", "Bash", "echo '# handoff H-012' > @B/handoffs/h-012.md"),
+        ("brain handoff via brain link", "Bash", "echo '# handoff H-012' > @H/ai-brain/handoffs/h-012.md"),
+        ("brain Write via brain link", "Write", "@H/ai-brain/handoffs/h-012.md"),
+        ("source session env and dev", "Bash", "source ../.session-env && npm run dev", "web"),
+        ("docker compose session project", "Bash", 'docker compose -p "$SESSION_PROJECT_ID" up -d'),
+        ("git pull --rebase", "Bash", "git pull --rebase"),
+        ("git branch -D", "Bash", "git branch -D hotfix/H-011-x"),
+        ("gh pr view", "Bash", "gh pr view 12"),
+        ("glab mr view", "Bash", "glab mr view 12"),
+        ("screenshot evidence in clone", "Bash", "echo x > evidence/H-012-before.png"),
+        ("Write screenshot evidence", "Write", "@H/evidence/H-012-after.png"),
+        ("python3 launcher hotfix-log", "Bash", "python3 ~/.claude/bin/hotfix-log take H-012"),
+        ("chain &&", "Bash", "git fetch && git switch -c hotfix/H-014-x origin/main && npm test"),
+        ("cd sub/dir && first", "Bash", "cd src/lib && npm test && git add -A"),
+        ("cd sub/dir && write", "Bash", "cd src/lib && echo x > out.txt"),
+        ("env prefix", "Bash", "CI=1 NODE_ENV=test npm test"),
+        ("env prefix git", "Bash", "GIT_AUTHOR_NAME=Acme git commit -m x"),
+        ("quoted path with spaces", "Bash", 'echo x > "docs/release notes/a b.md"'),
+        ("quoted abs path with spaces", "Bash", 'cp "@H/docs/a b.md" "@H/docs/c d.md"'),
+        ("mkdir quoted spaces", "Bash", 'mkdir -p "docs/release notes"'),
+        ("pipe to tee in clone", "Bash", "npm test 2>&1 | tee test.log"),
+        ("Write abs path", "Write", "@H/src/total.ts"),
+        ("Edit abs path", "Edit", "@H/src/total.ts"),
+        ("Write relative path", "Write", "src/total.ts"),
+        ("Edit relative path", "Edit", "src/total.ts"),
+        ("Write new test file", "Write", "@H/tests/total.test.ts"),
+        ("MultiEdit abs path", "MultiEdit", "@H/src/total.ts"),
+    ]
+    HOTFIX_DENIED = [
+        ("redirect abs path into original", "Bash", "echo x > @O/src/total.ts"),
+        ("redirect append into original", "Bash", "echo x >> @O/CHANGELOG.md"),
+        ("redirect ../../repo", "Bash", "echo x > @UP/web/src/total.ts"),
+        ("git -C original commit", "Bash", "git -C @O commit -m x"),
+        ("git -C original add", "Bash", "git -C @O add -A"),
+        ("git -C ../../repo commit", "Bash", "git -C @UP/web commit -m x"),
+        ("cd original && git add", "Bash", "cd @O && git add -A"),
+        ("cd original && git commit", "Bash", "cd @O && git add -A && git commit -m x"),
+        ("cd ../../repo && git add", "Bash", "cd @UP/web && git add ."),
+        ("rm in original", "Bash", "rm @O/src/total.ts"),
+        ("cp from clone into original", "Bash", "cp @H/src/total.ts @O/src/total.ts"),
+        ("cp relative into original", "Bash", "cp src/total.ts @UP/web/src/total.ts"),
+        ("mv into original", "Bash", "mv @H/src/total.ts @O/src/total.ts"),
+        ("sed -i on original", "Bash", "sed -i 's/a/b/' @O/src/total.ts"),
+        ("sed -i ../../repo", "Bash", "sed -i 's/a/b/' @UP/web/src/total.ts"),
+        ("mkdir in original", "Bash", "mkdir -p @O/src/new"),
+        ("tee into original", "Bash", "echo x | tee @O/f"),
+        ("tee -a into original", "Bash", "npm test 2>&1 | tee -a @O/test.log"),
+        ("ln -s link inside original", "Bash", "ln -s @H/src/total.ts @O/total-link.ts"),
+        ("git -C original checkout -b", "Bash", "git -C @O checkout -b x"),
+        ("git -C original pull", "Bash", "git -C @O pull"),
+        ("Write original abs", "Write", "@O/src/total.ts"),
+        ("Edit original abs", "Edit", "@O/src/total.ts"),
+        ("Write original README", "Write", "@O/README.md"),
+        ("Edit via ../../repo", "Edit", "@UP/web/src/total.ts"),
+    ]
+
+    def table_problems(c, cwd, rows, up, verdict, label):
+        """First wrong row as `[label] command -> guard's verdict`, from `cwd`, main thread and sub-agent."""
+        w = c.world
+        for lab, tool, payload, *only in rows:
+            if only and only[0] != ("web" if cwd == w.hotfixweb else "root"):  # a row with a 4th field runs from that cwd only
+                continue
+            for sub in (False, True):
+                fix = q if tool == "Bash" else str
+                text = payload.replace("@HA", fix(w.hotfixapi)).replace("@H", fix(w.hotfixweb)).replace("@O", fix(w.web)).replace("@B", fix(w.docs))
+                text = text.replace("@UP", up)
+                c.cwd = cwd
+                if tool == "Bash":
+                    out = c.bash(text, sub=sub)
+                else:
+                    path = text if os.path.isabs(text) else os.path.join(cwd, text)
+                    out = c.tool(tool, {"file_path": text if os.path.isabs(text) else path, "content": "x", "old_string": "a", "new_string": "b", "edits": []}, sub=sub)
+                bad = verdict(out)
+                if bad:
+                    return f"[{label}: {lab}] cwd={os.path.basename(cwd)} sub={sub} {tool}: {text!r} -> {bad}"
+        return None
+
+    @add("hotfix-folder-real-commands")
+    def _(c):
+        w = c.world = World(c, hotfix=True)
+        if len(HOTFIX_ALLOWED) < 50:
+            return f"corpus too small: {len(HOTFIX_ALLOWED)}"
+        return first(table_problems(c, w.hotfixweb, HOTFIX_ALLOWED, "../..", allowed, "allowed"),
+                     table_problems(c, w.hotfix, HOTFIX_ALLOWED, "..", allowed, "allowed"))
+
+    @add("hotfix-session-originals-denied-real-commands")
+    def _(c):
+        w = c.world = World(c, hotfix=True)
+        if len(HOTFIX_DENIED) < 12:
+            return f"corpus too small: {len(HOTFIX_DENIED)}"
+
+        def o1(out):
+            return denied(out, "O1", "web")
+        return first(table_problems(c, w.hotfixweb, HOTFIX_DENIED, "../..", o1, "denied"),
+                     table_problems(c, w.hotfix, HOTFIX_DENIED, "..", o1, "denied"))
+
     return out
 
 
@@ -748,6 +949,60 @@ MUTANTS = [
     ("cd_not_followed", 'for argv, here in (commands(cmd, cwd) if tool == "Bash" else []):', 'for argv, here in ([(a, cwd) for a, _ in commands(cmd, cwd)] if tool == "Bash" else []):'),
 ]
 
+# First case that kills each mutant (measured with every case run per mutant). Mutation runs it first and stops there, so a
+# mutant costs one case instead of every case before its killer; a stale name falls back to the full order, so nothing is
+# skipped. The two hotfix tables kill no mutant first: the guard's O1 code is exercised by the earlier cases, the tables
+# pin real commands and run at full size (every entry, both cwds, both threads) in the plain run and in this fallback.
+KILLER = {
+    "sub_agents_skipped": "o1_edit_tools_in_original",
+    "legacy_ignored": "o1_inactive_legacy_workspace_main",
+    "implicit_ignored": "o1_unreadable_plan_dir_and_oversize_command_fail_open",
+    "root_stamp_ignored": "o1_inactive_while_a_started_wave_is_stamped_at_the_root",
+    "brain_not_exempt": "o1_brain_folder_inside_an_original_stays_writable",
+    "pull_always_allowed": "o1_git_writes_denied_in_original",
+    "pull_always_denied": "o1_git_reads_allowed_in_original",
+    "pull_any_branch": "o1_git_reads_are_an_allowlist_unknown_subcommands_denied",
+    "pull_origin_head_ignored": "o1_fetch_and_pull_in_a_real_clone_by_refspec",
+    "fetch_local_destination_allowed": "o1_fetch_and_pull_in_a_real_clone_by_refspec",
+    "fetch_update_head_ok_allowed": "o1_unreadable_plan_dir_and_oversize_command_fail_open",
+    "unknown_git_subcommand_allowed": "o1_git_writes_denied_in_original",
+    "git_help_denied": "o1_git_reads_are_an_allowlist_unknown_subcommands_denied",
+    "git_config_set_allowed": "o1_git_reads_are_an_allowlist_unknown_subcommands_denied",
+    "git_remote_add_allowed": "o1_git_reads_are_an_allowlist_unknown_subcommands_denied",
+    "git_output_file_ignored": "o1_git_reads_are_an_allowlist_unknown_subcommands_denied",
+    "push_to_a_path_ignored": "o1_git_writing_outputs_and_a_push_to_the_path_of_an_original",
+    "dry_run_ignored": "o1_git_reads_allowed_in_original",
+    "sed_perl_any_i": "o1_sed_and_perl_in_place_only_with_a_real_switch",
+    "sed_in_place_ignored": "o1_shell_writes_denied",
+    "find_exec_ignored": "o1_find_exec_xargs_patch_tar_unzip_curl_wget_write_to_an_original",
+    "xargs_roots_ignored": "o1_find_exec_xargs_patch_tar_unzip_curl_wget_write_to_an_original",
+    "unpack_ignored": "o1_find_exec_xargs_patch_tar_unzip_curl_wget_write_to_an_original",
+    "download_ignored": "o1_find_exec_xargs_patch_tar_unzip_curl_wget_write_to_an_original",
+    "shell_heredoc_body_dropped": "o1_find_exec_xargs_patch_tar_unzip_curl_wget_write_to_an_original",
+    "quoted_heredoc_marker_counts": "o1_a_heredoc_marker_inside_quotes_is_text_not_a_heredoc",
+    "folder_stamp_not_root": "o1_inactive_while_a_started_wave_is_stamped_at_the_folder_of_the_repos",
+    "cd_and_C_not_search_starts": "o1_relative_cd_and_C_from_above_the_project",
+    "non_string_file_path_judged": "o1_edit_tools_with_a_file_path_that_is_not_a_string_behave_as_before",
+    "cache_ignores_execute": "o1_unreadable_plan_dir_and_oversize_command_fail_open",
+    "heredoc_bodies_parsed": "o1_heredocs_only_mention_paths",
+    "git_C_ignored": "o1_git_reads_allowed_in_original",
+    "cp_reads_denied": "o1_shell_reads_allowed",
+    "realpath_skipped": "o1_symlinked_paths",
+    "errors_not_swallowed": "o1_no_session_plan_module_fails_open_and_silent",
+    "stash_list_denied": "o1_git_reads_allowed_in_original",
+    "branch_listing_denied": "o1_git_reads_allowed_in_original",
+    "redirects_ignored": "o1_shell_writes_denied",
+    "gitdir_ignored": "o1_git_targets_by_cwd_cd_C_gitdir_worktree",
+    "root_line_ignored": "o1_custom_root_name_found_through_the_brain_link",
+    "scan_off": "o1_custom_root_name_found_through_the_brain_link",
+    "named_repos_ignored": "o1_named_repo_without_link_is_protected",
+    "all_ignored": "o1_every_clone_named_when_a_dev_has_all",
+    "subshell_leaks": "o1_subshell_cd_does_not_leak",
+    "entry_through_link": "o1_entries_are_judged_by_their_parent_folder",
+    "ln_dest_through": "o1_entries_are_judged_by_their_parent_folder",
+    "cd_not_followed": "o1_git_targets_by_cwd_cd_C_gitdir_worktree",
+}
+
 
 def mutate(source, old, new):
     if source.count(old) != 1:
@@ -770,7 +1025,8 @@ def mutation_run(cases_, guard, only):
                 continue
             with open(path, "w", encoding="utf-8") as fh:
                 fh.write(text)
-            failed, _ = H.run_cases(cases_, path, only, quiet=True)
+            hit = [c for c in cases_ if c[0] == KILLER.get(name)]
+            failed, _ = H.run_cases(hit + [c for c in cases_ if c not in hit], path, only, quiet=True)
             print(f"KILLED {name}" if failed else f"SURVIVED {name}")
             survivors += 0 if failed else 1
     finally:

@@ -105,7 +105,7 @@ import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, wait
 
-__version__ = "0.29.0"
+__version__ = "0.30.0"
 
 KNOWN = "✅⛔⏸🔄☐🔀🔬"  # keep in sync with plans-regen.py GL ('✅⛔⏸🔄☐'), which this set extends
 GLYPH_ORDER = KNOWN[0] + KNOWN[3] + KNOWN[1:3] + KNOWN[4:]  # display order: done, doing, blocked, paused, ...
@@ -144,7 +144,7 @@ EMPTY_WORDS = frozenset("none ninguno ninguna nada n/a na nothing right now for 
 NOT_A_WAVE = re.compile(r"(?:sub)?totals?|suma|legend|leyenda", re.I)
 PLACEHOLDER = re.compile(r"\{[^{}\n]+\}|<[^>\n]*>")  # {{x}}, {x} and <x> template placeholders
 HR = re.compile(r"\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
-MUST = re.compile(r"(?:PLANNER|STATUS|git|WAVES|NEXT|LAST LOG|PHASE|PLAN-AUDIT|STALE|PENDING-HUMAN|MRS:|ARTIFACTS|DIGEST:)")
+MUST = re.compile(r"(?:PLANNER|STATUS|git|WAVES|NEXT|LAST LOG|PHASE|PLAN-AUDIT|STALE|PENDING-HUMAN|MRS:|ARTIFACTS|DIGEST:|Hotfix:|HOTFIX|ALERT hotfixes|ALERT session plan)")
 MAIN_TRIPLE = re.compile(r"(?:\b([a-e])\s+)?(\d+)\s*Bash\s*·\s*(\d+)\s*(?:Read|Lect\w*)\s*·\s*(\d+)\s*compact\w*", re.I)
 HAND_NAME = re.compile(r"^(.+)-(\d{2,})-([a-e])\.md$")
 PROTOCOL = re.compile(r">\s*\*\*Protocol:\*\*\s*adcm-toolkits\s+(\d+)\.(\d+)(?:\.(\d+))?")
@@ -820,15 +820,15 @@ def audit_withholds(pa, wave):
     return bool(pa) and (pa['state'] in ('blocked', 'missing') or (pa['state'] == 'stale' and wave in pa['stale']))
 
 
-def plan_json(brain, module):
+def plan_json(brain, module, errors_ok=False):
     """Raw `session_plan.py --json` (sibling script, 15 s) of any plan, else None: a missing sibling, a timeout, a non-zero exit
-    or bad JSON."""
+    (`errors_ok`: the exit of a plan with errors, 1, is read too) or bad JSON."""
     script = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'session_plan.py')
     if not os.path.isfile(script):
         return None
     rc, out, _ = run([sys.executable, script, '--brain', brain] + (['--module', module] if module else []) + ['--json'],
                      timeout=15)
-    if rc != 0:
+    if rc != 0 and not (errors_ok and rc == 1):
         return None
     try:
         return json.loads(out)
@@ -836,14 +836,16 @@ def plan_json(brain, module):
         return None
 
 
-def session_plan(brain, module, implicit_ok=False):
+def session_plan(brain, module, implicit_ok=False, errors_ok=False):
     """Normalised `plan_json` of an explicit plan, else None: a missing sibling, a timeout, a non-zero exit, bad JSON or
-    `implicit: true` all leave the single-session digest untouched (`implicit_ok`: the devs panel keeps the implicit one)."""
-    j = plan_json(brain, module)
+    `implicit: true` all leave the single-session digest untouched (`implicit_ok`: the devs panel keeps the implicit one;
+    `errors_ok`: a plan with errors is returned too, its first one in `plan['errors']`)."""
+    j = plan_json(brain, module, errors_ok)
     if j is None:
         return None
     try:
-        if (j.get('implicit') and not implicit_ok) or j.get('errors') or not j['sessions']:
+        lane = isinstance(j.get('hotfix'), dict) and bool(j['hotfix'].get('id'))  # planner + hotfix with no dev is a plan (R1)
+        if (j.get('implicit') and not implicit_ok) or (j.get('errors') and not errors_ok) or not (j['sessions'] or lane):
             return None
         ids = [str(x['id']) for x in j['sessions']]
         waves = [{'id': str(w['id']), 'session': str(w['session']), 'status': str(w['status']), 'ready': bool(w['ready']),
@@ -856,9 +858,12 @@ def session_plan(brain, module, implicit_ok=False):
             'ready': [w['id'] for w in waves if w['ready']],
             'waiting': {w['id']: [u for u in w['waits'] if u not in done] for w in waves if w['status'] == '☐'},
             'root': j.get('root') if isinstance(j.get('root'), str) else None,
+            'hotfix': {'id': tidy(str(j['hotfix']['id'])), 'repos': [tidy(str(r)) for r in j['hotfix'].get('repos') or []]}
+            if isinstance(j.get('hotfix'), dict) and j['hotfix'].get('id') else None,  # the 0.30 lane: one session, no waves
             'planner': tidy(str(j['planner']['name'])) if isinstance(j.get('planner'), dict) and j['planner'].get('name') else None,
             'planner_cwd': j['planner'].get('cwd') if isinstance(j.get('planner'), dict) and j['planner'].get('folder') else None,  # session model only
-            'warnings': [tidy(str(x)) for x in j.get('warnings') or [] if str(x).startswith('PLAN line out of date')]}
+            'warnings': [tidy(str(x)) for x in j.get('warnings') or [] if str(x).startswith('PLAN line out of date')],
+            'errors': [tidy(str(x)) for x in j.get('errors') or []]}
 
 
 def session_scope(plan, arg):
@@ -901,6 +906,149 @@ def scope_of(plan, arg):
         if part == 'projects' and parts[i + 1] in ids:
             return [parts[i + 1]], False, None
     return list(ids), False, None
+
+
+def hotfix_here(plan, arg):
+    """True when --session names the hotfix session, or the cwd sits in its folder (`<root>/<Hotfix>/...`, or the legacy `.../projects/<Hotfix>/...`)."""
+    hf = plan.get('hotfix')
+    if not hf:
+        return False
+    if arg:
+        return arg == hf['id']
+    try:
+        cwd = os.getcwd()
+    except OSError:
+        return False
+    if plan.get('root'):
+        try:
+            rel = os.path.relpath(os.path.realpath(cwd), os.path.realpath(os.path.expanduser(plan['root'])))
+        except ValueError:  # another drive
+            rel = os.pardir
+        if re.split(r'[\\/]+', rel)[0] == hf['id']:
+            return True
+    parts = re.split(r'[\\/]+', cwd)
+    return any(part == 'projects' and parts[i + 1] == hf['id'] for i, part in enumerate(parts[:-1]))
+
+
+HF_OPEN = (('pending', '☐', 'pending'), ('in_progress', '🔄', 'in progress'), ('in_review', '👀', 'in review'), ('planner', '➡', 'to planner'))
+HF_ROWS = 15  # open findings listed inside the hotfix folder
+HF_IDS = 6    # ids named in the planner's queue line
+
+
+def hotfix_log(brain, module=None):
+    """The hotfix log of the brain, read lazily (hotfix_log imports this module), at the documents root hotfix_log.doc_root names for
+    `brain[/module]`: {'state': 'none'|'ok'|'unreadable'|'unavailable'|'refused', ...}."""
+    try:
+        import hotfix_log as hl
+    except ModuleNotFoundError:  # the file is not beside the script: the rest of the digest stays
+        return {'state': 'unavailable', 'why': 'hotfix_log.py not beside the script'}
+    except ImportError as e:  # it is, but its session_plan.py is an older copy (no hotfix lane): its own words say which
+        return {'state': 'unavailable', 'why': clip(hf_clean(str(e)).replace('hotfix-log: ', '', 1), 140)}
+    except (Exception, SystemExit):  # caught mid-edit
+        return {'state': 'unavailable', 'why': 'hotfix_log.py not beside the script'}
+    try:
+        log = hl.read_log(hl.doc_root(os.path.join(brain, module) if module else brain)[0])
+    except hl.Refuse as e:
+        return {'state': 'refused', 'why': clip(hf_clean(str(e)), 160)}
+    except hl.LogError as e:
+        return {'state': 'unreadable', 'line': e.line}
+    except (OSError, ValueError):
+        return {'state': 'unreadable', 'line': None}
+    if log is None:
+        return {'state': 'none'}
+    return {'state': 'ok', 'counts': {k: log['counts'].get(k, 0) for k, _, _ in HF_OPEN}, 'rows': log['rows']}
+
+
+def hotfix_findings(h):
+    """`2 pending · 1 in progress · ...` (zero counts, closed and discarded left out), or why there is none."""
+    if h['state'] != 'ok':
+        return {'none': 'none yet', 'unreadable': 'unreadable', 'unavailable': 'unavailable', 'refused': 'unavailable'}[h['state']]
+    return ' · '.join('%d %s' % (h['counts'][k], w) for k, _, w in HF_OPEN if h['counts'][k]) or 'none open'
+
+
+BIDI = re.compile('[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]')  # direction marks: out of anything read from the hotfix log
+
+
+def hf_clean(x):
+    """One cell of the hotfix log made printable: `tidy()` plus no direction marks (tidy itself keeps its 0.29 policy for documents)."""
+    return tidy(BIDI.sub('', str(x)))
+
+
+def hotfix_alert(h):
+    if h['state'] == 'refused':
+        return 'ALERT hotfixes.md: ' + h['why']
+    return 'ALERT hotfixes.md unreadable' + (' (line %d)' % h['line'] if h.get('line') else '') if h['state'] == 'unreadable' else None
+
+
+def hotfix_view(plan, brain, view, module=None):
+    """R['hotfix'] for the planner (`root`) or the hotfix folder (`folder`): the log's counts, the open rows (oldest first, HF_ROWS at
+    most) and the ➡ rows that have no wave yet."""
+    h = hotfix_log(brain, module)
+    out = {'session': plan['hotfix']['id'], 'view': view, 'state': h['state'], 'findings': hotfix_findings(h), 'alert': hotfix_alert(h),
+           'why': h.get('why'), 'plan_error': (plan.get('errors') or [None])[0], 'counts': h.get('counts'), 'open': [], 'open_total': 0, 'to_planner_no_wave': [],
+           'folder_missing': view == 'root' and bool(plan.get('root')) and not os.path.isdir(
+               os.path.join(os.path.expanduser(plan['root']), plan['hotfix']['id']))}
+    if h['state'] == 'ok':
+        keys = {k for k, _, _ in HF_OPEN}
+        rows = sorted((r for r in h['rows'] if r['state'] in keys), key=lambda r: (r['date'] or '', r['id']))
+        out['open_total'] = len(rows)
+        out['to_planner_no_wave'] = [hf_clean(r['id']) for r in h['rows'] if r['state'] == 'planner' and not r['wave']]
+        out['open'] = [{'id': hf_clean(r['id']), 'state': r['state'], 'finding': hf_clean(r['finding']), 'repos': [hf_clean(x) for x in r['repos']],
+                        'branch': hf_clean(r['branch']), 'mrs': [hf_clean(x) for x in r['mrs']], 'wave': hf_clean(r['wave'])}
+                       for r in rows[:HF_ROWS]]
+    return out
+
+
+def stray_folder(plan, arg):
+    """The name of the session-like folder the cwd sits in (`<root>/<Name>/...`: no .git of its own, clones inside) when the plan names
+    no such session, planner or hotfix: a hotfix folder that was left behind by a rename of the session, else None."""
+    if arg or not plan.get('root'):
+        return None
+    try:
+        root = os.path.realpath(os.path.expanduser(plan['root']))
+        rel = os.path.relpath(os.path.realpath(os.getcwd()), root)
+    except (OSError, ValueError):
+        return None
+    head = re.split(r'[\\/]+', rel)[0]
+    top = os.path.join(root, head)
+    if head in (os.curdir, os.pardir) or head in plan['ids'] + [plan.get('planner'), plan['hotfix']['id']] or not os.path.isdir(top) \
+            or os.path.exists(os.path.join(top, '.git')):
+        return None
+    try:
+        return head if any(os.path.exists(os.path.join(top, n, '.git')) for n in os.listdir(top)) else None
+    except OSError:
+        return None
+
+
+def hotfix_lines(R, trim):
+    """The hotfix lines of the planner's digest (`Hotfix: ...`, its queue) or of the hotfix folder's (header, open rows)."""
+    h = R.get('hotfix')
+    if not h:
+        return []
+    if h['view'] == 'stray':
+        return ['HOTFIX folder %s is not a session of the plan (hotfix session: %s): rename the folder or the plan row' % (h['folder'], h['session'])]
+    out = [h['alert']] if h['alert'] else []
+    if h['view'] == 'folder' and h.get('plan_error'):  # session-plan --check fails but still names this session: its view stays, with the reason
+        out.append('ALERT session plan: ' + h['plan_error'])
+    if h['view'] == 'root':
+        if h['state'] == 'unavailable':
+            out.append('Hotfix: log unavailable (%s)' % h['why'])
+        elif not h['alert']:
+            out.append('Hotfix: ' + h['findings'] + (' · folder %s not created' % h['session'] if h['folder_missing'] else ''))
+        q = h['to_planner_no_wave']
+        if q and trim < 5:
+            out.append('  to planner, no wave yet: ' + ', '.join(q[:HF_IDS]) + (' +%d more' % (len(q) - HF_IDS) if len(q) > HF_IDS else ''))
+        return out
+    out.append('HOTFIX [%s] findings: %s' % (h['session'], h['findings']))
+    glyph = {k: (g, w) for k, g, w in HF_OPEN}
+    keep = HF_ROWS if trim < 5 else 8 if trim < 6 else 3
+    for r in h['open'][:keep]:
+        g, w = glyph[r['state']]
+        where = ', '.join(r['mrs']) if r['mrs'] else ', '.join(r['repos'])
+        out.append('  %s %s %s · %s%s' % (r['id'], g, w, where + ' · ' if where else '', clip(r['finding'], 70)))
+    if h['open_total'] > min(keep, len(h['open'])):
+        out.append('  +%d more open' % (h['open_total'] - min(keep, len(h['open']))))
+    return out
 
 
 def lane_view(R, px):
@@ -1164,8 +1312,8 @@ def waves_lines(R, trim):
             out.append(s)
         if len(group) > keep:
             out.append('  %s +%d more' % (glyph, len(group) - keep))
-    if R.get('_planner') and R['_scope'] == []:
-        return out  # the 0.28 planner owns no wave: no ready line
+    if (R.get('_planner') or R.get('_hotfix')) and R['_scope'] == []:
+        return out  # the 0.28 planner and the hotfix session own no wave: no ready line
     sr = R.get('_scope_ready')  # session lanes: the waves session-plan marks ready, within the scope
     ready = R['ready'] if sr is None else sr
     if ready:
@@ -1228,6 +1376,7 @@ def phase_lines(R, trim=0):
     if R.get('planner'):
         pl = R['planner']
         out.append('PLANNER [%s]: %d plan changes · last %s' % (pl['name'], pl['changes'], pl['last'] or '—'))
+    out += hotfix_lines(R, trim)
     for e in R['phases'] if R.get('phases') is not None else [{'session': None, 'h': R['handoffs'], 'ph': R['phase']}]:
         h, ph, tag = e['h'], e['ph'], '[%s] ' % e['session'] if e['session'] else ''
         if ph:
@@ -1313,6 +1462,8 @@ def render(R, width, cap):
 MR_TIMEOUT = 6  # seconds, in total, for every MR lookup of the panel together
 MR_CMD = {'gh': lambda br: ['gh', 'pr', 'list', '--head', br, '--state', 'all', '--limit', '30', '--json', 'number,state,isCrossRepository'],
           'glab': lambda br: ['glab', 'mr', 'list', '--source-branch', br, '--all', '--per-page', '1', '--output', 'json']}
+MR_VIEW = {'gh': lambda n: ['gh', 'pr', 'view', str(n), '--json', 'number,state'],  # one MR by number (hotfix_log sync)
+           'glab': lambda n: ['glab', 'mr', 'view', str(n), '--output', 'json']}
 MR_STATE = {'open': 'open', 'opened': 'open', 'merged': 'merged', 'closed': 'closed', 'locked': 'closed'}
 
 
@@ -1449,9 +1600,10 @@ def original_info(st, now):
     return out
 
 
-def mr_lookup(path, branch, forge):
-    """('ok', (number, state) | None) or ('skip', reason): one forge CLI call for one branch, killed (whole process group) at the timeout."""
-    cmd = MR_CMD[forge](branch)
+def mr_lookup(path, branch, forge, number=None):
+    """('ok', (number, state) | None) or ('skip', reason): one forge CLI call for one branch (or, with `number`, for that one MR), killed
+    (whole process group) at the timeout."""
+    cmd = MR_VIEW[forge](number) if number else MR_CMD[forge](branch)
     try:
         p = subprocess.Popen(cmd, cwd=path, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, stdin=subprocess.DEVNULL,
                              env=dict(os.environ, GH_PROMPT_DISABLED='1', NO_COLOR='1'), start_new_session=True)
@@ -1474,7 +1626,8 @@ def mr_lookup(path, branch, forge):
             'offline' if re.search(r'dial|resolve|network|connect|offline|unreachable', low) else 'exit %d' % p.returncode
         return 'skip', '%s: %s' % (forge, why)
     try:
-        items = [it for it in json.loads(out or '[]') if not (forge == 'gh' and it.get('isCrossRepository'))]  # MUTATION-KEY: fork-prs
+        data = json.loads(out or '[]')
+        items = [it for it in ([data] if isinstance(data, dict) else data) if not (forge == 'gh' and it.get('isCrossRepository'))]  # MUTATION-KEY: fork-prs
         if not items:
             return 'ok', None
         it = items[0]
@@ -1559,7 +1712,7 @@ def devs_panel(args, brain, module, R):
     """The `--devs` text and data: (lines, data, exit code). Read-only: local refs only, no fetch, no file written."""
     j = plan_json(brain, module)
     data = {'version': __version__, 'status': R['status'], 'missing': list(R['missing']), 'devs': [], 'originals': [], 'alerts': []}
-    if not isinstance(j, dict) or j.get('errors') or not j.get('sessions'):
+    if not isinstance(j, dict) or j.get('errors') or not (j.get('sessions') or (isinstance(j.get('hotfix'), dict) and j['hotfix'].get('id'))):
         why = clip(tidy(str(j['errors'][0])), 100) if isinstance(j, dict) and j.get('errors') else \
             'no session plan: session_plan.py missing, failing or without sessions'
         return ['DEVS unavailable (%s)' % why, 'DIGEST: partial(devs)'], data, 1
@@ -1572,7 +1725,8 @@ def devs_panel(args, brain, module, R):
     root = os.path.abspath(os.path.expanduser(j.get('root') or ''))
     proot = os.path.realpath(os.path.expanduser(j.get('project_root') or ''))
     ids = [str(s['id']) for s in j['sessions']]
-    skip = ids + ([j['planner']['name']] if isinstance(j.get('planner'), dict) and j['planner'].get('name') else [])
+    hf = j['hotfix'] if isinstance(j.get('hotfix'), dict) and j['hotfix'].get('id') else None  # the 0.30 lane; devs stay devs only
+    skip = ids + ([j['planner']['name']] if isinstance(j.get('planner'), dict) and j['planner'].get('name') else []) + ([str(hf['id'])] if hf else [])
     folders = [os.path.realpath(os.path.join(root, n)) + os.sep for n in skip]
     originals = [r for r in sp.clones_under(root, skip) if not os.path.realpath(os.path.join(root, r)).startswith(tuple(folders))]
     devs, used = [], {}  # per dev: (id, folder|None when not created, [(repo, path)], legacy); original -> devs that work in it
@@ -1584,16 +1738,21 @@ def devs_panel(args, brain, module, R):
         devs.append((str(s['id']), base if legacy or os.path.isdir(folder) else None, [(r, os.path.join(base, r)) for r in repos], legacy))
         for r in repos if legacy else []:
             used.setdefault(r, []).append(str(s['id']))
+    hfolder = os.path.join(root, str(hf['id'])) if hf else None
+    hrepos = [(str(r), os.path.join(hfolder, str(r))) for r in hf.get('repos') or []] if hf and os.path.isdir(hfolder) else []
     opaths = {os.path.join(root, r): r for r in originals}
-    paths = list(dict.fromkeys([p for _, b, rs, _ in devs if b for _, p in rs] + list(opaths)))
+    paths = list(dict.fromkeys([p for _, b, rs, _ in devs if b for _, p in rs] + [p for _, p in hrepos] + list(opaths)))
     states, mrs, skipped = {}, {}, []
     if not args.no_git:
         with ThreadPoolExecutor(max_workers=8) as ex:
             states = dict(zip(paths, ex.map(lambda p: dev_or_original_state(p, p in opaths, sw), paths)))
-        mrs = fetch_mrs(states, [p for _, b, rs, _ in devs if b for _, p in rs])
+        mrs = fetch_mrs(states, [p for _, b, rs, _ in devs if b for _, p in rs] + [p for _, p in hrepos])
         skipped = list(dict.fromkeys(m[1] for m in mrs.values() if m[0] == 'skip'))
     rows = [(r, states[p], original_alert(states[p]), used.get(r)) for p, r in opaths.items() if p in states]
     alerts = ['ALERT %s: %s' % (r, ' · '.join(why)) for r, _, why, by in rows if why and not by]
+    hlog = hotfix_log(brain, module) if hf else None
+    if hlog and hotfix_alert(hlog):
+        alerts.append(hotfix_alert(hlog))
     lines = alerts + ['DEVS %d%s%s' % (len(devs), ' · implicit plan' if implicit else '', ' · git: off' if args.no_git else '')]
     if skipped:
         lines.append('MR: not checked (%s)' % '; '.join(skipped))
@@ -1620,6 +1779,23 @@ def devs_panel(args, brain, module, R):
             dev['repos'].append({'name': name, 'state': st['state'], 'branch': st.get('branch'), 'dirty': st.get('dirty'),
                                  'unpushed': st.get('unpushed'), 'stash': st.get('stash'),
                                  'mr': list(mr[1]) if mr and mr[0] == 'ok' and mr[1] else None})
+    if hf:
+        lines.append('[%s] findings: %s' % (hf['id'], hotfix_findings(hlog)))
+        data['hotfix'] = {'session': str(hf['id']), 'state': hlog['state'], 'counts': hlog.get('counts'), 'repos': []}
+        if not os.path.isdir(hfolder):
+            lines.append('  folder not created')
+        elif not hrepos:
+            lines.append('  no repos')
+        for name, path in hrepos:
+            st = states.get(path)
+            if st is None:
+                lines.append('  %s: git off' % name)
+                continue
+            lines.append(repo_line(name, st, mrs.get(path), now, args.width))
+            mr = mrs.get(path)
+            data['hotfix']['repos'].append({'name': name, 'state': st['state'], 'branch': st.get('branch'), 'dirty': st.get('dirty'),
+                                            'unpushed': st.get('unpushed'), 'stash': st.get('stash'),
+                                            'mr': list(mr[1]) if mr and mr[0] == 'ok' and mr[1] else None})
     if rows:
         lines.append('ORIGINALS')
     for r, st, why, by in rows:
@@ -1729,13 +1905,23 @@ def run_digest(args):
         lines, data, code = devs_panel(args, brain, module, R)
         return emit(args, data, lines, code)
     plan = session_plan(brain, module)
+    if not plan:  # a plan with errors still names the hotfix session: the hotfix folder keeps its view (a Dev folder keeps the 0.29 digest)
+        broken = session_plan(brain, module, errors_ok=True)
+        plan = broken if broken and broken['errors'] and broken['hotfix'] and hotfix_here(broken, args.session) else None
     if plan:
         R['_plan'] = plan
-        R['_scope'], at_planner, err = scope_of(plan, args.session)
+        if hotfix_here(plan, args.session):  # the hotfix folder: no wave, the log instead
+            R['_scope'], at_planner, err, R['_hotfix'] = [], False, None, True
+        else:
+            R['_scope'], at_planner, err = scope_of(plan, args.session)
         if err:
             sys.stderr.write('status_digest.py: error: --session: %s\n' % err)
             return 64
         R['_planner'] = at_planner and plan.get('planner')  # MUTATION-KEY: planner-scope
+        if plan.get('hotfix') and (R.get('_hotfix') or R['_planner']):
+            R['hotfix'] = hotfix_view(plan, brain, 'folder' if R.get('_hotfix') else 'root', module)
+        elif plan.get('hotfix') and stray_folder(plan, args.session):  # the session was renamed, its old folder is still on disk
+            R['hotfix'] = {'view': 'stray', 'session': plan['hotfix']['id'], 'folder': hf_clean(stray_folder(plan, args.session))}
         R['_scope_ready'] = [w for w in plan['ready'] if plan['of'][w] in R['_scope']]
         R['_scope_waiting'] = list(dict.fromkeys(u for w, us in plan['waiting'].items() if plan['of'][w] in R['_scope'] for u in us))
     elif args.session:

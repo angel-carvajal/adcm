@@ -954,6 +954,75 @@ def case_planner_check_names_block(ctx, t):
     t.has(r.text, "Planner block removed", "a removed planner is named")
 
 
+# ------------------------------------------------------------------ 0.30.0: the hotfix block
+HOTFIX = {"id": "Acme-Hotfix", "repos": ["acme-api", "acme-web"], "all": True, "preview": "acme-hotfix",
+          "env": {"dev": 9, "dev_shift": 900, "stack_shift": 9000, "project_id": "acme-hotfix"}}
+
+
+def hotfix_tmpl(ctx):
+    ctx.write("bin/hotfix-prompt.tmpl", open(os.path.join(HERE, "hotfix-prompt.tmpl"), encoding="utf-8").read())
+
+
+def case_hotfix_prompt_block(ctx, t):
+    """With a `hotfix` row the page carries ONE block of its own (outside the wave list) with the lane's fixed prompt, LAUNCH apart,
+    copyable; the commands carry the brain and the module; --check names the block; a missing template warns and skips it."""
+    hotfix_tmpl(ctx)
+    real_tmpl(ctx)
+    md = execute_md(wave("W1", "A", "☐", "x"))
+    plan = implicit_plan(["W1"], implicit=False, hotfix=HOTFIX)
+    r, d, page = build(ctx, "W1", md, plan=plan)
+    t.eq(r.rc, 0, "exit code: " + r.text[:160])
+    h = d.get("hotfix") or {}
+    t.eq((h.get("name"), h.get("launch")), ("Acme-Hotfix", "/model fable · /effort high"), "name and LAUNCH ride in the blob")
+    p = h.get("prompt", "")
+    t.has(p, "SESSION: Acme-Hotfix · cwd ~/acme/Acme-Hotfix · waits —", "the SESSION line names the folder")
+    t.has(p, "hotfix-log --brain ~/brain", "the commands carry the brain (tilde form)")
+    t.lacks(p, "{{", "no placeholder left")
+    t.lacks(p, "LAUNCH:", "LAUNCH is apart from the fence body")
+    at = [p.find(k) for k in ("`pwd`", "LOG sync", "LOG take", "SIZE FILTER", "git switch -c", "REPRODUCE FIRST", "FIX: ONE `adcm-toolkits:executor`",
+                              "RISK FILTER", "more than 8 files", "LOG review", "WITHOUT waiting", "--force-with-lease", "«Para ti»")]
+    t.ok(all(x >= 0 for x in at) and at == sorted(at), "the steps are all there, in the design's order: %r" % at)
+    t.eq(page.count('id="hotfix"'), 1, "one hotfix section")
+    t.has(page, 'id="nav-hotfix"', "a nav pill")
+    t.ok(page.index('id="hotfix-js"') < page.index('id="prompts-data"') and "addEventListener('DOMContentLoaded'" in page,
+         "the block's script sits before the data blob, so it waits for DOMContentLoaded (else it reads null)")
+    t.ok(page.index('id="hotfix"') < page.index("</main>"), "the section sits inside <main>, after the wave sections")
+    t.eq([w["id"] for w in d["waves"]], ["W1"], "the lane is no wave")
+    t.lacks(page, 'onclick="', "no inline onclick attribute")
+    t.has(ctx.run("W1", "prompts.html", ctx.path("brain"), "--check", plan=plan).text, "is up to date", "--check is stable with the block")
+    ctx.brain("root/mod-a", md)
+    r = ctx.run("W1", "m.html", ctx.path("root"), "--init", "--module", "mod-a", "--project", "Acme", plan=plan)
+    t.eq(r.rc, 0, "module run: " + r.text[:160])
+    t.has(blob(ctx.read("m.html"))["hotfix"]["prompt"], "hotfix-log --brain ~/root --module mod-a", "the module goes BEFORE the command")
+    none = implicit_plan(["W1"], implicit=False)
+    ctx.run("W1", "prompts.html", ctx.path("brain"), plan=none)
+    r = ctx.run("W1", "prompts.html", ctx.path("brain"), "--check", plan=plan)
+    t.eq(r.rc, 1, "stale: " + r.text[:160])
+    t.has(r.text, "Hotfix block missing", "the block is named")
+    os.remove(ctx.path("bin/hotfix-prompt.tmpl"))
+    r, d3, page3 = build(ctx, "W1", md, "brain3", "p3.html", plan=plan)
+    t.ok(r.rc == 0 and "hotfix" not in d3 and 'id="hotfix"' not in page3 and "hotfix-prompt.tmpl" in r.text,
+         "a missing template warns and skips the block")
+
+
+def case_no_hotfix_no_block(ctx, t):
+    """Without a `hotfix` row (key absent or null) the page has no hotfix key, section or pill: it renders as in 0.29.0."""
+    hotfix_tmpl(ctx)
+    real_tmpl(ctx)
+    md = execute_md(wave("W1", "A", "☐", "x"))
+    for n, plan in enumerate((implicit_plan(["W1"], implicit=False), implicit_plan(["W1"], implicit=False, hotfix=None))):
+        r, d, page = build(ctx, "W1", md, "brain%d" % n, "p%d.html" % n, plan=plan)
+        t.eq(r.rc, 0, "exit code: " + r.text[:120])
+        t.ok("hotfix" not in d, "no hotfix key in the blob")
+        t.lacks(page, 'id="hotfix"', "no hotfix section")
+        t.lacks(page, "nav-hotfix", "no hotfix pill")
+        t.lacks(page, "hotfix-js", "no hotfix script")
+    r, d, page = build(ctx, "W1", md, "brain9", "p9.html", plan=implicit_plan(["W1"], implicit=False, hotfix=None))
+    stand = open(os.path.join(HERE, "prompts-html.tmpl"), encoding="utf-8").read()
+    t.ok(page.count("</main>") == 1 and stand.count("</main>") == 1, "the shell is the one of 0.29.0 (no hotfix markup added)")
+
+
+
 MOD_STUB = """import json, os, sys
 here = os.path.dirname(os.path.abspath(__file__))
 with open(os.path.join(here, 'argv.log'), 'a', encoding='utf-8') as fh:
@@ -1038,6 +1107,8 @@ CASES = [
     ("claimed_wave_shows_the_wave_map_status", case_claimed_wave_shows_the_wave_map_status),
     ("planner_block", case_planner_block),
     ("planner_check_names_block", case_planner_check_names_block),
+    ("hotfix-prompt-block", case_hotfix_prompt_block),
+    ("no-hotfix-no-block", case_no_hotfix_no_block),
     ("module_flag_reaches_session_plan", case_module_flag_reaches_session_plan),
     ("session_model_planner_block_uses_the_project_root", case_session_model_planner_block_uses_the_project_root),
     ("ids_lowercase_suffix", case_ids_lowercase_suffix),

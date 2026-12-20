@@ -1728,7 +1728,8 @@ def main(argv=None):
     if hasattr(sys.stdout, 'reconfigure'):
         sys.stdout.reconfigure(encoding='utf-8')
     plan, workspace = session_plan.build(brain, args.module, args.root)
-    for s in plan['sessions']:
+    hf = plan.get('hotfix')  # the hotfix session: a code session outside plan['sessions'], its folder is a Dev's
+    for s in plan['sessions'] + ([hf] if hf else []):
         if s['id'] == args.session:
             for r in s['repos']:
                 if session_plan.bare_name(r) is False:
@@ -1750,15 +1751,18 @@ def main(argv=None):
             print('error: %s is the planner: it owns no clones to move (--migrate moves a dev)' % args.session)
             return 1
         return run_planner(args, plan, pl, brain, root)
-    ses = next((s for s in plan['sessions'] if s['id'] == args.session), None)
+    ses = next((s for s in plan['sessions'] + ([hf] if hf else []) if s['id'] == args.session), None)
     if ses is None:
-        print('error: unknown session %s (known: %s)%s' % (args.session, ', '.join(s['id'] for s in plan['sessions']),
+        print('error: unknown session %s (known: %s)%s' % (args.session, ', '.join(s['id'] for s in plan['sessions'] + ([hf] if hf else [])),
                                                          '' if pl else '; no planner declared (### Sessions row with Workspace planner)'))
         return 1
     if args.mode == 'refresh':
         print('error: --refresh is for the planner; %s is a dev session: devs rebase per their REBASE line' % args.session)
         return 1
     if args.mode == 'migrate':
+        if ses is hf:
+            print('error: a hotfix session never worked in the originals: nothing to migrate')
+            return 1
         return run_migrate(args, plan, ses, workspace, brain, root)
     if workspace.get(args.session) == 'main':
         print('session %s uses the main clones under %s: nothing to %s' % (

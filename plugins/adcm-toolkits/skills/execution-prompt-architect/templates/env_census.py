@@ -388,6 +388,31 @@ def first_dev(plan):
     return next((s['id'] for s in plan['sessions'] if s['repos']), plan['sessions'][0]['id'] if plan['sessions'] else None)
 
 
+def hotfix_env(plan):
+    """The hotfix session's whole environment row ({session, dev, dev_shift, stack_shift, project_id}), or None when there is no
+    hotfix session or its row is missing or incomplete (session-plan --check reports that)."""
+    h = plan.get('hotfix')
+    e = h and h.get('env')
+    if not e or None in (e['dev'], e['dev_shift'], e['stack_shift']) or not e['project_id']:
+        return None
+    return {'session': h['id'], 'dev': e['dev'], 'dev_shift': e['dev_shift'], 'stack_shift': e['stack_shift'], 'project_id': e['project_id']}
+
+
+def hotfix_default(plan, rows, base):
+    """R5's default row for a hotfix session with no usable environment row: Dev 9, shifts 900/9000, project id `<base>-hotfix`; when
+    a Dev holds 9, the next free Dev number upward with shifts of that number (x100 / x1000, skipping any pair a row holds)."""
+    if not plan.get('hotfix'):
+        return None
+    devs, shifts, stacks = {r['dev'] for r in rows}, {r['dev_shift'] for r in rows}, {r['stack_shift'] for r in rows}
+    dev = 9
+    while dev in devs:
+        dev += 1
+    n = dev
+    while 100 * n in shifts or 1000 * n in stacks:
+        n += 1
+    return {'session': plan['hotfix']['id'], 'dev': dev, 'dev_shift': 100 * n, 'stack_shift': 1000 * n, 'project_id': '%s-hotfix' % base}
+
+
 def session_table(plan, base):
     """The session model's default table: a session whose row already exists keeps it as it is (never renumbered); a new one
     takes the smallest free shift pair (Dev 100/1000, 200/2000, ...) and the next free Dev number. The base values stay with the
@@ -399,7 +424,8 @@ def session_table(plan, base):
         if whole and 0 in (whole['dev_shift'], whole['stack_shift']):  # a 0 shift is the base values: the original clones' (not kept)
             zero[s['id']], whole = whole, None
         have[s['id']] = whole
-    kept = [e for e in have.values() if e]
+    hot = hotfix_env(plan)
+    kept = [e for e in have.values() if e] + ([hot] if hot else [])  # the hotfix session's numbers are taken too
     devs, shifts, stacks = {e['dev'] for e in kept + list(zero.values())}, {e['dev_shift'] for e in kept}, {e['stack_shift'] for e in kept}
     free = max(devs | {int(m.group(1)) for m in (re.search(r'Dev(\d+)$', s['id']) for s in plan['sessions']) if m} | {0})
     for s in plan['sessions']:
@@ -423,7 +449,8 @@ def session_table(plan, base):
         devs.add(dev), shifts.add(100 * n), stacks.add(1000 * n)
         rows.append({'session': s['id'], 'dev': dev, 'dev_shift': 100 * n, 'stack_shift': 1000 * n,
                      'project_id': z['project_id'] if z and z['project_id'].lower() != base.lower() else '%s-dev%d' % (base, dev)})
-    return rows
+    hot = hot or hotfix_default(plan, rows, base)
+    return rows + ([hot] if hot else [])
 
 
 def env_table(c):
@@ -437,7 +464,8 @@ def env_table(c):
     main = main_session(plan, ws)
     rows, n = [], 0
     devs = [int(m.group(1)) for m in (re.search(r'Dev(\d+)$', s['id']) for s in plan['sessions']) if m]
-    free, taken = max(devs or [0]), set()
+    hot = hotfix_env(plan)  # the hotfix session's numbers and shifts are taken too
+    free, taken = max(devs + ([hot['dev']] if hot else []) or [0]), ({hot['dev']} if hot else set())
     for s in plan['sessions']:
         m = re.search(r'Dev(\d+)$', s['id'])  # the dev's own number, else the next free one after the highest Dev
         if m and int(m.group(1)) not in taken:  # a number an earlier row already holds (Api-Dev1, Web-Dev1) is not reused
@@ -450,9 +478,12 @@ def env_table(c):
             rows.append({'session': s['id'], 'dev': dev, 'dev_shift': 0, 'stack_shift': 0, 'project_id': base})
         else:
             n += 1
+            while hot and (100 * n == hot['dev_shift'] or 1000 * n == hot['stack_shift']):
+                n += 1
             rows.append({'session': s['id'], 'dev_shift': 100 * n, 'dev': dev, 'stack_shift': 1000 * n,
                          'project_id': '%s-dev%d' % (base, dev)})
-    return rows
+    hot = hot or hotfix_default(plan, rows, base)
+    return rows + ([hot] if hot else [])
 
 
 def table_text(rows):
@@ -662,7 +693,7 @@ def expect_zero_problem(c, module):
         return 'no repo was scanned under %s' % c['root']
     path = os.path.join(session_plan.module_dir(c['_brain'], module), 'execute.md')
     rows = session_plan.parse_sessions(session_plan.section5(session_plan.read(path) or ''))
-    ses = next((r for r in rows if r['id'].lower() == os.path.basename(root).lower() and r['workspace'] == 'own'), None)
+    ses = next((r for r in rows if r['id'].lower() == os.path.basename(root).lower() and r['workspace'] in ('own', 'hotfix')), None)
     if not ses:
         return None
     ids = [r['id'] for r in rows]
