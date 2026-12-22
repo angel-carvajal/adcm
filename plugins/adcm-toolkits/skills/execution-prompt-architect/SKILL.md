@@ -14,8 +14,8 @@ description: >
   the project'; and on 'renovate the brain', 'upgrade the brain', 'renueva el brain',
   'actualiza el protocolo', 'planifica sesiones', 'plan sessions', 'abre un planner',
   'sesión planner', 'seguir planeando', 'open a planner', 'planner session'; and on 'abre un carril
-  de hotfixes', 'carril de hotfixes', 'sesión de hotfix', 'anota un hallazgo', 'open a hotfix lane',
-  'hotfix lane'.
+  de hotfixes', 'sesión de hotfix', 'anota un hallazgo', 'open a hotfix lane', inside a
+  hotfix lane folder 'hotfix:', 'arregla esto:', 'anota y arregla'.
 compatibility: >
   Works with any Claude model. In Claude Code the code analysis fans out to
   sub-agents using the model/effort the user picks; in environments without
@@ -245,7 +245,9 @@ waves are untouchable: a change that affects one becomes a NEW follow-up wave ·
 ## Hotfix lane
 
 A third kind of session, next to the devs and the planner: one folder with the same repos as a dev and nothing planned, that repairs the findings the owner or the users report, each in a small MR against the base branch. It owns no wave and needs no plan row, seal or claim; its findings live in `hotfixes.md` of the brain, written only by `hotfix-log`. On 'abre un carril de hotfixes' / 'carril de hotfixes' / 'sesión de hotfix' / 'anota un hallazgo' / 'open a hotfix lane' / 'hotfix lane':
-the planner opens it (rows, with `env-census --table` printing the environment row, then `session-plan --publish`, `session-workspace --create`, `hotfix-log init`, the owner opens the folder once and pastes the prompt of the Hotfix block of `prompts.html`) or, for 'anota un hallazgo', adds the finding with `hotfix-log add`. The steps, the commands and the rules are in `references/sessions.md` §15 (the fixed prompt is `templates/hotfix-prompt.tmpl`); the lane is never created by "Renueva el brain".
+the planner opens it (rows, with `env-census --table` printing the environment row, then `session-plan --publish`, `session-workspace --create`, `hotfix-log init`, the owner opens the folder, accepts the trust dialog and dictates a finding: the plugin's SessionStart hook gives the session its prompt, nothing is pasted) or, for 'anota un hallazgo', adds the finding with `hotfix-log add`. The steps, the commands and the rules are in `references/sessions.md` §15 (the fixed prompt is `templates/hotfix-prompt.tmpl`); the lane is never created by "Renueva el brain".
+
+**Inside the lane (fallback).** Only when the cwd is in a folder whose `.session-env` says `SESSION_KIND=hotfix`, or the folder is the plan's hotfix session (a lane not repaired since 0.30.0 has no such key): on 'hotfix: …' / 'arregla esto: …' / 'anota y arregla', if the session does not already hold the lane's prompt (the hook did not run), run `hotfix-log --brain <brain> prompt` (`<brain>` is that file's `SESSION_BRAIN`; add `--module` when `SESSION_MODULE` is set) and follow its output. In a lane not repaired since 0.30.0, `<brain>` is the `ai-brain` link of one of its repos, and the session also tells the owner to run `session-workspace --repair`.
 
 ## Execution flow
 

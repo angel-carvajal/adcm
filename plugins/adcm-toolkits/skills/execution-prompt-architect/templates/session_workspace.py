@@ -41,6 +41,10 @@ After the clones, --create writes `<root>/<Session>/.session-env` (SESSION_NAME,
 SESSION_STACK_SHIFT, SESSION_PROJECT_ID, SESSION_PREVIEW, from the session's `env` in session_plan) and a short
 SESSION-ENV.md beside it on how that dev starts an own stack; both sit outside every repo, are rewritten only when
 they differ and are shown by --status. No environment row: a warning, no file. It never starts containers.
+HOTFIX lane only (the plan's `hotfix` session): `.session-env` ends with SESSION_KIND=hotfix, SESSION_BRAIN='<documents root of the shared
+brain>' and, in a module, SESSION_MODULE='<module>' (what the lane's commands pass as `hotfix-log --brain ... --module ...`; the brain is
+found through the main clones' `ai-brain` links, never the planner's clone), and --create/--repair add `model` and `effortLevel`, from the
+LAUNCH line of hotfix-prompt.tmpl, to the folder's .claude/settings.local.json (a key already there is never overwritten).
 PLANNER (a `### Sessions` row with Workspace `planner`, read from the `planner` key of session_plan; owns no wave, no environment): --create
 builds `<root>/<Planner>/` with a clean full clone of EVERY repo under the root (same per-clone rules as a dev, but no `.env*`
 files, no `.session-env`, no `SESSION-ENV.md`) and `<root>/<Planner>/<brain folder>` = a real `git clone` of the main brain's
@@ -127,6 +131,9 @@ MEMORY_KEY = 'autoMemoryDirectory'
 REGENERABLE = ('node_modules', '.venv', 'venv', '__pycache__', '*.pyc', '.next', '.nuxt', '.turbo', '.parcel-cache', '.svelte-kit', 'dist',
                'build', 'coverage', '.cache', '.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.gradle', '.eslintcache', '*.tsbuildinfo',
                '.DS_Store')
+LANE_TMPL = 'hotfix-prompt.tmpl'  # its LAUNCH line says the lane's model and effort
+EFFORT_LEVELS = ('low', 'medium', 'high', 'xhigh')  # what `effortLevel` accepts in a settings file
+QUOTED_ENV = ('SESSION_BRAIN', 'SESSION_MODULE')  # paths: single-quoted in .session-env
 LS_REMOTE_TIMEOUT = 15  # seconds the one network question of --refresh may take
 BRAIN_CLONE = 'ai-brain clone'  # the label of a planner's clone of the brain in plans and refusals
 
@@ -257,6 +264,7 @@ class Ctx:
     def __init__(self, apply, root, session, repos, brain, env=None, preview=None):
         self.apply, self.root, self.session, self.repos, self.brain = apply, root, session, repos, brain
         self.env, self.preview = env, preview
+        self.lane = []  # hotfix lane only: the extra [(name, value)] of its .session-env (lane_env)
         self.base = os.path.join(root, session)
         self.changes, self.memory_from, self.project_root, self.failed = 0, None, None, False
         self.planner, self.pbrain = False, None  # planner: pbrain = the brain folder of its own clone of the brain's repo
@@ -519,6 +527,37 @@ def link_root(ctx):
                 lambda: write_settings(ctx, path, dict(data or {}, **{MEMORY_KEY: val})))
 
 
+def launch_settings():
+    """{model[, effortLevel]} of the `LAUNCH: /model X · /effort Y` first line of the lane's template; None without one."""
+    try:
+        with open(os.path.join(HERE, LANE_TMPL), encoding='utf-8') as fh:
+            m = re.match(r'LAUNCH:\s*/model\s+(\S+)\s+·\s+/effort\s+(\S+)\s*$', fh.readline())
+    except (OSError, ValueError):
+        return None
+    if not m:
+        return None
+    return dict({'model': m.group(1)}, **({'effortLevel': m.group(2)} if m.group(2) in EFFORT_LEVELS else {}))
+
+
+def lane_settings(ctx):
+    """Hotfix lane: model and effort in the folder's settings (a hook cannot run `/model`); only the keys it does not have yet."""
+    if not ctx.lane:
+        return
+    want = launch_settings()
+    if want is None:
+        warn('model and effort left out: no `LAUNCH: /model X · /effort Y` line in %s' % os.path.join(HERE, LANE_TMPL))
+        return
+    path = os.path.join(ctx.base, SETTINGS)
+    data, err = read_json(path)
+    if os.path.islink(path) or err:
+        warn('model and effort left out: %s is %s' % (path, 'not valid JSON' if err else 'a symlink'))
+        return
+    add = {k: v for k, v in want.items() if k not in (data or {})}
+    if add:
+        ctx.act('set %s in %s' % (', '.join('%s %s' % kv for kv in add.items()), os.path.join(ctx.session, SETTINGS)),
+                lambda: write_settings(ctx, path, dict(data or {}, **add)))
+
+
 def readme_row(session, repos, es=True):
     return ('| projects/%s/ | Workspace de sesión (%s) | por clone |' if es else
             '| projects/%s/ | Session workspace (%s) | per clone |') % (session, ', '.join(repos))
@@ -576,6 +615,33 @@ def commit_readme(ctx, change, msg):
         return 75
 
 
+def lane_env(ctx, brain, module):
+    """The keys only a hotfix lane's .session-env carries. SESSION_BRAIN is the documents root of the SHARED brain: where the main
+    clones' `ai-brain` links point (the lane's clones link there too), so a run given the planner's draft clone names it as well; with
+    no link, the documents root of --brain unless that is the planner's clone. SESSION_MODULE: the module the plan was read from.
+    Exits with a message when the brain cannot be told or a value cannot be single-quoted."""
+    import hotfix_log  # only a lane needs it: its doc_root is the one rule for where a brain's documents root is
+    def stop(why):
+        sys.exit('session-workspace: %s' % why)
+    try:
+        found_root, found_module = hotfix_log.doc_root(brain)
+        links = (link_target(os.path.join(ctx.root, r)) for r in ctx.repos)
+        roots = sorted({hotfix_log.doc_root(t)[0] for t in links if t and os.path.isdir(t)})
+    except hotfix_log.Refuse as exc:
+        stop(exc)
+    if len(roots) > 1:
+        stop('the ai-brain links of the main clones point at different brains (%s): point them at one' % ', '.join(roots))
+    if not roots and session_plan.clone_config(brain, 'adcm.root'):
+        stop('%s is the planner\'s clone and no main clone has an ai-brain link to the shared brain: pass --brain <the shared brain>' % brain)
+    module = (module or '').strip('/') or found_module
+    keys = [('SESSION_KIND', 'hotfix'), ('SESSION_BRAIN', roots[0] if roots else found_root)] + ([('SESSION_MODULE', module)] if module else [])
+    for name, val in keys:
+        if any(c == "'" or unicodedata.category(c) in ('Cc', 'Zl', 'Zp') for c in val):
+            stop('%s value %r of session %s holds a single quote, a newline or a control character: %s is sourced by the shell, '
+                 'refusing to write it' % (name, val, ctx.session, ENV_FILE))
+    return keys
+
+
 def env_values(ctx):
     """[(name, value)] of the session's environment, or None without a complete environment row."""
     e = ctx.env or {}
@@ -589,14 +655,14 @@ def env_values(ctx):
         if str(val) and not session_plan.SAFE_ENV_VALUE.match(str(val)):
             sys.exit('session-workspace: %s value %r of session %s is not a plain identifier (letters, digits, dot, dash, '
                      'underscore): %s is sourced by the shell, refusing to write it' % (name, str(val), ctx.session, ENV_FILE))
-    return vals
+    return vals + ctx.lane
 
 
 def env_texts(ctx, vals):
     """{file name: content} of .session-env and SESSION-ENV.md."""
     v = dict(vals)
     env = ('# Written by session-workspace for session %s; not versioned, rewritten by --create or --repair.\n' % ctx.session
-           + ''.join('%s=%s\n' % kv for kv in vals))
+           + ''.join(("%s='%s'\n" if kv[0] in QUOTED_ENV else '%s=%s\n') % kv for kv in vals))
     doc = '\n'.join([
         '# Session environment · %s (dev %s)' % (ctx.session, v['SESSION_DEV']), '',
         'This folder is one developer\'s workspace: full clones of %s. Its local environment is its own:' % ', '.join(ctx.repos), '',
@@ -607,7 +673,11 @@ def env_texts(ctx, vals):
         '| SESSION_DEV_SHIFT | %s (dev-server ports = base port + shift) |' % v['SESSION_DEV_SHIFT'],
         '| SESSION_STACK_SHIFT | %s (local stack ports = base port + shift) |' % v['SESSION_STACK_SHIFT'],
         '| SESSION_PROJECT_ID | %s (local stack project id and container names) |' % v['SESSION_PROJECT_ID'],
-        '| SESSION_PREVIEW | %s |' % (v['SESSION_PREVIEW'] or '—'), '',
+        '| SESSION_PREVIEW | %s |' % (v['SESSION_PREVIEW'] or '—'),
+    ] + ['| %s | %s (%s) |' % (k, x.replace('|', '\\|'), {'SESSION_KIND': 'this folder is the hotfix lane',
+                                                    'SESSION_BRAIN': 'the shared brain: `hotfix-log --brain`',
+                                                    'SESSION_MODULE': '`hotfix-log --module`'}[k]) for k, x in ctx.lane] + [
+        '',
         'Start your own stack, from a repo of this folder:', '',
         '1. `set -a; . ../%s; set +a` loads the values into the shell.' % ENV_FILE,
         '2. Start the stack with the project\'s own command (for example `supabase start` or `docker compose up -d`). '
@@ -678,6 +748,7 @@ def do_create(ctx):
         os.makedirs(ctx.base, exist_ok=True)
     if not ctx.nm:
         link_root(ctx)
+        lane_settings(ctx)
     if not ctx.planner:
         write_env(ctx)
     rows = [os.path.basename(ctx.pbrain_repo)] if ctx.nm else ctx.repos
@@ -857,6 +928,7 @@ def do_repair(ctx):
         say(planner_line(ctx))
     else:
         link_root(ctx)
+        lane_settings(ctx)
         if not ctx.planner:
             write_env(ctx)
         say(trust_line(ctx))
@@ -1776,6 +1848,8 @@ def main(argv=None):
         return 1
     ctx = Ctx(args.apply, root, args.session, ses['repos'], brain, ses.get('env'), ses.get('preview'))
     ctx.memory_from, ctx.project_root = args.memory_from, os.path.expanduser(plan['project_root'])
+    if ses is hf and args.mode != 'remove':
+        ctx.lane = lane_env(ctx, brain, args.module)
     rc = {'create': do_create, 'status': do_status, 'remove': do_remove, 'repair': do_repair}[args.mode](ctx)
     return rc or int(ctx.failed)
 

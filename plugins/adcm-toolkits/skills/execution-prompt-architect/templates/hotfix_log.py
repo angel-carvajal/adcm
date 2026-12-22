@@ -19,6 +19,7 @@ Usage: hotfix_log.py --brain DIR [--module M] [--root DIR] [--session NAME] COMM
   reopen ID --note TEXT                         👀 or ✖ -> ☐                                            hotfix
   sync [--dry-run]                              👀 rows: every MR merged -> ✅; one closed unmerged -> ☐; forge down -> untouched
   list [--state S] [--json]                     read only, any session
+  prompt [--json]                               the lane's standing prompt, resolved (read only, any cwd, no session check)
 Free text never reaches a shell: git and the forge CLIs are run with argument lists. Exit codes: 0 done · 1 git failed or offline
 (the commit stays local and clean; the next write pushes it) · 3 conflict after one retry · 4 verification · 6 refused (session not
 allowed, invalid state change, unknown ID, malformed file, lane not open) · 64 usage · 75 lock timeout.
@@ -29,8 +30,11 @@ wave}; state in pending | in_progress | in_review | closed | planner | discarded
 import argparse
 import contextlib
 import datetime
+import importlib.util
+import io
 import json
 import os
+import pathlib
 import re
 import shlex
 import subprocess
@@ -737,6 +741,54 @@ def run_list(brain, a):
     return 0
 
 
+# ---------------------------------------------------------------- prompt
+def page_script():
+    """The sibling prompts-regen.py as a module: the lane's prompt has ONE render, the one the page uses."""
+    spec = importlib.util.spec_from_file_location('prompts_regen', os.path.join(HERE, 'prompts-regen.py'))
+    mod = importlib.util.module_from_spec(spec)
+    keep, sys.dont_write_bytecode = sys.dont_write_bytecode, True  # `prompt` never writes
+    try:
+        spec.loader.exec_module(mod)
+    finally:
+        sys.dont_write_bytecode = keep
+    return mod
+
+
+def unrenderable(name):
+    print('hotfix-log: %s missing or unusable: renovate the brain (`renovate-check --copy-scripts`)' % os.path.join(HERE, name), file=sys.stderr)
+    return 1
+
+
+def run_prompt(brain, module, a):
+    plan, _ = sp.build(brain, module, a.root)
+    if plan['errors']:
+        return say(EXIT_REFUSED, 'the plan has errors (run session-plan --check): %s' % '; '.join(plan['errors']))
+    if not plan['hotfix']:
+        if a.json:
+            print('null')
+            return 0
+        return say(EXIT_REFUSED, 'no hotfix session in the plan')
+    try:
+        page = page_script()
+        values, render = page.hotfix_values, page.hotfix_data
+    except Exception:  # noqa: BLE001 - missing, older or broken copy
+        return unrenderable('prompts-regen.py')
+    with contextlib.redirect_stderr(io.StringIO()):  # its warning speaks of the page's block
+        data = render(brain, plan, module)
+    if not data:
+        return unrenderable(page.HOTFIX_TMPL)
+    log = os.path.isfile(os.path.join(brain, HOTFIX_LOG))
+    if not log:
+        print('hotfix-log: no %s yet (run `hotfix-log init`)' % HOTFIX_LOG, file=sys.stderr)
+    if a.json:
+        vals = values(pathlib.Path(brain), plan, module)
+        print(json.dumps(dict(data, cwd=vals['CWD'], brain=vals['BRAIN'], module=module, log=log, repos=plan['hotfix']['repos']),
+                         ensure_ascii=False))
+    else:
+        print('LAUNCH: %s\n\n```text\n%s\n```' % (data['launch'], data['prompt']))
+    return 0
+
+
 # ---------------------------------------------------------------- cli
 class Parser(argparse.ArgumentParser):
     def error(self, message):
@@ -792,6 +844,7 @@ def parser():
     p = sub.add_parser('list')
     p.add_argument('--state', choices=STATE_NAMES)
     p.add_argument('--json', action='store_true')
+    sub.add_parser('prompt').add_argument('--json', action='store_true')
     return ap
 
 
@@ -918,6 +971,8 @@ def main(argv=None):
         return say(EXIT_REFUSED, str(exc))
     if a.cmd == 'list':
         return run_list(brain, a)
+    if a.cmd == 'prompt':
+        return run_prompt(brain, module, a)
     plan, _ = sp.build(brain, module, a.root)
     try:
         who, kind = resolve(plan, a.session)

@@ -1586,6 +1586,102 @@ def t_details_may_contain_row_shaped_text(c):
     c.clean()
 
 
+# ---------------------------------------------------------------- prompt
+def page_prompt(c, brain, module=None):
+    """`hotfix` of the blob of a page the sibling prompts-regen.py renders for `brain` (as session-plan reads it, HOME = the case's)."""
+    tools = os.path.dirname(os.path.abspath(c.env.script))
+    out = os.path.join(c.root, 'prompts.html')
+    if os.path.isfile(out):
+        os.remove(out)
+    p = subprocess.run([sys.executable, '-B', os.path.join(tools, 'prompts-regen.py'), 'W1', out, '--brain', brain, '--init', '--project', 'Acme']
+                      + (['--module', module] if module else []), capture_output=True, text=True, cwd=c.projects,
+                       env=dict(os.environ, HOME=os.path.realpath(c.env.root), **ID_ENV))
+    need(p.returncode == 0, 'prompts-regen: %s %s' % (p.stdout, p.stderr))
+    return json.loads(re.search(r'<script type="application/json" id="prompts-data">(.*?)</script>', read(out), re.S).group(1))['hotfix']
+
+
+def home(c):
+    return {'HOME': os.path.realpath(c.env.root)}  # the temp folder sits behind a link on macOS: tilde needs the real one
+
+
+def same_as_page(c, brain, module=None, cwd=None):
+    args = (['--module', module] if module else []) + ['prompt']
+    data = json.loads(c.ok('none', *args, '--json', brain=brain, cwd=cwd, extra=home(c)))
+    page = page_prompt(c, brain, module)
+    need(sorted(data) == ['brain', 'cwd', 'launch', 'log', 'module', 'name', 'prompt', 'repos'], 'keys: %r' % sorted(data))
+    need({k: data[k] for k in ('name', 'launch', 'prompt')} == page, 'not the page\'s bytes: %r / %r' % (data['prompt'][:200], page['prompt'][:200]))
+    plain = c.ok('none', *args, brain=brain, cwd=cwd, extra=home(c))
+    need(plain == 'LAUNCH: %s\n\n```text\n%s\n```\n' % (page['launch'], page['prompt']), 'plain output: %r' % plain[:300])
+    need('SESSION: Acme-Hotfix · cwd %s ' % data['cwd'] in data['prompt'] and 'BRAIN: %s\n' % data['brain'] in data['prompt'], 'cwd and brain')
+    return data
+
+
+@case
+def t_prompt_equals_page(c):
+    c.init()
+    head = c.head()
+    data = same_as_page(c, c.brain, cwd=c.root)
+    need(data['cwd'].endswith('/projects/Acme-Hotfix') and data['brain'] == '~/c/ai/ai-brain', 'resolved: %r' % data)
+    need(data['module'] is None and data['log'] is True, 'module and log: %r' % data)
+    need(data['repos'] == ['acme-api', 'acme-web'] and '(%s)' % ', '.join(data['repos']) in data['prompt'], 'repos: %r' % data['repos'])
+    need(same_as_page(c, c.brain, cwd=c.cwd_of('dev1'))['prompt'] == data['prompt'], 'any cwd, a dev folder too')
+    need(c.head() == head, 'nothing committed')
+    c.clean()
+
+
+@case
+def t_prompt_equals_page_module(c):
+    docs = module_docs(c)
+    data = same_as_page(c, docs, 'modules/mod-a')
+    need(data['module'] == 'modules/mod-a' and data['log'] is False, 'module: %r' % data)
+    need('hotfix-log --brain %s --module modules/mod-a' % data['brain'] in data['prompt'], 'the module in the commands')
+    pointed = json.loads(c.ok('none', 'prompt', '--json', brain=os.path.join(docs, 'modules', 'mod-a'), extra=home(c)))
+    need(pointed == data, 'a module folder as --brain: %r' % pointed)
+    code, out, err = c.run('none', 'prompt', brain=docs)
+    need(code == 6 and '--module modules/mod-a' in err and not out, 'two modules and no --module: %d %r' % (code, err))
+
+
+@case
+def t_prompt_no_lane(c):
+    k = C(c.env, 'nolane', lane=False)
+    code, out, err = k.run('none', 'prompt')
+    need(code == 6 and not out and err == 'hotfix-log: no hotfix session in the plan\n', 'plain: %d %r %r' % (code, out, err))
+    code, out, err = k.run('none', 'prompt', '--json')
+    need(code == 0 and out == 'null\n' and not err, 'json: %d %r %r' % (code, out, err))
+
+
+@case
+def t_prompt_without_log(c):
+    code, out, err = c.run('none', 'prompt')
+    need(code == 0 and out.startswith('LAUNCH: /model fable') and 'SESSION: Acme-Hotfix' in out, 'printed: %d %r %r' % (code, out[:200], err))
+    need(err == 'hotfix-log: no hotfixes.md yet (run `hotfix-log init`)\n', 'the init line: %r' % err)
+    need(json.loads(c.ok('none', 'prompt', '--json'))['log'] is False, 'log false')
+    need(not os.path.exists(os.path.join(c.brain, LOG)), 'nothing written')
+    c.clean()
+
+
+@case
+def t_prompt_plan_errors(c):
+    path = os.path.join(c.brain, 'task.md')
+    write(path, read(path).replace('| Acme-Dev2 |', '| Acme-Hotfix |'))
+    for args in (('prompt',), ('prompt', '--json')):
+        code, out, err = c.run('none', *args)
+        need(code == 6 and not out and 'the plan has errors (run session-plan --check)' in err and 'Traceback' not in err,
+             'refused: %d %r %r' % (code, out[:100], err))
+
+
+@case
+def t_prompt_missing_sibling(c):
+    tools = os.path.join(c.root, 'tools')
+    shutil.copytree(os.path.dirname(os.path.abspath(c.env.script)), tools, ignore=shutil.ignore_patterns('__pycache__'))
+    c.env.script = os.path.join(tools, 'hotfix_log.py')
+    for name in ('hotfix-prompt.tmpl', 'prompts-regen.py'):
+        os.remove(os.path.join(tools, name))
+        code, out, err = c.run('none', 'prompt')
+        need(code == 1 and not out and name in err and 'renovate-check --copy-scripts' in err and len(err.strip().splitlines()) == 1,
+             '%s: %d %r' % (name, code, err))
+
+
 # ---------------------------------------------------------------- runner
 def main():
     ap = argparse.ArgumentParser()

@@ -989,6 +989,11 @@ def case_hotfix_prompt_block(ctx, t):
     t.ok(page.index('id="hotfix"') < page.index("</main>"), "the section sits inside <main>, after the wave sections")
     t.eq([w["id"] for w in d["waves"]], ["W1"], "the lane is no wave")
     t.lacks(page, 'onclick="', "no inline onclick attribute")
+    for word in ("Referencia y respaldo", "hook SessionStart del plugin", "hotfix-log --brain"):
+        t.has(page, word, "the block says it is reference and fallback")
+    r, d_en, page_en = build(ctx, "W1", md, "brain-en", "en.html", "--lang", "en", plan=plan)
+    t.has(page_en, "Reference and fallback", "the English wording")
+    t.has(page_en, "Paste it only if the hook did not run", "paste only as a fallback")
     t.has(ctx.run("W1", "prompts.html", ctx.path("brain"), "--check", plan=plan).text, "is up to date", "--check is stable with the block")
     ctx.brain("root/mod-a", md)
     r = ctx.run("W1", "m.html", ctx.path("root"), "--init", "--module", "mod-a", "--project", "Acme", plan=plan)
@@ -999,6 +1004,10 @@ def case_hotfix_prompt_block(ctx, t):
     r = ctx.run("W1", "prompts.html", ctx.path("brain"), "--check", plan=plan)
     t.eq(r.rc, 1, "stale: " + r.text[:160])
     t.has(r.text, "Hotfix block missing", "the block is named")
+    ctx.run("W1", "prompts.html", ctx.path("brain"), plan=plan)
+    other = implicit_plan(["W1"], implicit=False, hotfix=dict(HOTFIX, repos=["acme-api"]))
+    r = ctx.run("W1", "prompts.html", ctx.path("brain"), "--check", plan=other)
+    t.has(r.text, "Hotfix block differs", "a changed prompt is named")
     os.remove(ctx.path("bin/hotfix-prompt.tmpl"))
     r, d3, page3 = build(ctx, "W1", md, "brain3", "p3.html", plan=plan)
     t.ok(r.rc == 0 and "hotfix" not in d3 and 'id="hotfix"' not in page3 and "hotfix-prompt.tmpl" in r.text,
@@ -1021,6 +1030,31 @@ def case_no_hotfix_no_block(ctx, t):
     stand = open(os.path.join(HERE, "prompts-html.tmpl"), encoding="utf-8").read()
     t.ok(page.count("</main>") == 1 and stand.count("</main>") == 1, "the shell is the one of 0.29.0 (no hotfix markup added)")
 
+
+def case_no_hotfix_same_bytes_as_0_30_0(ctx, t):
+    """A page of a plan without a `hotfix` row is byte-identical to what the 0.30.0 script writes."""
+    old = ctx.path("old")
+    os.makedirs(old)
+    rel = "plugins/adcm-toolkits/skills/execution-prompt-architect/templates/"
+    for name in ("prompts-regen.py", "prompts-html.tmpl", "hotfix-prompt.tmpl", "plan_audit.py", "brain_lock.py"):
+        p = subprocess.run(["git", "-C", HERE, "show", "ea0ea56:" + rel + name], capture_output=True)
+        if p.returncode:
+            raise Skip("the 0.30.0 commit is not in this checkout")
+        with open(os.path.join(old, name), "wb") as fh:
+            fh.write(p.stdout)
+    real_tmpl(ctx)
+    hotfix_tmpl(ctx)
+    md = execute_md(wave("W1", "A", "☐", "x"))
+    for n, plan in enumerate((implicit_plan(["W1"], implicit=False), implicit_plan(["W1"], implicit=False, hotfix=None))):
+        for lang in ("es", "en"):
+            brain = ctx.brain("b%d%s" % (n, lang), md)
+            flags = ("--init", "--project", "Acme", "--lang", lang)
+            a = ctx.run("W1", "new.html", brain, *flags, plan=plan)
+            b = ctx.run("W1", "was.html", brain, *flags, plan=plan, script=os.path.join(old, "prompts-regen.py"))
+            t.eq((a.rc, b.rc), (0, 0), "both run: " + a.text[:100] + b.text[:100])
+            t.ok(ctx.read("new.html") and ctx.read("new.html") == ctx.read("was.html"), "same bytes (%d, %s)" % (n, lang))
+            os.remove(ctx.path("new.html"))
+            os.remove(ctx.path("was.html"))
 
 
 MOD_STUB = """import json, os, sys
@@ -1109,6 +1143,7 @@ CASES = [
     ("planner_check_names_block", case_planner_check_names_block),
     ("hotfix-prompt-block", case_hotfix_prompt_block),
     ("no-hotfix-no-block", case_no_hotfix_no_block),
+    ("no-hotfix-same-bytes-as-0.30.0", case_no_hotfix_same_bytes_as_0_30_0),
     ("module_flag_reaches_session_plan", case_module_flag_reaches_session_plan),
     ("session_model_planner_block_uses_the_project_root", case_session_model_planner_block_uses_the_project_root),
     ("ids_lowercase_suffix", case_ids_lowercase_suffix),

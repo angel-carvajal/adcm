@@ -440,15 +440,22 @@ def planner_data(brain, plan, module=None):
         return None
     return {'name': str(plan['planner'].get('name', '')), 'launch': m.group(1)[len('LAUNCH:'):].strip(), 'prompt': m.group(2)}
 
+def hotfix_values(root, plan, module=None):
+    """The five placeholders of the hotfix template for a plan whose `hotfix` row has an id."""
+    hf = plan['hotfix']
+    name = str(hf['id'])
+    return {'SESSION': name, 'CWD': f"{str(plan.get('root') or '').rstrip('/')}/{name}", 'BRAIN': tilde(pathlib.Path(root).resolve()),
+            'MODULE': f' --module {module}' if module else '', 'REPOS': ', '.join(str(r) for r in hf.get('repos') or []) or 'all repos'}
+
+
 def hotfix_data(root, plan, module=None):
     """{name, launch, prompt} of the hotfix lane for a plan with a `hotfix` row, rendered from `hotfix-prompt.tmpl` (same shape as the planner's),
     else None. A missing or malformed template warns on stderr and gives None."""
     hf = plan.get('hotfix')
     if not isinstance(hf, dict) or not hf.get('id'):
         return None
-    name = str(hf['id'])
-    vals = {'SESSION': name, 'CWD': f"{str(plan.get('root') or '').rstrip('/')}/{name}", 'BRAIN': tilde(pathlib.Path(root).resolve()),
-            'MODULE': f' --module {module}' if module else '', 'REPOS': ', '.join(str(r) for r in hf.get('repos') or []) or 'all repos'}
+    vals = hotfix_values(root, plan, module)
+    name = vals['SESSION']
     try:
         text = (HERE / HOTFIX_TMPL).read_text(encoding='utf-8')
     except OSError:
@@ -469,9 +476,13 @@ def tilde(path):
 def hotfix_section(lang):
     """The static skeleton of the hotfix block plus the script that draws it from `data.hotfix` (the page's own copy button style)."""
     ui = {'es': {'h': 'Hotfix', 'standing': 'Prompt permanente', 'copy': 'Copiar', 'copyprompt': 'Copiar prompt', 'copied': 'Copiado ✓',
-                 'manual': 'Selecciona y copia (Cmd+C)'},
+                 'manual': 'Selecciona y copia (Cmd+C)',
+                 'note': 'Referencia y respaldo: la sesión del carril recibe este prompt sola al abrir su carpeta (hook SessionStart del plugin). '
+                         'Pégalo solo si el hook no corrió, o ejecuta `hotfix-log --brain <brain> prompt`.'},
           'en': {'h': 'Hotfix', 'standing': 'Standing prompt', 'copy': 'Copy', 'copyprompt': 'Copy prompt', 'copied': 'Copied ✓',
-                 'manual': 'Select and copy (Cmd+C)'}}[lang if lang in ('es', 'en') else 'es']
+                 'manual': 'Select and copy (Cmd+C)',
+                 'note': 'Reference and fallback: the lane session receives this prompt by itself when its folder is opened (SessionStart hook of the plugin). '
+                         'Paste it only if the hook did not run, or run `hotfix-log --brain <brain> prompt`.'}}[lang if lang in ('es', 'en') else 'es']
     script = (
         "document.addEventListener('DOMContentLoaded',()=>{const D=JSON.parse(document.getElementById('prompts-data').textContent),h=D.hotfix,S=" + dump_data(ui) + ";if(!h)return;\n"
         "const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};\n"
@@ -483,7 +494,7 @@ def hotfix_section(lang):
         "document.getElementById('hf-h').textContent=S.h+' · '+h.name;const body=document.getElementById('hf-body'),lc=el('div','launch'),\n"
         "dl=el('div','dl'),bar=el('div','pbar'),pre=el('pre'),code=el('code',null,h.prompt);\n"
         "lc.append(el('span','tid','LAUNCH'),el('code',null,h.launch),btn(h.launch,S.copy));pre.append(code);\n"
-        "bar.append(el('span','h',S.standing),btn(h.prompt,S.copyprompt));dl.append(bar,pre);body.append(lc,dl)})")
+        "bar.append(el('span','h',S.standing),btn(h.prompt,S.copyprompt));dl.append(bar,pre);body.append(el('p','note-muted',S.note),lc,dl)})")
     return ('<section class="sec" id="hotfix" aria-labelledby="hf-h">\n  <div class="sec-h"><h2 id="hf-h"></h2></div>\n  <div id="hf-body"></div>\n</section>\n'
             f'<script id="hotfix-js">\n{script}\n</script>\n')
 

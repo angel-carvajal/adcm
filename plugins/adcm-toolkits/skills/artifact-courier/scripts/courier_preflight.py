@@ -98,7 +98,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
-__version__ = "0.30.0"
+__version__ = "0.31.0"
 
 REGISTRY_CANDIDATES = ("artifacts.json", "ai/ai-brain/artifacts.json", "ai-brain/artifacts.json")
 DEFAULT_MARKERS = ("task.md", "execute.md", "detailed-plan.md")

@@ -85,9 +85,19 @@ Without the `fcntl` module, parallel calls can lose counts.
 
 `python3 scripts/selftest-all.py` discovers and runs every `*-selftest.py` (one line per suite, a total, exit 1 on any failure); flags `--only SUBSTR`, `--list`, `--mutation` (kills one key condition per suite and requires the suite to fail). Launchers are described in `scripts/launchers/README.md`.
 
+## Upgrading from 0.30.0 to 0.31.0
+
+0.31.0 makes the hotfix lane start without pasting any prompt: when a session opens in the lane folder, the plugin's SessionStart hook gives it the prompt. A project with no `Workspace hotfix` row changes in nothing. Run `claude plugin marketplace update adcm` and `claude plugin update adcm-toolkits@adcm`, then reload plugins or restart sessions. A lane created with 0.30.0 is not recreated; in each project that has one:
+
+1. `renovate-check --brain <docs_dir> --copy-scripts` (the brain copies of `prompts-regen.py` and `hotfix_log.py` changed).
+2. `session-workspace --brain <docs_dir> --session <Project>-Hotfix --repair` (the dry run), then `session-workspace --brain <docs_dir> --session <Project>-Hotfix --repair --apply`.
+3. `prompts-regen <wave ids> <prompts.html> --brain <docs_dir>` (once; until then a page with a Hotfix block reads STALE under `prompts-regen --check`).
+
+A brain with modules adds `--module modules/<m>` to these commands. The model and effort of the old LAUNCH line are now in the lane folder's `.claude/settings.local.json` and apply when the session is opened at the lane folder itself (see `CHANGELOG.md`).
+
 ## Upgrading from 0.29.0 to 0.30.0
 
-0.30.0 adds the hotfix lane and changes nothing for a project that does not open one. Run `claude plugin marketplace update adcm` and `claude plugin update adcm-toolkits@adcm`, reload plugins or restart sessions, and renovate each brain once ("Renueva el brain al protocolo vigente"): it copies `hotfix_log.py` and `hotfix-prompt.tmpl` into the brain's `scripts/` and refreshes the untouched older copies. The lane is never created by renovation: to open it, tell the planner "abre un carril de hotfixes" (or "open a hotfix lane"); it adds the `Workspace hotfix` row and its environment row, publishes, creates the folder with `session-workspace --create` and runs `hotfix-log init`; the Hotfix block of `prompts.html` has the prompt to paste in the new folder.
+0.30.0 adds the hotfix lane and changes nothing for a project that does not open one. Run `claude plugin marketplace update adcm` and `claude plugin update adcm-toolkits@adcm`, reload plugins or restart sessions, and renovate each brain once ("Renueva el brain al protocolo vigente"): it copies `hotfix_log.py` and `hotfix-prompt.tmpl` into the brain's `scripts/` and refreshes the untouched older copies. The lane is never created by renovation: to open it, tell the planner "abre un carril de hotfixes" (or "open a hotfix lane"); it adds the `Workspace hotfix` row and its environment row, publishes, creates the folder with `session-workspace --create` and runs `hotfix-log init`; the Hotfix block of `prompts.html` has the prompt to paste in the new folder (from 0.31.0 it is no longer pasted).
 
 ## Upgrading from 0.28.4 to 0.29.0
 
