@@ -90,7 +90,7 @@ Without the `fcntl` module, parallel calls can lose counts.
 0.31.0 makes the hotfix lane start without pasting any prompt: when a session opens in the lane folder, the plugin's SessionStart hook gives it the prompt. A project with no `Workspace hotfix` row changes in nothing. Run `claude plugin marketplace update adcm` and `claude plugin update adcm-toolkits@adcm`, then reload plugins or restart sessions. A lane created with 0.30.0 is not recreated; in each project that has one:
 
 1. `renovate-check --brain <docs_dir> --copy-scripts` (the brain copies of `prompts-regen.py` and `hotfix_log.py` changed).
-2. `session-workspace --brain <docs_dir> --session <Project>-Hotfix --repair` (the dry run), then `session-workspace --brain <docs_dir> --session <Project>-Hotfix --repair --apply`.
+2. `session-workspace --brain <docs_dir> --session <Project>-Hotfix --repair` (the dry run), then `session-workspace --brain <docs_dir> --session <Project>-Hotfix --repair --apply`. This step also registers the lane in `~/.config/adcm-toolkits/hotfix-lanes.json`: the hook gives its prompt only to a folder listed there, so run it on every machine that has the lane, then open a new session there. Until then a session in the folder does not run the lane procedure, not even from «arregla esto: …».
 3. `prompts-regen <wave ids> <prompts.html> --brain <docs_dir>` (once; until then a page with a Hotfix block reads STALE under `prompts-regen --check`).
 
 A brain with modules adds `--module modules/<m>` to these commands. The model and effort of the old LAUNCH line are now in the lane folder's `.claude/settings.local.json` and apply when the session is opened at the lane folder itself (see `CHANGELOG.md`).

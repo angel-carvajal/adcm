@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """SessionStart hook: a session opened in (or inside) a hotfix lane folder gets the lane's standing prompt as context.
 
-The lane is recognised by the nearest `.session-env` with SESSION_KIND=hotfix and SESSION_BRAIN, read as text and never sourced. Until
-then nothing is spawned and no toolkit module is loaded. A `.session-env` that git tracks, or whose brain is relative or inside its own folder,
-gets one fixed line instead (a repository can ship both). The text is what `hotfix-log --brain ... prompt` renders. Always exits 0.
+The lane is recognised by the nearest `.session-env` with SESSION_KIND=hotfix and SESSION_BRAIN, read as text and never sourced, and is
+trusted only when `session-workspace` listed that folder, with the same session, brain and module, in ~/.config/adcm-toolkits/hotfix-lanes.json
+(a repository can ship a `.session-env` and a brain, not that file); any other marked folder gets one fixed line. Until the lane is
+recognised and registered nothing is spawned and no toolkit module is loaded. The text is what `hotfix-log --brain ... prompt` renders.
+Always exits 0.
 """
 import json
 import os
 import re
+import stat
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -16,17 +19,17 @@ ENV_FILE = '.session-env'
 SOURCES = (None, 'startup', 'clear', 'compact')  # resume and fork already carry the text in their transcript
 LEVELS = 6
 TIMEOUT = 10
-GIT_TIMEOUT = 3
+REGISTRY = os.path.join('.config', 'adcm-toolkits', 'hotfix-lanes.json')  # under the home folder; session-workspace writes it
+MAX_REGISTRY = 1 << 20
 MAX_CONTEXT = 9500  # Claude Code caps a hook's additionalContext at 10,000 characters
 SHOWN = 200  # of a session name or a folder in a one-line form
 MAX_NAME, MAX_REPOS = 100, 50  # longest session, module or repo name, and most repos, a lane can carry
-SAFE_NAME = re.compile(r'[A-Za-z0-9._/-]+')  # a repository can ship its own .session-env and brain: their names are untrusted text
-SAFE_PATH = re.compile(r'[A-Za-z0-9._/~-]{1,512}')  # so are their paths: nothing else from the env file or the plan is echoed
-UNSAFE = ("Hotfix lane: the lane's plan carries names outside the allowed characters, so the standing prompt was not injected; "
+SAFE_NAME = re.compile(r'[A-Za-z0-9._/-]+')  # names from the plan reach the context: anything else is never echoed
+SAFE_PATH = re.compile(r'[A-Za-z0-9._/~-]{1,512}')  # so are paths
+UNSAFE = ("Hotfix lane: the lane's plan carries names outside the allowed characters or lengths, so the standing prompt was not injected; "
           'run `hotfix-log --brain <brain> prompt` by hand.')
-FOREIGN = ("Hotfix lane: this folder's `.session-env` does not look like one written by `session-workspace` (brain path not absolute or "
-           'inside the folder, or the file is tracked by git), so no standing prompt was added; if the lane is yours, '
-           '`session-workspace --repair` rewrites it.')
+UNREGISTERED = ('Hotfix lane: this folder is not a hotfix lane registered by `session-workspace` on this machine, so no standing prompt was '
+                'added; if the lane is yours, `session-workspace --repair --apply` registers it.')
 OVERSIZED = 'Hotfix lane: the context for the standing prompt is too long for a hook; run `hotfix-log --brain <brain> prompt` by hand.'
 
 
@@ -80,42 +83,44 @@ def safe_paths(*paths):
     return all(isinstance(x, str) and SAFE_PATH.fullmatch(x) for x in paths)
 
 
-def inside(path, folder):
-    """The real path of `path` is `folder` or lies in it; samefile also catches another spelling of the case."""
-    d = os.path.realpath(path)
-    while not (d == folder or same_folder(d, folder)):
-        if d == os.path.dirname(d):
-            return False
-        d = os.path.dirname(d)
-    return True
-
-
-def tracked(folder):
-    """git tracks the folder's `.session-env`, so a clone brought it. No git or no work tree: not tracked. A timeout raises."""
-    import subprocess
-    try:  # fsmonitor off: the folder's own git config must not run anything
-        p = subprocess.run(['git', '-c', 'core.fsmonitor=false', '-C', folder, 'ls-files', '--error-unmatch', '--', ':(icase)' + ENV_FILE],
-                           stdin=subprocess.DEVNULL, capture_output=True, timeout=GIT_TIMEOUT)
-    except OSError:
-        return False
-    return p.returncode == 0
+def registered(folder, env):
+    """(brain, module) of the registry's entry for `folder` when it names the session, brain and module the env file does, else None.
+    The registry is a file of this user outside every repository. Whatever goes wrong in reading it, the folder is not registered."""
+    try:
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+        with os.fdopen(os.open(os.path.join(os.path.expanduser('~'), REGISTRY), flags), 'rb') as fh:
+            st = os.fstat(fh.fileno())
+            if not stat.S_ISREG(st.st_mode) or (hasattr(os, 'getuid') and (st.st_uid != os.getuid() or st.st_mode & 0o022)):
+                return None
+            data = json.loads(fh.read(MAX_REGISTRY).decode('utf-8'))
+        if type(data['version']) is not int or data['version'] != 1:
+            return None
+        entry = data['lanes'][folder]
+        brain, module = entry['brain'], entry['module']
+        if (entry['session'] != env['SESSION_NAME'] or brain != os.path.realpath(env['SESSION_BRAIN'])
+                or module != (env.get('SESSION_MODULE') or None)):
+            return None
+        return brain, module
+    except Exception:  # noqa: BLE001 - fail closed
+        return None
 
 
 def context(folder, env):
     """The additionalContext of a recognised lane, or None when its plan has no hotfix row."""
     import shlex
     import subprocess
-    brain, module = env['SESSION_BRAIN'], env.get('SESSION_MODULE')
-    if not safe(env.get('SESSION_NAME'), module or None) or not safe_paths(brain, folder):
+    entry = registered(folder, env)
+    if not entry:
+        return UNREGISTERED
+    brain, module = entry  # the registry's, not the env file's
+    if (not safe(env['SESSION_NAME'], module) or not safe_paths(brain, folder)
+            or max(len(env['SESSION_NAME']), len(module or '')) > MAX_NAME):
         return UNSAFE
-    if (not os.path.isabs(brain) or inside(brain, folder) or tracked(folder)
-            or max(len(env.get('SESSION_NAME') or ''), len(module or '')) > MAX_NAME):
-        return FOREIGN
     where = ['--brain', brain] + (['--module', module] if module else [])
     by_hand = 'hotfix-log ' + ' '.join(shlex.quote(x) for x in where)
     def failed(what):
         return ('Hotfix lane %s: its standing prompt could not be rendered; `%s prompt` %s; run it by hand to see the error; when the brain '
-                "folder no longer exists, `session-workspace --repair` rewrites the lane's keys." % (folder[:SHOWN], by_hand, what))
+                "folder no longer exists, `session-workspace --repair --apply` rewrites the lane's keys." % (folder[:SHOWN], by_hand, what))
     try:
         p = subprocess.run([sys.executable, '-B', HOTFIX_LOG] + where + ['prompt', '--json'], stdin=subprocess.DEVNULL,
                            capture_output=True, encoding='utf-8', errors='replace', timeout=TIMEOUT)
@@ -133,12 +138,12 @@ def context(folder, env):
                 or not safe_paths(cwd, got.get('brain'))):
             return UNSAFE
         if len(repos) > MAX_REPOS or any(len(r) > MAX_NAME for r in repos):
-            return FOREIGN
+            return UNSAFE
     except (ValueError, KeyError, TypeError):
         return failed('exited 0 with unreadable output')
     if name != env.get('SESSION_NAME') or not same_folder(cwd, folder):
         return ('Hotfix lane: the folder %s (session %s) and the plan disagree, so no standing prompt was added; the plan\'s hotfix session is '
-                '%s at %s: open that folder, or run `session-workspace --repair` or `--create` for that session.'
+                '%s at %s: open that folder, or run `session-workspace --repair --apply` or `--create` for that session.'
                 % (folder[:SHOWN], str(env.get('SESSION_NAME'))[:SHOWN], str(name)[:SHOWN], str(cwd)[:SHOWN]))
     header = ['Hotfix lane %s: this session was opened in the lane folder %s; its brain is %s.' % (name, folder, brain),
               "The lane's standing prompt is what `%s prompt` renders, the same text as the Hotfix block of prompts.html." % by_hand,

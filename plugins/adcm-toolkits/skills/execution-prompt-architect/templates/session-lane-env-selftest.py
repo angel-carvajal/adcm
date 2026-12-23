@@ -4,7 +4,8 @@
 Usage: python3 session-lane-env-selftest.py [--script PATH] [--only SUBSTR] [--keep]
 
 Reuses the container fixture of session-workspace-selftest.py (loaded as a module; its cases are not run). The cases that compare with
-0.30.0 take that release's scripts from git (commit OLD) and are SKIP where the commit cannot be read. Prints `PASS|FAIL|SKIP <case>`,
+0.30.0 take that release's scripts from git (commit OLD) and are SKIP where the commit cannot be read. Every run of a script has HOME
+inside the fixture; the suite fails when the real lane registry was created or modified while it ran. Prints `PASS|FAIL|SKIP <case>`,
 then `N/N passed`; exit 1 on any FAIL.
 """
 import argparse
@@ -26,6 +27,7 @@ Fx, need, sh, Skip, HF, REPOS = ws.Fx, ws.need, ws.sh, ws.Skip, ws.HF, ws.REPOS
 OLD = 'ea0ea56'  # 0.30.0
 SETTINGS = os.path.join('.claude', 'settings.local.json')
 LANE_KEYS = {'model': 'fable', 'effortLevel': 'high'}
+REGISTRY = os.path.join('.config', 'adcm-toolkits', 'hotfix-lanes.json')
 CASES = []
 
 
@@ -91,6 +93,134 @@ def old_scripts(fx):
         with open(os.path.join(d, n), 'wb') as fh:
             fh.write(subprocess.run(['git', '-C', HERE, 'show', '%s:./%s' % (OLD, n)], capture_output=True, check=True).stdout)
     return os.path.join(d, 'session_workspace.py')
+
+
+def registry(fx):
+    return os.path.join(fx.home, REGISTRY)
+
+
+def lanes(fx):
+    return json.loads(read(registry(fx)))['lanes']
+
+
+def put_registry(fx, text):
+    """The fixture's registry with this text (a dict: its lanes), as a 0600 regular file."""
+    path = registry(fx)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    if os.path.lexists(path):
+        os.remove(path)
+    with open(path, 'w', encoding='utf-8') as fh:
+        fh.write(json.dumps({'version': 1, 'lanes': text}) if isinstance(text, dict) else text)
+    os.chmod(path, 0o600)
+
+
+def real_registry():
+    """What the REAL home holds at the registry's path: the suites take it before and after and require it unchanged."""
+    path = os.path.join(os.path.expanduser('~'), REGISTRY)
+    if not os.path.lexists(path):
+        return 'absent'
+    st = os.lstat(path)
+    return (st.st_mode, st.st_ino, st.st_size, st.st_mtime_ns, read(path) if os.path.isfile(path) else None)
+
+
+# ---------------------------------------------------------------- the lane registry
+def entry(fx):
+    return {'session': HF, 'brain': fx.brain, 'module': None}
+
+
+@case()
+def create_registers_the_lane_and_the_dry_run_writes_nothing(fx):
+    out = run(fx, '--create')
+    need('would register the lane in %s' % registry(fx) in out and not os.path.lexists(registry(fx)), 'dry create: %s' % out)
+    run(fx, '--create', '--apply')
+    need(lanes(fx) == {lane(fx): entry(fx)} and json.loads(read(registry(fx)))['version'] == 1, 'entry: %s' % read(registry(fx)))
+    need(os.stat(registry(fx)).st_mode & 0o777 == 0o600, 'file mode')
+    need(os.stat(os.path.dirname(registry(fx))).st_mode & 0o777 == 0o700, 'folder mode')
+    need(os.listdir(os.path.dirname(registry(fx))) == ['hotfix-lanes.json'], 'a temp file was left')
+    need('lane registry' not in run(fx, '--status'), 'status of a registered lane')
+    need(run(fx, '--repair', '--apply').rstrip().endswith('repair: nothing to change'), 'repair of a registered lane')
+
+
+@case()
+def repair_adds_or_updates_the_entry_and_keeps_the_others(fx):
+    run(fx, '--create', '--apply')
+    other = {'/elsewhere/Acme-Hotfix': {'session': HF, 'brain': '/elsewhere/brain', 'module': 'modules/x'}}
+    for have, why in (({}, 'the lane is not registered'),
+                      ({lane(fx): dict(entry(fx), brain='/elsewhere/brain')}, 'the entry of the lane differs'),
+                      ({lane(fx): dict(entry(fx), session='Acme-Other')}, 'the entry of the lane differs'),
+                      ({lane(fx): dict(entry(fx), module='modules/x')}, 'the entry of the lane differs')):
+        put_registry(fx, dict(other, **have))
+        need('lane registry: %s (run --repair --apply)' % why in run(fx, '--status'), 'status: %s' % why)
+        before = read(registry(fx))
+        out = run(fx, '--repair')
+        need('would register the lane in' in out and read(registry(fx)) == before, 'dry repair: %s' % out)
+        run(fx, '--repair', '--apply')
+        need(lanes(fx) == dict(other, **{lane(fx): entry(fx)}), '%s: %s' % (why, lanes(fx)))
+
+
+@case()
+def remove_unregisters_the_lane_only(fx):
+    other = {'/elsewhere/Acme-Hotfix': {'session': HF, 'brain': '/elsewhere/brain', 'module': None}}
+    put_registry(fx, other)
+    run(fx, '--create', '--apply')
+    before = read(registry(fx))
+    out = run(fx, '--remove')
+    need('would unregister the lane from %s' % registry(fx) in out and read(registry(fx)) == before, 'dry remove: %s' % out)
+    run(fx, '--remove', '--apply')
+    need(not os.path.exists(lane(fx)) and lanes(fx) == other, 'after remove: %s' % lanes(fx))
+    run(fx, '--create', '--apply')
+    shutil.rmtree(lane(fx))  # deleted by hand: --remove still drops the entry
+    run(fx, '--remove', '--apply')
+    need(lanes(fx) == other, 'a folder deleted by hand: %s' % lanes(fx))
+
+
+@case()
+def a_refused_remove_keeps_the_entry(fx):
+    run(fx, '--create', '--apply')
+    with open(lane(fx, 'mine.txt'), 'w', encoding='utf-8') as fh:
+        fh.write('x\n')
+    code = fx.run('--session', HF, '--remove', '--apply')[0]
+    need(code == 1 and lanes(fx) == {lane(fx): entry(fx)}, 'refused: %s %s' % (code, lanes(fx)))
+
+
+@case()
+def a_registry_that_cannot_be_trusted_is_not_overwritten(fx):
+    run(fx, '--create', '--apply')
+    target = os.path.join(fx.tmp, 'target.json')
+
+    def symlink():
+        put_registry(fx, {})
+        os.replace(registry(fx), target)
+        os.symlink(target, registry(fx))
+
+    def group_writable():
+        put_registry(fx, {})
+        os.chmod(registry(fx), 0o620)
+
+    for spoil in (lambda: put_registry(fx, 'not json'), lambda: put_registry(fx, '{"version": 2, "lanes": {}}'),
+                  lambda: put_registry(fx, '{"version": 1}'), lambda: put_registry(fx, '[]'), symlink, group_writable):
+        spoil()
+        before = (read(registry(fx)), os.lstat(registry(fx)).st_mode)
+        for mode in (('--repair', '--apply'), ('--remove',)):
+            code, out, err = fx.run('--session', HF, *mode)
+            need(code == 1 and 'warning: lane registry %s left untouched' % registry(fx) in out and 'Traceback' not in err,
+                 '%s %s: %s %s %s' % (mode, before, code, out, err))
+            need((read(registry(fx)), os.lstat(registry(fx)).st_mode) == before, 'overwritten: %s' % (before,))
+        need('cannot be used' in run(fx, '--status'), 'status')
+
+
+@case()
+def a_dev_folder_never_touches_the_registry(fx):
+    for mode in (('--create', '--apply'), ('--repair', '--apply'), ('--status',), ('--remove', '--apply')):
+        out = run(fx, *mode, session='Acme-Dev2')
+        need('registr' not in out and not os.path.lexists(registry(fx)), '%s: %s' % (mode, out))
+
+
+@case(**ws.PCFG)
+def a_planner_folder_never_touches_the_registry(fx):
+    for mode in (('--create', '--apply'), ('--repair', '--apply'), ('--status',), ('--remove', '--apply')):
+        out = run(fx, *mode, session=ws.PLANNER[0])
+        need('registr' not in out and not os.path.lexists(registry(fx)), '%s: %s' % (mode, out))
 
 
 # ---------------------------------------------------------------- the env file
@@ -272,16 +402,20 @@ def a_0_30_0_lane_repaired_equals_a_new_one_and_can_be_removed(fx):
     need('SESSION_KIND' not in read(lane(fx, '.session-env')).decode() and 'model' not in settings(fx), 'not a 0.30.0 lane')
     fx.script = new
     need('env: .session-env differs from the plan' in run(fx, '--status'), 'status must ask for the repair')
+    need(not os.path.lexists(registry(fx)), '0.30.0 registers nothing')
     before = fx.snapshot()
     out = run(fx, '--repair')
+    need('would register the lane in' in out, 'dry repair must list the registration: %s' % out)
     need('would write %s/.session-env' % HF in out and 'would set model fable' in out and fx.snapshot() == before, 'dry repair: %s' % out)
     run(fx, '--repair', '--apply')
-    repaired = files(lane(fx))
+    repaired, registered = files(lane(fx)), lanes(fx)
+    need(registered == {lane(fx): entry(fx)}, 'repaired lane not registered: %s' % registered)
     need('env: .session-env ok' in run(fx, '--status'), 'status after the repair')
     run(fx, '--remove', '--apply')
     need(not os.path.exists(lane(fx)), 'a repaired lane was not removed')
     run(fx, '--create', '--apply')
     fresh = files(lane(fx))
+    need(lanes(fx) == registered, 'the entry of a new lane differs: %s / %s' % (registered, lanes(fx)))
     for n in ('.session-env', 'SESSION-ENV.md'):
         need(repaired[n] == fresh[n], '%s differs: %s / %s' % (n, repaired[n], fresh[n]))
     need(json.loads(repaired[SETTINGS]) == json.loads(fresh[SETTINGS]), 'settings differ: %s / %s' % (repaired[SETTINGS], fresh[SETTINGS]))
@@ -294,6 +428,7 @@ def main():
     ap.add_argument('--keep', action='store_true')
     args = ap.parse_args()
     passed = total = skipped = 0
+    home = real_registry()
     for fn, prefix, kw in CASES:
         if args.only and args.only not in fn.__name__:
             continue
@@ -311,8 +446,11 @@ def main():
         finally:
             if not args.keep:
                 shutil.rmtree(tmp, ignore_errors=True)
+    untouched = real_registry() == home
+    if not untouched:
+        print('FAIL the real lane registry was created or modified by this run')
     print('%d/%d passed%s' % (passed, total, ' · %d SKIP' % skipped if skipped else ''))
-    return 0 if passed + skipped == total else 1
+    return 0 if passed + skipped == total and untouched else 1
 
 
 if __name__ == '__main__':

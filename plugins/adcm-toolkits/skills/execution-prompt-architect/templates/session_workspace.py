@@ -45,6 +45,8 @@ HOTFIX lane only (the plan's `hotfix` session): `.session-env` ends with SESSION
 brain>' and, in a module, SESSION_MODULE='<module>' (what the lane's commands pass as `hotfix-log --brain ... --module ...`; the brain is
 found through the main clones' `ai-brain` links, never the planner's clone), and --create/--repair add `model` and `effortLevel`, from the
 LAUNCH line of hotfix-prompt.tmpl, to the folder's .claude/settings.local.json (a key already there is never overwritten).
+--create --apply and --repair --apply also record the lane in ~/.config/adcm-toolkits/hotfix-lanes.json (the user's, outside every repository;
+0600): the SessionStart hook gives its prompt only to a folder listed there. --remove deletes the entry, --status says when it is missing or differs.
 PLANNER (a `### Sessions` row with Workspace `planner`, read from the `planner` key of session_plan; owns no wave, no environment): --create
 builds `<root>/<Planner>/` with a clean full clone of EVERY repo under the root (same per-clone rules as a dev, but no `.env*`
 files, no `.session-env`, no `SESSION-ENV.md`) and `<root>/<Planner>/<brain folder>` = a real `git clone` of the main brain's
@@ -110,8 +112,10 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
+import tempfile
 import unicodedata
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -265,6 +269,7 @@ class Ctx:
         self.apply, self.root, self.session, self.repos, self.brain = apply, root, session, repos, brain
         self.env, self.preview = env, preview
         self.lane = []  # hotfix lane only: the extra [(name, value)] of its .session-env (lane_env)
+        self.hotfix = False  # the session is the plan's hotfix session: --remove also unregisters it
         self.base = os.path.join(root, session)
         self.changes, self.memory_from, self.project_root, self.failed = 0, None, None, False
         self.planner, self.pbrain = False, None  # planner: pbrain = the brain folder of its own clone of the brain's repo
@@ -642,6 +647,97 @@ def lane_env(ctx, brain, module):
     return keys
 
 
+def registry_path():
+    return os.path.join(os.path.expanduser('~'), '.config', 'adcm-toolkits', 'hotfix-lanes.json')
+
+
+def read_registry():
+    """(data, None) or (None, why): the user's list of hotfix lanes, the only folders the SessionStart hook trusts. Absent: an empty one.
+    A file the hook would not trust (not a regular file of this user that only this user can write, or not JSON of version 1) is never
+    rewritten."""
+    path = registry_path()
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return {'version': 1, 'lanes': {}}, None
+    except OSError as exc:
+        return None, exc.strerror or exc.__class__.__name__
+    if not stat.S_ISREG(st.st_mode) or (hasattr(os, 'getuid') and (st.st_uid != os.getuid() or st.st_mode & 0o022)):
+        return None, 'not a regular file of this user that only this user can write'
+    data, err = read_json(path)
+    if err or type(data.get('version')) is not int or data['version'] != 1 or not isinstance(data.get('lanes'), dict):
+        return None, 'not readable JSON of version 1'
+    return data, None
+
+
+def write_registry(ctx, data):
+    """Replace the registry atomically (0600, its folder created 0700); an OS error is a warning and a failed run."""
+    path, tmp = registry_path(), None
+    folder = os.path.dirname(path)
+    try:
+        if not os.path.isdir(folder):
+            os.makedirs(folder, exist_ok=True)
+            os.chmod(folder, 0o700)
+        fd, tmp = tempfile.mkstemp(dir=folder, prefix='.hotfix-lanes-')
+        with os.fdopen(fd, 'w', encoding='utf-8') as fh:
+            fh.write(json.dumps(data, indent=2) + '\n')
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError as exc:
+        if tmp and os.path.lexists(tmp):
+            os.unlink(tmp)
+        warn('cannot write %s: %s' % (path, exc.strerror or exc.__class__.__name__))
+        ctx.failed = True
+
+
+def lane_key(ctx):
+    """The lane folder as the registry names it: its real path, spelled as the disk spells it."""
+    import hotfix_log
+    return hotfix_log.on_disk(os.path.realpath(ctx.base))
+
+
+def lane_entry(ctx):
+    keys = dict(ctx.lane)
+    return {'session': ctx.session, 'brain': os.path.realpath(keys['SESSION_BRAIN']), 'module': keys.get('SESSION_MODULE')}
+
+
+def set_lane(ctx, key, entry):
+    """Set the registry's entry of the lane folder `key` (None: delete it); the other entries stay as they are."""
+    data, why = read_registry()
+    if why:
+        warn('lane registry %s left untouched: %s (fix or delete it, then run --repair)' % (registry_path(), why))
+        ctx.failed = True
+        return
+    lanes = data['lanes']
+    if lanes.get(key) == entry:
+        return
+    if entry is None:
+        del lanes[key]
+    else:
+        lanes[key] = entry
+    verb = 'unregister the lane from' if entry is None else 'register the lane in'
+    ctx.act('%s %s' % (verb, registry_path()), lambda: write_registry(ctx, data))
+
+
+def register(ctx):
+    """Hotfix lane with its env file: the entry the SessionStart hook looks for."""
+    if ctx.lane and env_values(ctx) is not None:
+        set_lane(ctx, lane_key(ctx), lane_entry(ctx))
+
+
+def registry_status(ctx):
+    """'' when the lane is registered as --repair would write it (or has nothing to register), else the --status line that says why not."""
+    if not ctx.lane or env_values(ctx) is None:
+        return ''
+    data, why = read_registry()
+    if why:
+        return 'lane registry: %s cannot be used (%s): the session-start hook adds no prompt' % (registry_path(), why)
+    got = data['lanes'].get(lane_key(ctx))
+    if got == lane_entry(ctx):
+        return ''
+    return 'lane registry: %s (run --repair --apply)' % ('the lane is not registered' if got is None else 'the entry of the lane differs')
+
+
 def env_values(ctx):
     """[(name, value)] of the session's environment, or None without a complete environment row."""
     e = ctx.env or {}
@@ -751,6 +847,7 @@ def do_create(ctx):
         lane_settings(ctx)
     if not ctx.planner:
         write_env(ctx)
+        register(ctx)
     rows = [os.path.basename(ctx.pbrain_repo)] if ctx.nm else ctx.repos
     rc = commit_readme(ctx, lambda t: upsert_row(t, ctx.session, rows),
                        'docs: workspace row for session %s' % ctx.session) or int(ctx.unprotected)
@@ -798,6 +895,8 @@ def do_status(ctx):
     say('memory: %s' % ('%s · %d file(s)' % (tgt, memory_files(tgt)) if tgt else 'not set'))
     if not ctx.planner:
         say(env_status(ctx))
+    if registry_status(ctx):
+        say(registry_status(ctx))
     return bad
 
 
@@ -931,6 +1030,7 @@ def do_repair(ctx):
         lane_settings(ctx)
         if not ctx.planner:
             write_env(ctx)
+            register(ctx)
         say(trust_line(ctx))
         say('config dir used: ' + config_dir())
     say('repair: nothing to change' if not ctx.changes else
@@ -1098,6 +1198,7 @@ def refusals(ctx):
 
 def do_remove(ctx):
     say('session %s: remove %s%s' % (ctx.session, ctx.base, '' if ctx.apply else ' (plan only: add --apply)'))
+    key = lane_key(ctx) if ctx.hotfix else None  # while the folder is still there
     if os.path.lexists(ctx.base):
         bad = refusals(ctx)
         if bad:
@@ -1117,6 +1218,8 @@ def do_remove(ctx):
         ctx.act('delete %s' % ctx.base, lambda: shutil.rmtree(ctx.base))
     else:
         say('  nothing to delete: %s does not exist' % ctx.base)
+    if ctx.hotfix:
+        set_lane(ctx, key, None)
     return commit_readme(ctx, lambda t: drop_row(t, ctx.session), 'docs: drop workspace row for session %s' % ctx.session)
 
 
@@ -1848,6 +1951,7 @@ def main(argv=None):
         return 1
     ctx = Ctx(args.apply, root, args.session, ses['repos'], brain, ses.get('env'), ses.get('preview'))
     ctx.memory_from, ctx.project_root = args.memory_from, os.path.expanduser(plan['project_root'])
+    ctx.hotfix = ses is hf
     if ses is hf and args.mode != 'remove':
         ctx.lane = lane_env(ctx, brain, args.module)
     rc = {'create': do_create, 'status': do_status, 'remove': do_remove, 'repair': do_repair}[args.mode](ctx)
