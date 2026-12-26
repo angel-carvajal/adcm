@@ -35,7 +35,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RELEASE = "0.31.0"  # what plugin.json, the template Protocol line and __version__ must all say
+RELEASE = "0.31.1"  # what plugin.json, the template Protocol line and __version__ must all say
 VERSION = RELEASE  # the checker's own __version__ (read in main) drives the fixtures
 FILES = ("status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl",
          "prompts-regen.py", "prompts-html.tmpl", "courier_preflight.py", "plan_audit.py", "docsync_apply.py",
@@ -79,7 +79,8 @@ PHASE_LINES = {"phases": "One clean session per phase: a phase never continues i
                "brain_sync": "BRAIN SYNC first: `brain-lock --brain docs sync`.",
                "claim_step": "CLAIM before any work: `session-plan --brain docs --claim W1 --plan <fp>`.",
                "handoff_commit": "Close: `brain-lock --brain docs commit -m \"docs(w1): handoff a\" --push -- handoffs/W1-01-a.md`.",
-               "stamp_step": "Doc-sync B: `session-plan --brain docs --stamp`."}
+               "stamp_step": "Doc-sync B: `session-plan --brain docs --stamp`.",
+               "lowercase": "Session names are lowercase, and so are their folders."}
 LINKS_ONCE = "The courier's links block is pasted exactly once per delivery close, as the last lines of the final message."
 GUARD_TPL = "# fake template artifact-guard.py (selftest v1)\n"
 MERGE_GUARD = "# merge-guard hook (selftest)\n"
@@ -320,7 +321,8 @@ EXEC_DEFAULTS = dict(protocol=VERSION, types=TYPES, digest=True, last_log="s4", 
                      reviewer=True, merge_rule=True, links_once=True, automerge=False, s7text={}, map_step=True, notify=True,
                      phases=True, handoff=True, docsync=True, planaudit=True, mainthread=True, spend=True, launch=True, evidence=True,
                      session_rule=True, brain_lock=True,
-                     brain_sync=True, claim_step=True, handoff_commit=True, stamp_step=True)
+                     brain_sync=True, claim_step=True, handoff_commit=True, stamp_step=True,
+                     lowercase=True)
 
 
 def exec_doc(waves, **o):
@@ -458,7 +460,7 @@ LEGACY_FLAGS = dict(protocol=None, types=(), digest=False, last_log=None, nxt=No
                     reviewer=False, merge_rule=False, links_once=False, map_step=False, notify=False,
                     phases=False, handoff=False, docsync=False, planaudit=False, mainthread=False, spend=False, launch=False, evidence=False,
                     session_rule=False, brain_lock=False,
-                    brain_sync=False, claim_step=False, handoff_commit=False, stamp_step=False)
+                    brain_sync=False, claim_step=False, handoff_commit=False, stamp_step=False, lowercase=False)
 
 
 def legacy_08(ctx, name, under="", scripts="none"):
@@ -500,7 +502,8 @@ MARKERS_ON = {"digest_line": True, "last_log_s4": True, "next_label": True, "blo
               "docsync_check": True, "plan_audit_check": True, "main_thread": True,
               "spend_report": True, "launch_line": True, "evidence_ask": True,
               "session_rule": True, "brain_lock": True,
-              "brain_sync": True, "claim_step": True, "handoff_commit": True, "stamp_step": True}
+              "brain_sync": True, "claim_step": True, "handoff_commit": True, "stamp_step": True,
+              "lowercase_lanes": True}
 
 
 def markers_check(t, d, **want):
@@ -625,7 +628,7 @@ def case_legacy_011(ctx, t):
                       docsync_check=False, plan_audit_check=False, main_thread=False,
                       spend_report=False, launch_line=False, evidence_ask=False,
                       session_rule=False, brain_lock=False,
-                      brain_sync=False, claim_step=False, handoff_commit=False, stamp_step=False)
+                      brain_sync=False, claim_step=False, handoff_commit=False, stamp_step=False, lowercase_lanes=False)
         t.eq(d.get("needed"), ["execute"], "needed")
 
 
@@ -756,13 +759,13 @@ def case_phase_markers(ctx, t):
              "spend_report": "spend-report", "launch_line": "launch-line", "evidence_ask": "evidence-ask",
              "session_rule": "session-rule", "brain_lock": "brain-lock",
              "brain_sync": "brain-sync", "claim_step": "claim-step", "handoff_commit": "handoff-commit",
-             "stamp_step": "stamp-step"}
+             "stamp_step": "stamp-step", "lowercase_lanes": "lowercase-lanes"}
     option = {"phase_sessions": "phases", "handoff_token": "handoff", "docsync_check": "docsync",
               "plan_audit_check": "planaudit", "main_thread": "mainthread",
               "spend_report": "spend", "launch_line": "launch", "evidence_ask": "evidence",
               "session_rule": "session_rule", "brain_lock": "brain_lock",
               "brain_sync": "brain_sync", "claim_step": "claim_step", "handoff_commit": "handoff_commit",
-              "stamp_step": "stamp_step"}
+              "stamp_step": "stamp_step", "lowercase_lanes": "lowercase"}
     for key, name in names.items():
         t.tag = f"({key} off) "
         d = both(ctx, t, fresh(ctx, "p-" + key, W3, ex={option[key]: False}), rc=1)
@@ -798,6 +801,20 @@ def case_markers_028(ctx, t):
         t.ok("brain-sync, claim-step, handoff-commit, stamp-step" in line, f"EXECUTE line names the four, got {line!r}")
     t.tag = "(0.28 execute.md) "
     d = both(ctx, t, fresh(ctx, "m28", W3), rc=0)
+    if d:
+        t.eq(d.get("needed"), [], "needed")
+
+
+def case_markers_0311(ctx, t):
+    """0.31.1: a 0.31.0 execute.md (no lowercase naming rule) is flagged and named; one with it passes."""
+    t.tag = "(0.31.0 execute.md) "
+    d = both(ctx, t, fresh(ctx, "m310", W3, ex={"lowercase": False, "protocol": "0.31.0"}), rc=1)
+    if d:
+        t.eq(d.get("needed"), ["execute"], "needed")
+        markers_check(t, d, lowercase_lanes=False, protocol_line=blk(d, "execute", "markers", "protocol_line"))
+        t.ok("lowercase-lanes" in exec_line(d), f"EXECUTE line names lowercase-lanes, got {exec_line(d)!r}")
+    t.tag = "(0.31.1 execute.md) "
+    d = both(ctx, t, fresh(ctx, "m311", W3), rc=0)
     if d:
         t.eq(d.get("needed"), [], "needed")
 
@@ -2327,6 +2344,7 @@ CASES = [
     ("merge_markers", case_merge_markers),
     ("phase_markers", case_phase_markers),
     ("markers_028", case_markers_028),
+    ("markers_0311", case_markers_0311),
     ("hotfix_files_0290", case_hotfix_files_0290),
     ("real_execute_template", case_real_execute_template),
     ("modules", case_modules),

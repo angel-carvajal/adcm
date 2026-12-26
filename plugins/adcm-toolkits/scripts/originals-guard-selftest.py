@@ -33,13 +33,13 @@ def _init_with_plan_dir(self, guard):
 
 H.Ctx.__init__ = _init_with_plan_dir
 
-SESSIONS = ("| Session | Goal | Repos | Workspace | Preview |\n|---|---|---|---|---|\n| Acme-Dev1 | Build | {repos} | {ws} | — |\n"
-            "| Acme-Planner | Planning | — | planner | — |\n")
-HOTFIX_ROW = "| Acme-Hotfix | Hotfixes | all | hotfix | acme-hotfix |\n"
+SESSIONS = ("| Session | Goal | Repos | Workspace | Preview |\n|---|---|---|---|---|\n| acme-dev1 | Build | {repos} | {ws} | — |\n"
+            "| acme-planner | Planning | — | planner | — |\n")
+HOTFIX_ROW = "| acme-hotfix | Hotfixes | all | hotfix | acme-hotfix |\n"
 
 
 class World:
-    """<base>/ai/ai-brain (docs) · <base>/projects/{web,api} originals · {Acme-Dev1/web} dev clone · Acme-Planner/ai-brain."""
+    """<base>/ai/ai-brain (docs) · <base>/projects/{web,api} originals · {acme-dev1/web} dev clone · acme-planner/ai-brain."""
 
     def __init__(self, c, base="proj", glyph="☐", ws="own", explicit=True, stamp=None, link=True, keep_docs=True,
                  rootname="projects", rootline=False, repos="web", hotfix=False, devs=True):
@@ -48,14 +48,14 @@ class World:
         c.prompt("modo directo")  # R2 off: bulk cases make many calls; O1 does not depend on it (see the direct-mode case)
         self.R, self.docs = os.path.join(self.P, rootname), os.path.join(self.P, "ai", "ai-brain")
         self.web, self.api = os.path.join(self.R, "web"), os.path.join(self.R, "api")
-        self.dev, self.devweb = os.path.join(self.R, "Acme-Dev1"), os.path.join(self.R, "Acme-Dev1", "web")
-        self.planner = os.path.join(self.R, "Acme-Planner")
+        self.dev, self.devweb = os.path.join(self.R, "acme-dev1"), os.path.join(self.R, "acme-dev1", "web")
+        self.planner = os.path.join(self.R, "acme-planner")
         for d in (self.web, self.api, self.devweb, os.path.join(self.planner, "ai-brain"), self.docs):
             os.makedirs(d, exist_ok=True)
         for d in (self.web, self.api, self.devweb):
             os.makedirs(os.path.join(d, ".git"), exist_ok=True)
             open(os.path.join(d, "README.md"), "w").close()
-        self.hotfix, self.hotfixweb = os.path.join(self.R, "Acme-Hotfix"), os.path.join(self.R, "Acme-Hotfix", "web")
+        self.hotfix, self.hotfixweb = os.path.join(self.R, "acme-hotfix"), os.path.join(self.R, "acme-hotfix", "web")
         self.hotfixapi = os.path.join(self.hotfix, "api")
         if hotfix:
             for d in (self.hotfixweb, self.hotfixapi):
@@ -72,23 +72,23 @@ class World:
     def docs_write(self, glyph="☐", ws="own", explicit=True, stamp=None):
         cols = "Session | Milestone | " if explicit else ""
         seps = "---|---|" if explicit else ""
-        row = "| %s | **W1** | T-W1-1 | — | acme-ctx | main | %s— |\n" % (glyph, "Acme-Dev1 | H1 | " if explicit else "")
+        row = "| %s | **W1** | T-W1-1 | — | acme-ctx | main | %s— |\n" % (glyph, "acme-dev1 | H1 | " if explicit else "")
         with open(os.path.join(self.docs, "task.md"), "w", encoding="utf-8") as fh:
             fh.write("# Acme\n\n## Wave map\n\n| Status | Wave | Tasks | Gate | Skills to load | Base branch | %sDepends on |\n|---|---|---|---|---|---|%s---|\n%s\n## Logbook\n"
                      % (cols, seps, row))
         sec5 = ("## 5. Wave map (identity)\n\n| Wave | Tasks | Gate | Skills to load | Base branch | %sDepends on |\n"
-                "|---|---|---|---|---|%s---|\n| **W1** | T-W1-1 | — | acme-ctx | main | %s— |\n" % (cols, seps, "Acme-Dev1 | H1 | " if explicit else ""))
+                "|---|---|---|---|---|%s---|\n| **W1** | T-W1-1 | — | acme-ctx | main | %s— |\n" % (cols, seps, "acme-dev1 | H1 | " if explicit else ""))
         if explicit:
             if self.rootline:
                 sec5 += "\n> **Root:** %s\n" % os.path.relpath(self.R, self.docs)
             table = SESSIONS.format(ws=ws, repos=self.repos)
             if not self.devs:
-                table = table.replace("| Acme-Dev1 | Build | %s | %s | — |\n" % (self.repos, ws), "")
+                table = table.replace("| acme-dev1 | Build | %s | %s | — |\n" % (self.repos, ws), "")
             sec5 += ("\n> **Max sessions:** 2\n\n### Sessions\n\n" + table + (HOTFIX_ROW if self.hotfix_row else "")
                      + "\n### Milestones\n\n| Milestone | Title | Exit |\n|---|---|---|\n| H1 | Base | W1 merged |\n")
         s7 = ""
         if stamp:
-            s7 = "### W1 · a — Title — 🔄 started\n\n```text\nStart a clean session\nSESSION: Acme-Dev1 · cwd %s · waits —\n```\n" % stamp
+            s7 = "### W1 · a — Title — 🔄 started\n\n```text\nStart a clean session\nSESSION: acme-dev1 · cwd %s · waits —\n```\n" % stamp
         with open(os.path.join(self.docs, "execute.md"), "w", encoding="utf-8") as fh:
             fh.write("# Acme\n\n" + sec5 + "\n## 6. Attack checklists\n\n- none\n\n## 7. Phase prompts\n\n" + s7)
 
@@ -152,9 +152,9 @@ def cases():
                   ("Edit", {"file_path": os.path.join(w.web, "README.md"), "old_string": "a", "new_string": "b"}),
                   ("MultiEdit", {"file_path": os.path.join(w.api, "x.py"), "edits": []}),
                   ("NotebookEdit", {"notebook_path": os.path.join(w.web, "n.ipynb"), "new_source": "x"})]
-        got = [denied(c.tool(t, i, sub=s), "O1", "es un repo original", "<DevN>") for t, i in probes for s in (False, True)]
+        got = [denied(c.tool(t, i, sub=s), "O1", "es un repo original", "<devN>") for t, i in probes for s in (False, True)]
         name = c.tool("Write", probes[0][1])
-        return first(*got, None if "`web`" in name.reason and f"{w.R}/<DevN>/web" in name.reason else f"text: {name.reason}")
+        return first(*got, None if "`web`" in name.reason and f"{w.R}/<devN>/web" in name.reason else f"text: {name.reason}")
 
     @add("o1_edit_tools_allowed_places")
     def _(c):
@@ -208,7 +208,7 @@ def cases():
         cmds = [(w.devweb, "git commit -m x"), (w.devweb, "git add -A && git commit -m x && git push"), (w.dev, f"git -C {q(w.devweb)} checkout -b t"),
                 (w.dev, "cd web && git commit -m x"), (w.dev, f"cd {q(w.devweb)} && git reset --hard"), (w.devweb, "git rebase origin/main"),
                 (w.P, f"git -C {q(w.planner)}/ai-brain commit -m x"), (w.planner, "git -C ai-brain push"), (w.docs, "git commit -m x"),
-                (w.web, f"git -C {q(w.devweb)} commit -m x"), (w.devweb, "git -C ../.. status"), (w.web, "cd ../Acme-Dev1/web && git add .")]
+                (w.web, f"git -C {q(w.devweb)} commit -m x"), (w.devweb, "git -C ../.. status"), (w.web, "cd ../acme-dev1/web && git add .")]
         return first(*[allowed(run_at(c, cwd, cmd, sub=s)) and f"{cmd!r}: {allowed(run_at(c, cwd, cmd, sub=s))}" for cwd, cmd in cmds for s in (False, True)])
 
     @add("o1_shell_writes_denied")
@@ -233,7 +233,7 @@ def cases():
                 f"echo 'rm -rf {w.web}'", f"echo \"git -C {w.web} commit\" > /tmp/note", f"find {web} -name '*.py'", f"find {web} -type f | xargs wc -l",
                 f"sed -n '1,5p' {web}/a", f"sed 's/a/b/' {web}/a > /tmp/b", f"tee /tmp/x < {web}/a", f"cd {web} && ls && cat README.md", f"stat {web}",
                 f"python3 -c 'print(1)' {web}", f"ln -s {web}/a /tmp/lnk", f"mkdir -p /tmp/d && touch /tmp/d/f", f"dd if={web}/a of=/tmp/a", f"rm /tmp/old",
-                "python3 /x/session_workspace.py --brain /x --session Acme-Planner --refresh", f"cd {web} && git status && git log -1 | head -3"]
+                "python3 /x/session_workspace.py --brain /x --session acme-planner --refresh", f"cd {web} && git status && git log -1 | head -3"]
         return allow_all(c, w.dev, cmds)
 
     @add("o1_dev_folder_writes_allowed")
@@ -347,7 +347,7 @@ def cases():
         w = World(c)
         o = run_at(c, w.devweb, f"git -C {q(w.web)} commit -m x")
         text = o.reason.split("]: ", 1)[1] if "]: " in o.reason else o.reason
-        return first(denied(o, "O1", "`web`", f"{w.R}/<DevN>/web", "planner"), None if len(text) < 260 and "\n" not in text else f"too long: {len(text)}")
+        return first(denied(o, "O1", "`web`", f"{w.R}/<devN>/web", "planner"), None if len(text) < 260 and "\n" not in text else f"too long: {len(text)}")
 
     @add("o1_inactive_legacy_workspace_main")
     def _(c):
@@ -650,7 +650,7 @@ def cases():
         web = q(w.web)
         bad = [f"git archive -o {web}/o.tar HEAD", f"git diff --output={web}/d.diff", f"git log --output {web}/l.txt", f"git format-patch -o {web}/p -1",
                f"git push {web} HEAD:refs/heads/x", f"git push {w.web} main", "git push ../../web main"]
-        good = ["git archive -o /tmp/o.tar HEAD", "git diff --output=/tmp/d.diff", "git push origin main", "git push ../Acme-Dev1/web main", "git push git@example.com:a/b.git"]
+        good = ["git archive -o /tmp/o.tar HEAD", "git diff --output=/tmp/d.diff", "git push origin main", "git push ../acme-dev1/web main", "git push git@example.com:a/b.git"]
         return first(deny_all(c, w.devweb, bad, "web", subs=(False,)), allow_all(c, w.devweb, good, subs=(False,)))
 
     @add("o1_ordinary_commands_are_never_denied_corpus")

@@ -1992,7 +1992,7 @@ def case_lanes_real_templates(ctx, t):
     r = ctx.run(br, "--no-git", digest=dg)
     t.eq(r.rc, 0, "exit")
     t.eq([x for x in r.lines if x.startswith("PHASE")],
-         ["PHASE [Acme-Dev1] W1 · closed a · next b · handoffs/W1-01-a.md · main 12B/3R/1c · paste: --prompt"],
+         ["PHASE [acme-dev1] W1 · closed a · next b · handoffs/W1-01-a.md · main 12B/3R/1c · paste: --prompt"],
          "the 🔄 wave of the template's first session; the second waits on W1")
     t.ok("NEXT ☐ none ready (waiting on W1)" in r.out, f"NEXT: {find(r.lines, 'NEXT')!r}")
     r = ctx.run(br, "--no-git", "--prompt", digest=dg)
@@ -2020,10 +2020,40 @@ def case_lanes_fallback(ctx, t):
     t.ok("--session" in r.err, "stderr says the flag was ignored")
 
 
+def case_session_name_case(ctx, t):
+    """A session id matches --session and the cwd folder whatever the letter case; the output keeps the table's spelling."""
+    dg = lanes_digest(ctx)
+    for tag, table, other in (("legacy", str, str.lower), ("lower", str.lower, str.title)):
+        b = ms_brain(ctx, "nc-" + tag, MS_HANDOFFS, sessions=[(table(s[0]), *s[1:]) for s in MS_SESSIONS + PL_SESSIONS[-1:]],
+                     waves=[(w, g, table(s), m, d) for w, g, s, m, d in MS_WAVES])
+        name, pl = table("Acme-Quoter"), table("acme-planner")
+        cwd = os.path.join(ctx.path("nc-" + tag), "projects", other(name))
+        os.makedirs(cwd)
+        want = ctx.run(b, "--no-git", "--session", name, digest=dg).lines
+        t.eq([x[:len(name) + 8] for x in want if x.startswith("PHASE")], ["PHASE [%s]" % name], tag + " exact spelling")
+        for how, r in (("--session", ctx.run(b, "--no-git", "--session", other(name), digest=dg)),
+                       ("cwd", ctx.run(b, "--no-git", digest=dg, cwd=cwd))):
+            t.eq((r.rc, r.lines), (0, want), "%s %s in the other case" % (tag, how))
+        r = ctx.run(b, "--no-git", "--session", other(pl), digest=dg)
+        t.eq([x.split(":")[0] for x in r.lines if x.startswith("PLANNER")], ["PLANNER [%s]" % pl], tag + " planner in the other case")
+
+
+def case_hotfix_name_case(ctx, t):
+    """The hotfix folder and --session hotfix are recognised in any letter case, and the folder is not reported as stray."""
+    b, proj = ho_world(ctx, "nh1")
+    dg = hf_digest(ctx)
+    name = HO_SESSIONS[-1][0]
+    want = ctx.run(b, "--session", name, digest=dg, cwd=ctx.root).lines
+    t.ok(any(x.startswith("HOTFIX [%s]" % name) for x in want), "exact spelling")
+    t.eq(ctx.run(b, "--session", name.title(), digest=dg, cwd=ctx.root).lines, want, "--session in the other case")
+    os.rename(f"{proj}/{name}", f"{proj}/{name.title()}")
+    t.eq(ctx.run(b, digest=dg, cwd=f"{proj}/{name.title()}").lines, want, "cwd in the other case")
+
+
 # ------------------------------------------------------------------ 0.28.0: the planner session
-PL_SESSIONS = MS_SESSIONS + [("Acme-Planner", "Planning", "—", "planner", "—")]
-PL_ROWS = ["| 2026-01-08T09:00:00Z | Acme-Planner | +W5 | add docs |",
-           "| 2026-01-09T10:30:00Z | Acme-Planner | +W6 ~W4 | more work |"]
+PL_SESSIONS = MS_SESSIONS + [("acme-planner", "Planning", "—", "planner", "—")]
+PL_ROWS = ["| 2026-01-08T09:00:00Z | acme-planner | +W5 | add docs |",
+           "| 2026-01-09T10:30:00Z | acme-planner | +W6 ~W4 | more work |"]
 PL_CHANGES = "# Plan changes\n\n| Time | Planner | Waves | Message |\n|---|---|---|---|\n" + "\n".join(PL_ROWS) + "\n"
 
 
@@ -2032,7 +2062,7 @@ def case_planner_plan_line_from_latest_row(ctx, t):
     dg = lanes_digest(ctx)
     b = ms_brain(ctx, "pl1", MS_HANDOFFS, sessions=PL_SESSIONS)
     ctx.write("pl1/ai/ai-brain/plan-changes.md", PL_CHANGES)
-    want = "PLAN: changed 2026-01-09T10:30:00Z by Acme-Planner · +W6 ~W4"
+    want = "PLAN: changed 2026-01-09T10:30:00Z by acme-planner · +W6 ~W4"
     for flags in ((), ("--session", "Acme-Quoter")):
         r = ctx.run(b, "--no-git", *flags, digest=dg)
         t.eq(r.rc, 0, "exit")
@@ -2055,22 +2085,22 @@ def case_planner_digest(ctx, t):
     dg = lanes_digest(ctx)
     b = ms_brain(ctx, "pl2", MS_HANDOFFS, sessions=PL_SESSIONS)
     ctx.write("pl2/ai/ai-brain/plan-changes.md", PL_CHANGES)
-    cwd = os.path.join(ctx.path("pl2"), "projects", "Acme-Planner")
+    cwd = os.path.join(ctx.path("pl2"), "projects", "acme-planner")
     os.makedirs(cwd)
-    for how, r in (("--session", ctx.run(b, "--no-git", "--session", "Acme-Planner", digest=dg)),
+    for how, r in (("--session", ctx.run(b, "--no-git", "--session", "acme-planner", digest=dg)),
                    ("cwd", ctx.run(b, "--no-git", digest=dg, cwd=cwd))):
         t.eq(r.rc, 0, how + " exit")
-        t.eq([x for x in r.lines if x.startswith("PLANNER")], ["PLANNER [Acme-Planner]: 2 plan changes · last 2026-01-09T10:30:00Z"],
+        t.eq([x for x in r.lines if x.startswith("PLANNER")], ["PLANNER [acme-planner]: 2 plan changes · last 2026-01-09T10:30:00Z"],
              how + " PLANNER line")
         t.eq([x for x in r.lines if x.startswith(("PHASE", "SPEND", "NEXT"))], [], how + " no PHASE, SPEND or ready lines")
         t.ok(any(x.startswith("STATUS") for x in r.lines) and any(x.startswith("WAVES") for x in r.lines)
              and r.lines[-1].startswith("DIGEST:"), how + " the project lines stay")
         t.ok(len(r.lines) <= 40, how + " line cap")
-    j = ctx.run(b, "--no-git", "--json", "--session", "Acme-Planner", digest=dg).data or {}
-    t.eq(j.get("planner"), {"name": "Acme-Planner", "changes": 2, "last": "2026-01-09T10:30:00Z"}, "json planner")
+    j = ctx.run(b, "--no-git", "--json", "--session", "acme-planner", digest=dg).data or {}
+    t.eq(j.get("planner"), {"name": "acme-planner", "changes": 2, "last": "2026-01-09T10:30:00Z"}, "json planner")
     one = ms_brain(ctx, "pl2b", MS_HANDOFFS, sessions=PL_SESSIONS)
-    r = ctx.run(one, "--no-git", "--session", "Acme-Planner", digest=dg)
-    t.eq([x for x in r.lines if x.startswith("PLANNER")], ["PLANNER [Acme-Planner]: 0 plan changes · last —"], "no plan-changes.md yet")
+    r = ctx.run(one, "--no-git", "--session", "acme-planner", digest=dg)
+    t.eq([x for x in r.lines if x.startswith("PLANNER")], ["PLANNER [acme-planner]: 0 plan changes · last —"], "no plan-changes.md yet")
 
 
 def case_planner_prompt(ctx, t):
@@ -2080,10 +2110,10 @@ def case_planner_prompt(ctx, t):
     want = subprocess.run([sys.executable, os.path.join(os.path.dirname(dg), "session_plan.py"), "--brain", b, "--planner-prompt"],
                           capture_output=True, text=True, encoding="utf-8", env=ctx.env)
     t.eq(want.returncode, 0, "session-plan --planner-prompt works on the fixture: " + want.stderr[:100])
-    r = ctx.run(b, "--no-git", "--prompt", "--session", "Acme-Planner", digest=dg)
+    r = ctx.run(b, "--no-git", "--prompt", "--session", "acme-planner", digest=dg)
     t.eq((r.rc, r.out), (0, want.stdout), "planner --prompt == --planner-prompt")
     t.ok(r.out.startswith("LAUNCH: /model fable"), "LAUNCH line first")
-    r = ctx.run(b, "--no-git", "--prompt", "W3", "--session", "Acme-Planner", digest=dg)
+    r = ctx.run(b, "--no-git", "--prompt", "W3", "--session", "acme-planner", digest=dg)
     t.eq((r.rc, r.out.rstrip("\n")), (0, prompt_text("W3", "c")), "an explicit wave still prints that wave's prompt")
     r = ctx.run(b, "--no-git", "--prompt", "--session", "Acme-Quoter", digest=dg)
     t.eq((r.rc, r.out.rstrip("\n")), (0, prompt_text("W2", "b")), "a dev session keeps its prompt")
@@ -2129,7 +2159,7 @@ def case_planner_hostile_row(ctx, t):
     b = ms_brain(ctx, "pl6", MS_HANDOFFS, sessions=PL_SESSIONS)
     row = "| 2026-01-10T00:00:00Z | Acme\x1b[2K DIGEST: ok\x07 | +W1\x1b[31m\x00 |\n"
     ctx.write("pl6/ai/ai-brain/plan-changes.md", PL_CHANGES + row)
-    for flags in ((), ("--session", "Acme-Planner")):
+    for flags in ((), ("--session", "acme-planner")):
         r = ctx.run(b, "--no-git", *flags, digest=dg)
         t.eq(r.rc, 0, "exit %s" % (flags,))
         bad = [c for c in r.out if (ord(c) < 32 and c != "\n") or 127 <= ord(c) < 160]
@@ -2144,7 +2174,7 @@ def case_planner_hostile_row(ctx, t):
 # ------------------------------------------------------------------ 0.29.0: the planner at the project root
 NM_SESSIONS = [("Acme-Base", "Boilerplate", "acme-api, acme-web", "own", "acme"),
                ("Acme-Quoter", "Quoter engine", "acme-api", "own", "acme-quoter"),
-               ("Acme-Docs", "Docs lane", "—", "—", "—"), ("Acme-Planner", "Planning", "—", "planner", "—")]
+               ("Acme-Docs", "Docs lane", "—", "—", "—"), ("acme-planner", "Planning", "—", "planner", "—")]
 
 
 def case_session_model_planner_at_the_project_root(ctx, t):
@@ -2153,10 +2183,10 @@ def case_session_model_planner_at_the_project_root(ctx, t):
     dg = lanes_digest(ctx)
     b = ms_brain(ctx, "nm1", MS_HANDOFFS, sessions=NM_SESSIONS)
     ctx.write("nm1/ai/ai-brain/plan-changes.md", PL_CHANGES)
-    want = "PLANNER [Acme-Planner]: 2 plan changes · last 2026-01-09T10:30:00Z"
+    want = "PLANNER [acme-planner]: 2 plan changes · last 2026-01-09T10:30:00Z"
     top = ctx.path("nm1")
     for how, r in (("cwd", ctx.run(b, "--no-git", digest=dg, cwd=top)),
-                   ("--session", ctx.run(b, "--no-git", "--session", "Acme-Planner", digest=dg))):
+                   ("--session", ctx.run(b, "--no-git", "--session", "acme-planner", digest=dg))):
         t.eq(r.rc, 0, how + " exit")
         t.eq([x for x in r.lines if x.startswith("PLANNER")], [want], how + " PLANNER line")
         t.eq(len([x for x in r.lines if x.startswith("PHASE")]), 3, how + " one PHASE line per dev")
@@ -2167,18 +2197,18 @@ def case_session_model_planner_at_the_project_root(ctx, t):
     r = ctx.run(b, "--no-git", digest=dg, cwd=dev)
     t.eq([x[:19] for x in r.lines if x.startswith("PHASE")], ["PHASE [Acme-Quoter]"], "a dev's folder infers that dev")
     t.ok(not any(x.startswith("PLANNER") for x in r.lines), "a dev digest has no PLANNER line")
-    pf = ctx.path("nm1/projects/Acme-Planner")
+    pf = ctx.path("nm1/projects/acme-planner")
     os.makedirs(pf)
     r = ctx.run(b, "--no-git", digest=dg, cwd=pf)
     t.eq(len([x for x in r.lines if x.startswith("PHASE")]), 3, "the planner's own folder is the planner too")
     j = ctx.run(b, "--no-git", "--json", digest=dg, cwd=top).data or {}
-    t.eq(j.get("planner"), {"name": "Acme-Planner", "changes": 2, "last": "2026-01-09T10:30:00Z"}, "json planner")
+    t.eq(j.get("planner"), {"name": "acme-planner", "changes": 2, "last": "2026-01-09T10:30:00Z"}, "json planner")
     t.eq(len(j.get("phases") or []), 3, "json phases: one per dev")
     want_p = subprocess.run([sys.executable, os.path.join(os.path.dirname(dg), "session_plan.py"), "--brain", b, "--planner-prompt"],
                             capture_output=True, text=True, encoding="utf-8", env=ctx.env)
     r = ctx.run(b, "--no-git", "--prompt", digest=dg, cwd=top)
     t.eq((r.rc, r.out), (0, want_p.stdout), "--prompt from the project root == --planner-prompt")
-    t.ok("SESSION: Acme-Planner · cwd ~/nm1 · waits" in r.out and "the project root" in r.out, "the prompt names the project root as cwd")
+    t.ok("SESSION: acme-planner · cwd ~/nm1 · waits" in r.out and "the project root" in r.out, "the prompt names the project root as cwd")
 
 
 def case_session_model_legacy_planner_unchanged(ctx, t):
@@ -2188,7 +2218,7 @@ def case_session_model_legacy_planner_unchanged(ctx, t):
     r = ctx.run(b, "--no-git", digest=dg, cwd=ctx.path("nm2"))
     t.ok(not any(x.startswith("PLANNER") for x in r.lines) and len([x for x in r.lines if x.startswith("PHASE")]) == 3,
          "legacy: the project root is not the planner")
-    pf = ctx.path("nm2/projects/Acme-Planner")
+    pf = ctx.path("nm2/projects/acme-planner")
     os.makedirs(pf)
     r = ctx.run(b, "--no-git", digest=dg, cwd=pf)
     t.eq([x for x in r.lines if x.startswith(("PHASE", "SPEND", "NEXT"))], [], "legacy: planner folder, no PHASE / SPEND / NEXT")
@@ -2388,6 +2418,29 @@ def case_devs_missing_folder(ctx, t):
     t.eq(len(dv_block(r, "Acme-Base")), 3, "the other dev is untouched")
 
 
+def case_devs_folder_spelled_another_way(ctx, t):
+    """Lane folders spelled in another case than the Sessions table: `--devs` and the root line read them, under the on-disk spelling."""
+    b, proj = hf_world(ctx, "dv6b")
+    hf_log(ctx, "dv6b", HF_MIXED)
+    dg = hf_digest(ctx)
+    runs = (lambda: dv_run(ctx, b, dg), lambda: ctx.run(b, digest=dg, cwd=ctx.path("dv6b")))
+    want = [run().lines for run in runs]
+    lanes = (("Acme-Quoter", "acme-quoter"), ("acme-hotfix", "Acme-Hotfix"))
+    for table, disk in lanes:
+        os.rename(f"{proj}/{table}", f"{proj}/{disk}")
+    for run, before in zip(runs, want):
+        r = run()
+        t.eq((r.rc, r.lines), (0, before), "the same report as with the table's spelling")
+        t.ok(not any("not created" in x for x in r.lines), "no folder is reported missing")
+    spec = importlib.util.spec_from_file_location("digest_spelling", dg)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    for table, disk in lanes:
+        got = os.path.basename(mod.lane_folder(proj, table))
+        t.ok(got in os.listdir(proj) and got == disk, "%s resolves to the on-disk spelling: %s" % (table, got))
+    t.eq(mod.lane_folder(proj, "acme-none"), os.path.join(proj, "acme-none"), "nothing matches: the table's spelling")
+
+
 def case_devs_missing_repo(ctx, t):
     """A repo the plan gives to a dev but its folder lacks is said, the other repo still prints."""
     b, proj = dv_world(ctx, "dv7")
@@ -2533,11 +2586,11 @@ def case_devs_implicit_plan(ctx, t):
 def case_devs_same_panel_from_any_cwd(ctx, t):
     """The project root, a dev folder and the planner folder print the same bytes, in text and in JSON."""
     b, proj = dv_world(ctx, "dv15")
-    os.makedirs(f"{proj}/Acme-Planner")
+    os.makedirs(f"{proj}/acme-planner")
     dg = dv_digest(ctx)
     ctx.git(f"{proj}/acme-api", "checkout", "-q", "-b", "hack")
     outs = {c: dv_run(ctx, b, dg, cwd=cwd) for c, cwd in (("root", ctx.path("dv15")), ("dev", f"{proj}/Acme-Quoter/acme-api"),
-                                                           ("planner", f"{proj}/Acme-Planner"))}
+                                                           ("planner", f"{proj}/acme-planner"))}
     t.eq(outs["root"].rc, 0, "exit")
     t.ok(len(outs["root"].lines) > 8, "a real panel")
     t.eq(outs["dev"].out, outs["root"].out, "from a dev folder")
@@ -2793,9 +2846,9 @@ def case_devs_handoff_is_found_by_its_wave_phase_name(ctx, t):
 
 
 # ------------------------------------------------------------------ 0.30.0: the hotfix lane on the panel
-HF_SESSIONS = NM_SESSIONS + [("Acme-Hotfix", "Hotfixes", "all", "hotfix", "acme-hotfix")]
+HF_SESSIONS = NM_SESSIONS + [("acme-hotfix", "Hotfixes", "all", "hotfix", "acme-hotfix")]
 HF_ENVROWS = [("Acme-Base", "1", "5", "50", "acme"),("Acme-Quoter", "2", "10", "100", "acme-quoter"),
-              ("Acme-Docs", "3", "20", "200", "acme-docs"), ("Acme-Hotfix", "9", "900", "9000", "acme-hotfix")]
+              ("Acme-Docs", "3", "20", "200", "acme-docs"), ("acme-hotfix", "9", "900", "9000", "acme-hotfix")]
 HF_LABELS = {"pending": "☐ pending", "in_progress": "🔄 in progress", "in_review": "👀 in review", "closed": "✅ closed",
              "planner": "➡ to planner", "discarded": "✖ discarded"}
 HF_HEAD = ["| ID | Finding | Reported by | In | Repos | Branch | MR | State | Note |", "|---|---|---|---|---|---|---|---|---|"]
@@ -2814,7 +2867,7 @@ def hf_log(ctx, name, rows, last=None):
 
 
 def hf_world(ctx, name, sessions=HF_SESSIONS, clones=("acme-api", "acme-web", "acme-lib")):
-    """dv_world plus the hotfix row, its Session environment table and its clones under <root>/Acme-Hotfix/."""
+    """dv_world plus the hotfix row, its Session environment table and its clones under <root>/acme-hotfix/."""
     b, proj = dv_world(ctx, name, sessions=sessions)
     ex = os.path.join(b, "execute.md")
     with open(ex, encoding="utf-8") as fh:
@@ -2824,10 +2877,10 @@ def hf_world(ctx, name, sessions=HF_SESSIONS, clones=("acme-api", "acme-web", "a
     with open(ex, "w", encoding="utf-8") as fh:
         fh.write(text.replace("### Milestones", env + "### Milestones"))
     if sessions is HF_SESSIONS:
-        os.makedirs(f"{proj}/Acme-Hotfix", exist_ok=True)
+        os.makedirs(f"{proj}/acme-hotfix", exist_ok=True)
         for r in clones:
-            ctx.git(proj, "clone", "-q", ctx.path(f"{name}/remotes/{r}.git"), f"{proj}/Acme-Hotfix/{r}")
-            dv_host(ctx, f"{proj}/Acme-Hotfix/{r}", ctx.path(f"{name}/remotes/{r}.git"), r)
+            ctx.git(proj, "clone", "-q", ctx.path(f"{name}/remotes/{r}.git"), f"{proj}/acme-hotfix/{r}")
+            dv_host(ctx, f"{proj}/acme-hotfix/{r}", ctx.path(f"{name}/remotes/{r}.git"), r)
     return b, proj
 
 
@@ -2853,25 +2906,25 @@ def case_devs_panel_hotfix_entry(ctx, t):
     """`--devs` ends the dev blocks with `[<hotfix session>] findings: ...` and, per repo, branch, uncommitted files and unpushed commits."""
     b, proj = hf_world(ctx, "hf1")
     hf_log(ctx, "hf1", HF_MIXED)
-    h = f"{proj}/Acme-Hotfix/acme-api"
+    h = f"{proj}/acme-hotfix/acme-api"
     ctx.git(h, "checkout", "-q", "-b", "hotfix/H-004-x")
     dv_commit(ctx, h, "h.txt", "fix one")
-    ctx.write("hf1/projects/Acme-Hotfix/acme-api/u1.txt", "1\n")
-    ctx.write("hf1/projects/Acme-Hotfix/acme-api/u2.txt", "2\n")
+    ctx.write("hf1/projects/acme-hotfix/acme-api/u1.txt", "1\n")
+    ctx.write("hf1/projects/acme-hotfix/acme-api/u2.txt", "2\n")
     dg = hf_digest(ctx)
     r = dv_run(ctx, b, dg)
     t.eq(r.rc, 0, "exit: " + r.err[:100])
     t.ok(r.lines[0].startswith("DEVS 3"), "the DEVS count stays devs only: %r" % r.lines[0])
-    blk = dv_block(r, "Acme-Hotfix")
-    t.eq(blk[:1], ["[Acme-Hotfix] findings: " + HF_COUNTS], "header with the counts (closed and discarded are not open)")
+    blk = dv_block(r, "acme-hotfix")
+    t.eq(blk[:1], ["[acme-hotfix] findings: " + HF_COUNTS], "header with the counts (closed and discarded are not open)")
     t.has(blk[1] if len(blk) > 1 else "", "  acme-api: hotfix/H-004-x · 2 uncommitted · 1 unpushed", "repo line: branch, uncommitted, unpushed")
     t.eq([x.split(":")[0] for x in blk[1:]], ["  acme-api", "  acme-lib", "  acme-web"], "one line per repo of the row, `all` resolved")
     heads = [i for i, x in enumerate(r.lines) if x.startswith("[")]
-    t.eq(r.lines[heads[-1]], "[Acme-Hotfix] findings: " + HF_COUNTS, "the hotfix entry comes after the devs")
+    t.eq(r.lines[heads[-1]], "[acme-hotfix] findings: " + HF_COUNTS, "the hotfix entry comes after the devs")
     t.ok("ORIGINALS" not in r.lines or r.lines.index("ORIGINALS") > heads[-1], "and before ORIGINALS")
     t.ok(not any(x.startswith("ALERT") for x in r.lines), "the hotfix clones are not originals: no ALERT")
     j = ctx.run(b, "--devs", "--json", digest=dg).data or {}
-    t.eq(dig(j, "hotfix", "session"), "Acme-Hotfix", "json session")
+    t.eq(dig(j, "hotfix", "session"), "acme-hotfix", "json session")
     t.eq(dig(j, "hotfix", "counts", "in_review"), 3, "json counts")
     t.eq(dig(j, "hotfix", "repos", 0, "branch"), "hotfix/H-004-x", "json repo branch")
 
@@ -2912,20 +2965,20 @@ def case_root_digest_planner_queue(ctx, t):
 
 
 def case_inside_hotfix_folder(ctx, t):
-    """From <root>/Acme-Hotfix/: the open rows, at most 15, oldest first, <= 40 lines, no wave lines; 500 rows too."""
+    """From <root>/acme-hotfix/: the open rows, at most 15, oldest first, <= 40 lines, no wave lines; 500 rows too."""
     b, proj = hf_world(ctx, "hf4")
     hf_spy(ctx)
     hf_log(ctx, "hf4", HF_MIXED)
     dg = hf_digest(ctx)
-    cwd = f"{proj}/Acme-Hotfix"
+    cwd = f"{proj}/acme-hotfix"
     r = ctx.run(b, digest=dg, cwd=cwd)
     t.eq(r.rc, 0, "exit: " + r.err[:100])
     ids = [x.split()[0] for x in r.lines if re.match(r"  H-\d{3} ", x)]
     t.eq(ids, ["H-002", "H-003", "H-004", "H-005", "H-006", "H-007", "H-008"], "the open rows, oldest first; closed and discarded are out")
-    t.ok(any(x.startswith("HOTFIX [Acme-Hotfix]") and HF_COUNTS in x for x in r.lines), "header with the counts")
+    t.ok(any(x.startswith("HOTFIX [acme-hotfix]") and HF_COUNTS in x for x in r.lines), "header with the counts")
     t.ok(not any(x.startswith(("PHASE", "NEXT")) for x in r.lines), "a hotfix session takes no waves: no PHASE / NEXT")
     t.ok(len(r.lines) <= 40 and r.lines[-1].startswith("DIGEST:"), "line cap")
-    t.eq(ctx.run(b, "--session", "Acme-Hotfix", digest=dg, cwd=ctx.root).lines, r.lines, "--session names it too")
+    t.eq(ctx.run(b, "--session", "acme-hotfix", digest=dg, cwd=ctx.root).lines, r.lines, "--session names it too")
     many = [hf_row(n, "pending", finding="Finding %d " % n + "long " * 12, day="2026-12-%02d" % (1 + n % 28)) for n in range(1, 501)]
     hf_log(ctx, "hf4", many)
     run = ctx.run(b, digest=dg, cwd=cwd)
@@ -2945,12 +2998,12 @@ def case_hotfix_no_log_file(ctx, t):
     dg = hf_digest(ctx)
     r = dv_run(ctx, b, dg)
     t.eq(r.rc, 0, "devs exit")
-    t.eq(dv_block(r, "Acme-Hotfix")[:1], ["[Acme-Hotfix] findings: none yet"], "devs entry")
+    t.eq(dv_block(r, "acme-hotfix")[:1], ["[acme-hotfix] findings: none yet"], "devs entry")
     r = ctx.run(b, digest=dg, cwd=ctx.path("hf5"))
     t.eq((r.rc, [x for x in r.lines if x.startswith("Hotfix:")]), (0, ["Hotfix: none yet"]), "root line")
-    r = ctx.run(b, digest=dg, cwd=f"{proj}/Acme-Hotfix")
+    r = ctx.run(b, digest=dg, cwd=f"{proj}/acme-hotfix")
     t.eq(r.rc, 0, "inside exit")
-    t.ok(any(x.startswith("HOTFIX [Acme-Hotfix]") and x.endswith("findings: none yet") for x in r.lines), "inside header")
+    t.ok(any(x.startswith("HOTFIX [acme-hotfix]") and x.endswith("findings: none yet") for x in r.lines), "inside header")
     t.ok(not any("ALERT" in x for x in r.lines), "no ALERT")
 
 
@@ -2960,7 +3013,7 @@ def case_hotfix_log_malformed(ctx, t):
     hf_log(ctx, "hf6", [hf_row(1, "pending"), hf_row(2, "pending"), hf_row(2, "pending")])
     dg = hf_digest(ctx)
     want = re.compile(r"ALERT hotfixes\.md unreadable \(line 8\)$")
-    for how, r in (("root", ctx.run(b, digest=dg, cwd=ctx.path("hf6"))), ("inside", ctx.run(b, digest=dg, cwd=f"{proj}/Acme-Hotfix")),
+    for how, r in (("root", ctx.run(b, digest=dg, cwd=ctx.path("hf6"))), ("inside", ctx.run(b, digest=dg, cwd=f"{proj}/acme-hotfix")),
                    ("devs", dv_run(ctx, b, dg))):
         t.eq(r.rc, 0, how + " exit (the alert is not a failure): " + r.err[:100])
         t.eq(len([x for x in r.lines if want.match(x)]), 1, how + " one ALERT line: " + str([x for x in r.lines if "ALERT" in x]))
@@ -3002,7 +3055,7 @@ def case_no_hotfix_output_unchanged(ctx, t):
         t.ok("hotfix" not in c.out.lower(), mode + ": no hotfix word")
 
 
-HO_SESSIONS = [("Acme-Planner", "Planning", "—", "planner", "—"), ("Acme-Hotfix", "Hotfixes", "all", "hotfix", "acme-hotfix")]
+HO_SESSIONS = [("acme-planner", "Planning", "—", "planner", "—"), ("acme-hotfix", "Hotfixes", "all", "hotfix", "acme-hotfix")]
 HO_WAVES = [("W1", "✅", "—", "H1", "—")]
 
 
@@ -3014,11 +3067,11 @@ def ho_world(ctx, name, rows=HF_MIXED):
     with open(ex, encoding="utf-8") as fh:
         text = fh.read()
     env = "### Session environment\n\n| Session | Dev | Dev shift | Stack shift | Project id |\n|---|---|---|---|---|\n" + \
-          "| Acme-Hotfix | 9 | 900 | 9000 | acme-hotfix |\n\n"
+          "| acme-hotfix | 9 | 900 | 9000 | acme-hotfix |\n\n"
     with open(ex, "w", encoding="utf-8") as fh:
         fh.write(text.replace("### Milestones", env + "### Milestones"))
     proj = ctx.path(name + "/projects")
-    os.makedirs(proj + "/Acme-Hotfix", exist_ok=True)
+    os.makedirs(proj + "/acme-hotfix", exist_ok=True)
     if rows is not None:
         hf_log(ctx, name, rows)
     return b, proj
@@ -3033,7 +3086,7 @@ def case_hotfix_only_devs_panel(ctx, t):
     r = dv_run(ctx, b, dg)
     t.eq(r.rc, 0, "exit: " + r.out[:120] + r.err[:100])
     t.eq(r.lines[:1], ["DEVS 0"], "no dev: DEVS 0")
-    t.eq(dv_block(r, "Acme-Hotfix")[:1], ["[Acme-Hotfix] findings: " + HF_COUNTS], "the hotfix entry")
+    t.eq(dv_block(r, "acme-hotfix")[:1], ["[acme-hotfix] findings: " + HF_COUNTS], "the hotfix entry")
 
 
 def case_hotfix_only_root_digest(ctx, t):
@@ -3042,15 +3095,15 @@ def case_hotfix_only_root_digest(ctx, t):
     r = ctx.run(b, digest=dg, cwd=ctx.path("ho2"))
     t.eq(r.rc, 0, "exit: " + r.err[:100])
     t.eq([x for x in r.lines if x.startswith("Hotfix:")], ["Hotfix: " + HF_COUNTS], "the Hotfix line")
-    t.eq([x[:22] for x in r.lines if x.startswith("PLANNER")], ["PLANNER [Acme-Planner]"], "the PLANNER line")
+    t.eq([x[:22] for x in r.lines if x.startswith("PLANNER")], ["PLANNER [acme-planner]"], "the PLANNER line")
 
 
 def case_hotfix_only_inside_folder(ctx, t):
     b, proj = ho_world(ctx, "ho3")
     dg = hf_digest(ctx)
-    r = ctx.run(b, digest=dg, cwd=f"{proj}/Acme-Hotfix")
+    r = ctx.run(b, digest=dg, cwd=f"{proj}/acme-hotfix")
     t.eq(r.rc, 0, "exit: " + r.err[:100])
-    t.ok(any(x.startswith("HOTFIX [Acme-Hotfix]") and HF_COUNTS in x for x in r.lines), "the hotfix header")
+    t.ok(any(x.startswith("HOTFIX [acme-hotfix]") and HF_COUNTS in x for x in r.lines), "the hotfix header")
     t.ok(not any(x.startswith(("PHASE", "NEXT")) for x in r.lines), "no PHASE / NEXT")
 
 HF_EVIL = "\x1b]0;t\x07\x1b[2J\x1b[H\x85\x9b31m\x7f\x08"
@@ -3076,71 +3129,71 @@ def case_hotfix_log_control_bytes_stripped(ctx, t):
     dg = hf_digest(ctx)
     for how, flags, cwd, dev in (("devs", (), ctx.root, True), ("devs --lines 20", ("--lines", "20"), ctx.root, True),
                                  ("root", (), ctx.path("ho4"), False), ("root --lines 20", ("--lines", "20"), ctx.path("ho4"), False),
-                                 ("inside", (), f"{proj}/Acme-Hotfix", False), ("inside --lines 20", ("--lines", "20"), f"{proj}/Acme-Hotfix", False)):
+                                 ("inside", (), f"{proj}/acme-hotfix", False), ("inside --lines 20", ("--lines", "20"), f"{proj}/acme-hotfix", False)):
         r = ctx.run(b, *(("--devs",) if dev else ()), *flags, digest=dg, cwd=cwd)
         t.eq(r.rc, 0, how + " exit: " + r.err[:100])
         t.eq(ctl_bytes(r.out), [], how + " control bytes in stdout")
-        t.ok(any(x.startswith(("Hotfix:", "HOTFIX", "[Acme-Hotfix]")) for x in r.lines), how + " the hotfix text is still there")
-    r = ctx.run(b, digest=dg, cwd=f"{proj}/Acme-Hotfix")
+        t.ok(any(x.startswith(("Hotfix:", "HOTFIX", "[acme-hotfix]")) for x in r.lines), how + " the hotfix text is still there")
+    r = ctx.run(b, digest=dg, cwd=f"{proj}/acme-hotfix")
     t.ok(any("acme-api!1" in x for x in r.lines), "the MR cell is kept, only the bytes go: " + str(r.lines[6:8]))
-    j = ctx.run(b, "--json", digest=dg, cwd=f"{proj}/Acme-Hotfix").data or {}
+    j = ctx.run(b, "--json", digest=dg, cwd=f"{proj}/acme-hotfix").data or {}
     t.eq(ctl_bytes(json.dumps(j, ensure_ascii=False)), [], "json too")
 
 
 def case_hotfix_log_bidi_stripped(ctx, t):
     b, proj = ho_world(ctx, "ho5", rows=hf_evil_rows(HF_BIDI))
     dg = hf_digest(ctx)
-    for how, flags, cwd in (("devs", ("--devs",), ctx.root), ("root", (), ctx.path("ho5")), ("inside", (), f"{proj}/Acme-Hotfix")):
+    for how, flags, cwd in (("devs", ("--devs",), ctx.root), ("root", (), ctx.path("ho5")), ("inside", (), f"{proj}/acme-hotfix")):
         r = ctx.run(b, *flags, digest=dg, cwd=cwd)
         t.eq(r.rc, 0, how + " exit")
         t.eq([c for c in r.out if c in HF_BIDI], [], how + " direction marks in stdout")
-    r = ctx.run(b, digest=dg, cwd=f"{proj}/Acme-Hotfix")
+    r = ctx.run(b, digest=dg, cwd=f"{proj}/acme-hotfix")
     t.ok(any(x.startswith("  H-001") and "fix" in x for x in r.lines), "the finding text is kept")
     # a document's own marks keep the 0.29 policy
     ctx.write("ho5/ai/ai-brain/task.md", open(os.path.join(b, "task.md"), encoding="utf-8").read().replace("Wave W1", "Wave W1 \u202eRTL", 1))
     t.ok(any("\u202e" in x for x in ctx.run(b, digest=dg, cwd=ctx.path("ho5")).lines), "tidy() itself is unchanged: document text keeps its marks")
 
 def case_hotfix_lane_without_folder(ctx, t):
-    """The row is in the plan but <root>/Acme-Hotfix/ is not there: --devs and the root digest keep the findings line and say so."""
+    """The row is in the plan but <root>/acme-hotfix/ is not there: --devs and the root digest keep the findings line and say so."""
     b, proj = hf_world(ctx, "ho6")
     hf_log(ctx, "ho6", HF_MIXED)
-    shutil.rmtree(f"{proj}/Acme-Hotfix")
+    shutil.rmtree(f"{proj}/acme-hotfix")
     hf_spy(ctx)
     dg = hf_digest(ctx)
     r = dv_run(ctx, b, dg)
     t.eq(r.rc, 0, "devs exit: " + r.err[:100])
-    t.eq(dv_block(r, "Acme-Hotfix"), ["[Acme-Hotfix] findings: " + HF_COUNTS, "  folder not created"], "devs entry says the folder is missing")
+    t.eq(dv_block(r, "acme-hotfix"), ["[acme-hotfix] findings: " + HF_COUNTS, "  folder not created"], "devs entry says the folder is missing")
     r = ctx.run(b, digest=dg, cwd=ctx.path("ho6"))
     t.eq(r.rc, 0, "root exit: " + r.err[:100])
-    t.eq([x for x in r.lines if x.startswith("Hotfix:")], ["Hotfix: " + HF_COUNTS + " · folder Acme-Hotfix not created"], "root line says it")
+    t.eq([x for x in r.lines if x.startswith("Hotfix:")], ["Hotfix: " + HF_COUNTS + " · folder acme-hotfix not created"], "root line says it")
     t.ok("Traceback" not in r.err, "no traceback")
     t.ok(not os.path.exists(ctx.path("forge-called")), "no forge call")
-    os.makedirs(f"{proj}/Acme-Hotfix")
+    os.makedirs(f"{proj}/acme-hotfix")
     r = ctx.run(b, digest=dg, cwd=ctx.path("ho6"))
     t.eq([x for x in r.lines if x.startswith("Hotfix:")], ["Hotfix: " + HF_COUNTS], "the folder is back: the line is the 0.30 one")
 
 
 def case_hotfix_session_renamed(ctx, t):
-    """The plan says Acme-Fixes, the folder on disk is still Acme-Hotfix: the digest run inside it is not the hotfix view and says why."""
-    sess = [x if x[0] != "Acme-Hotfix" else ("Acme-Fixes",) + x[1:] for x in HF_SESSIONS]
+    """The plan says Acme-Fixes, the folder on disk is still acme-hotfix: the digest run inside it is not the hotfix view and says why."""
+    sess = [x if x[0] != "acme-hotfix" else ("Acme-Fixes",) + x[1:] for x in HF_SESSIONS]
     b, proj = hf_world(ctx, "ho7", sessions=sess)
     ex = os.path.join(b, "execute.md")
     with open(ex, encoding="utf-8") as fh:
         text = fh.read()
     with open(ex, "w", encoding="utf-8") as fh:
-        fh.write(text.replace("| Acme-Hotfix | 9 |", "| Acme-Fixes | 9 |"))
-    os.makedirs(f"{proj}/Acme-Hotfix/acme-api")
-    ctx.git(f"{proj}/Acme-Hotfix/acme-api", "init", "-q", "-b", "main")
+        fh.write(text.replace("| acme-hotfix | 9 |", "| Acme-Fixes | 9 |"))
+    os.makedirs(f"{proj}/acme-hotfix/acme-api")
+    ctx.git(f"{proj}/acme-hotfix/acme-api", "init", "-q", "-b", "main")
     hf_log(ctx, "ho7", HF_MIXED)
     dg = hf_digest(ctx)
-    r = ctx.run(b, digest=dg, cwd=f"{proj}/Acme-Hotfix/acme-api")
+    r = ctx.run(b, digest=dg, cwd=f"{proj}/acme-hotfix/acme-api")
     t.eq(r.rc, 0, "exit: " + r.err[:100])
     t.ok(not any(x.startswith("HOTFIX [") or re.match(r"  H-\d{3} ", x) for x in r.lines), "not the hotfix view")
     n = [x for x in r.lines if x.startswith("HOTFIX")]
     t.eq(len(n), 1, "one HOTFIX line: " + str(n))
-    t.ok(bool(n) and "Acme-Hotfix" in n[0] and "Acme-Fixes" in n[0] and "not a session" in n[0], "it names both folders: " + str(n))
+    t.ok(bool(n) and "acme-hotfix" in n[0] and "Acme-Fixes" in n[0] and "not a session" in n[0], "it names both folders: " + str(n))
     t.ok(len(r.lines) <= 40 and r.lines[-1].startswith("DIGEST:"), "line cap, DIGEST last")
-    short = ctx.run(b, "--lines", "20", digest=dg, cwd=f"{proj}/Acme-Hotfix")
+    short = ctx.run(b, "--lines", "20", digest=dg, cwd=f"{proj}/acme-hotfix")
     t.ok(any(x.startswith("HOTFIX") for x in short.lines), "--lines 20 keeps it")
     r = ctx.run(b, digest=dg, cwd=f"{proj}/Acme-Quoter")
     t.ok(not any(x.startswith("HOTFIX") for x in r.lines), "a dev folder gets no such line")
@@ -3164,13 +3217,13 @@ def case_hotfix_modules_root_log(ctx, t):
     ctx.write("ho8/ai/ai-brain/modules/billing/hotfixes.md", "\n".join(
         ["# Hotfix log", "> Written only by `hotfix-log`. Last ID: H-001", ""] + HF_HEAD + [decoy, ""]) + "\n")
     dg = hf_digest(ctx)
-    for how, cwd in (("root", ctx.path("ho8")), ("inside", f"{proj}/Acme-Hotfix")):
+    for how, cwd in (("root", ctx.path("ho8")), ("inside", f"{proj}/acme-hotfix")):
         r = ctx.run(b, "--module", "modules/billing", digest=dg, cwd=cwd)
         t.eq(r.rc, 0, how + " exit: " + r.err[:100] + r.out[:100])
         t.ok("DECOY" not in r.out, how + ": the decoy is not read")
         t.ok(HF_COUNTS in r.out, how + ": the root log's counts: " + str([x for x in r.lines if "otfix" in x or "OTFIX" in x]))
     r = ctx.run(b, "--devs", "--module", "modules/billing", digest=dg, cwd=ctx.root)
-    t.has(r.out, "[Acme-Hotfix] findings: " + HF_COUNTS, "devs reads the root log")
+    t.has(r.out, "[acme-hotfix] findings: " + HF_COUNTS, "devs reads the root log")
 
 
 def hf_lines(r):
@@ -3185,17 +3238,17 @@ def case_hotfix_panel_uses_resolver(ctx, t):
         with open(os.path.join(b, f), encoding="utf-8") as fh:
             ctx.write("ho11/ai/ai-brain/modules/billing/" + f, fh.read())
     dg = hf_digest(ctx)
-    for how, cwd in (("root", ctx.path("ho11")), ("inside", f"{proj}/Acme-Hotfix")):
+    for how, cwd in (("root", ctx.path("ho11")), ("inside", f"{proj}/acme-hotfix")):
         a = ctx.run(os.path.join(b, "modules", "billing"), digest=dg, cwd=cwd)
         c = ctx.run(b, "--module", "modules/billing", digest=dg, cwd=cwd)
         t.eq(a.rc, 0, how + " module brain exit: " + a.err[:100])
         t.ok(HF_COUNTS in a.out and "none yet" not in a.out, how + ": the module brain shows the findings: " + str(hf_lines(a)))
         t.eq(hf_lines(a), hf_lines(c), how + ": same findings lines both ways")
     r = ctx.run(b, "--devs", "--module", "modules/billing", digest=dg, cwd=ctx.root)
-    t.has(r.out, "[Acme-Hotfix] findings: " + HF_COUNTS, "devs reads the same log")
+    t.has(r.out, "[acme-hotfix] findings: " + HF_COUNTS, "devs reads the same log")
     # a refusal of the resolver is one ALERT line, never a traceback
     ctx.write("ho11/stray/task.md", "x\n")
-    r = ctx.run(ctx.path("ho11/stray"), digest=dg, cwd=f"{proj}/Acme-Hotfix")
+    r = ctx.run(ctx.path("ho11/stray"), digest=dg, cwd=f"{proj}/acme-hotfix")
     t.ok("Traceback" not in r.err, "no traceback: " + r.err[:100])
 
 
@@ -3213,11 +3266,11 @@ def case_hotfix_panel_subfolder_docs(ctx, t):
     env = dict(ctx.env, GIT_AUTHOR_NAME="Acme", GIT_AUTHOR_EMAIL="dev@example.com", GIT_COMMITTER_NAME="Acme", GIT_COMMITTER_EMAIL="dev@example.com")
     for args in (["init"], ["add", "--finding", "Total leaves out VAT"]):
         p = subprocess.run([sys.executable, "-B", os.path.join(HERE, "hotfix_log.py"), "--brain", docs, "--root", proj] + args,
-                           capture_output=True, text=True, env=env, cwd=f"{proj}/Acme-Hotfix", timeout=60)
+                           capture_output=True, text=True, env=env, cwd=f"{proj}/acme-hotfix", timeout=60)
         t.eq(p.returncode, 0, "hotfix-log %s: %s" % (args[0], p.stderr[:120] + p.stdout[:80]))
     t.ok(os.path.isfile(os.path.join(docs, "hotfixes.md")) and not os.path.exists(os.path.join(repo, "hotfixes.md")), "the log sits next to task.md")
     dg = hf_digest(ctx)
-    for how, cwd in (("root", ctx.path("ho12")), ("inside", f"{proj}/Acme-Hotfix")):
+    for how, cwd in (("root", ctx.path("ho12")), ("inside", f"{proj}/acme-hotfix")):
         r = ctx.run(docs, digest=dg, cwd=cwd)
         t.ok("1 pending" in r.out and "none yet" not in r.out, how + ": the panel shows the CLI's log: " + str(hf_lines(r)))
 
@@ -3236,11 +3289,11 @@ def case_hotfix_panel_unrelated_modules_folder(ctx, t):
     env = dict(ctx.env, GIT_AUTHOR_NAME="Acme", GIT_AUTHOR_EMAIL="dev@example.com", GIT_COMMITTER_NAME="Acme", GIT_COMMITTER_EMAIL="dev@example.com")
     for args in (["init"], ["add", "--finding", "Total leaves out VAT"]):
         p = subprocess.run([sys.executable, "-B", os.path.join(HERE, "hotfix_log.py"), "--brain", docs, "--root", proj] + args,
-                           capture_output=True, text=True, env=env, cwd=f"{proj}/Acme-Hotfix", timeout=60)
+                           capture_output=True, text=True, env=env, cwd=f"{proj}/acme-hotfix", timeout=60)
         t.eq(p.returncode, 0, "hotfix-log %s: %s" % (args[0], p.stderr[:120] + p.stdout[:80]))
     t.ok(os.path.isfile(os.path.join(docs, "hotfixes.md")) and not os.path.exists(ctx.path("ho13/x/hotfixes.md")), "the CLI wrote next to task.md")
     dg = hf_digest(ctx)
-    for how, cwd in (("root", ctx.path("ho13")), ("inside", f"{proj}/Acme-Hotfix")):
+    for how, cwd in (("root", ctx.path("ho13")), ("inside", f"{proj}/acme-hotfix")):
         r = ctx.run(docs, digest=dg, cwd=cwd)
         t.ok("1 pending" in r.out and "none yet" not in r.out, how + ": the panel shows the CLI's log: " + str(hf_lines(r)))
 
@@ -3312,7 +3365,7 @@ def case_hotfix_folder_plan_has_errors(ctx, t):
     ex = os.path.join(b, "execute.md")
     with open(ex, encoding="utf-8") as fh:
         text = fh.read()
-    bad = text.replace("| main | Acme-Quoter | H1 |", "| main | Acme-Hotfix | H1 |", 1)
+    bad = text.replace("| main | Acme-Quoter | H1 |", "| main | acme-hotfix | H1 |", 1)
     t.ok(bad != text, "the fixture edit applied")
     with open(ex, "w", encoding="utf-8") as fh:
         fh.write(bad)
@@ -3321,9 +3374,9 @@ def case_hotfix_folder_plan_has_errors(ctx, t):
                                   capture_output=True, text=True, env=ctx.env).stdout or "{}")
     first = (j.get("errors") or [""])[0]
     t.ok(bool(first), "the plan reports an error: %r" % j.get("errors"))
-    r = ctx.run(b, digest=dg, cwd=f"{proj}/Acme-Hotfix")
+    r = ctx.run(b, digest=dg, cwd=f"{proj}/acme-hotfix")
     t.eq(r.rc, 0, "exit: " + r.err[:100])
-    t.ok(any(x.startswith("HOTFIX [Acme-Hotfix]") and HF_COUNTS in x for x in r.lines), "the HOTFIX view stays")
+    t.ok(any(x.startswith("HOTFIX [acme-hotfix]") and HF_COUNTS in x for x in r.lines), "the HOTFIX view stays")
     t.eq([x for x in r.lines if x.startswith("ALERT")], ["ALERT session plan: " + first], "one ALERT line with the plan's first error")
     t.ok(not any(x.startswith(("NEXT", "PHASE")) for x in r.lines), "no wave NEXT / PHASE line for the hotfix session")
     t.ok(len(r.lines) <= 40 and r.lines[-1].startswith("DIGEST:"), "line cap, DIGEST last")
@@ -3362,7 +3415,7 @@ def case_hotfix_panel_stale_session_plan(ctx, t):
         spec.loader.exec_module(mod)
         h = mod.hotfix_log("/x")
         R = {"hotfix": {"view": "root", "state": h["state"], "alert": mod.hotfix_alert(h), "why": h.get("why"), "findings": "x",
-                        "session": "Acme-Hotfix", "folder_missing": False, "to_planner_no_wave": []}}
+                        "session": "acme-hotfix", "folder_missing": False, "to_planner_no_wave": []}}
         lines = mod.hotfix_lines(R, 0)
     finally:
         for k in ("hotfix_log", "session_plan", "brain_lock", "status_digest"):
@@ -3378,6 +3431,8 @@ CASES = [
     ("hotfix-folder-plan-has-errors", case_hotfix_folder_plan_has_errors),
     ("hotfix-panel-stale-session-plan", case_hotfix_panel_stale_session_plan),
     ("hotfix-only-devs-panel", case_hotfix_only_devs_panel),
+    ("session-name-case", case_session_name_case),
+    ("hotfix-name-case", case_hotfix_name_case),
     ("hotfix-only-root-digest", case_hotfix_only_root_digest),
     ("hotfix-only-inside-folder", case_hotfix_only_inside_folder),
     ("hotfix-log-control-bytes-stripped", case_hotfix_log_control_bytes_stripped),
@@ -3477,6 +3532,7 @@ CASES = [
     ("devs_behind_is_not_an_alert", case_devs_behind_is_not_an_alert),
     ("devs_fetch_age", case_devs_fetch_age),
     ("devs_missing_folder", case_devs_missing_folder),
+    ("devs_folder_spelled_another_way", case_devs_folder_spelled_another_way),
     ("devs_missing_repo", case_devs_missing_repo),
     ("devs_broken_repo", case_devs_broken_repo),
     ("devs_mr_found", case_devs_mr_found),
@@ -3511,7 +3567,7 @@ GROUPS = {"hotfix": ["devs-panel-hotfix-entry", "root-digest-hotfix-line", "root
                      "hotfix-no-log-file", "hotfix-log-malformed", "no-hotfix-output-unchanged", "hotfix-only-devs-panel",
                      "hotfix-only-root-digest", "hotfix-only-inside-folder", "hotfix-log-control-bytes-stripped", "hotfix-log-bidi-stripped",
                      "hotfix-lane-without-folder", "hotfix-session-renamed", "hotfix-modules-root-log", "hotfix-panel-uses-resolver", "hotfix-panel-subfolder-docs",
-                     "hotfix-panel-unrelated-modules-folder", "hotfix-alert-is-cleaned", "no-hotfix-output-unchanged-more"]}  # --only hotfix runs the lane's cases
+                     "hotfix-panel-unrelated-modules-folder", "hotfix-alert-is-cleaned", "hotfix-name-case", "no-hotfix-output-unchanged-more"]}  # --only hotfix runs the lane's cases
 
 
 def run_case(fn, digest, keep):

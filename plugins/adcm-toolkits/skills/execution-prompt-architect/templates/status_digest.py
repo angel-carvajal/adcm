@@ -105,7 +105,7 @@ import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, wait
 
-__version__ = "0.31.0"
+__version__ = "0.31.1"
 
 KNOWN = "✅⛔⏸🔄☐🔀🔬"  # keep in sync with plans-regen.py GL ('✅⛔⏸🔄☐'), which this set extends
 GLYPH_ORDER = KNOWN[0] + KNOWN[3] + KNOWN[1:3] + KNOWN[4:]  # display order: done, doing, blocked, paused, ...
@@ -872,6 +872,21 @@ def session_scope(plan, arg):
     return ids, err
 
 
+def same_name(name, known):
+    """The spelling in `known` of the session `name` compared by casefold (macOS disks ignore case), else None."""
+    low = str(name).casefold()
+    return next((k for k in known if k and k.casefold() == low), None)
+
+
+def lane_folder(root, name):
+    """`<root>/<name>` spelled as the disk spells it (the exact spelling first, then any case); `name` as given when nothing matches."""
+    try:
+        names = os.listdir(root)
+    except OSError:
+        names = []
+    return os.path.join(root, name if name in names else same_name(name, sorted(names)) or name)
+
+
 def scope_of(plan, arg):
     """(session ids in scope, planner here, error|None): --session NAME, else the session the cwd sits in
     (`<root>/<Session>/...` under the plan's root, or the legacy `.../projects/<Session>/...`), else every session.
@@ -880,9 +895,10 @@ def scope_of(plan, arg):
     ids, pl = plan['ids'], plan.get('planner')
     here = list(ids) if plan.get('planner_cwd') else []
     if arg:
-        if arg == pl:
+        if same_name(arg, [pl]):
             return here, True, None
-        return ([arg], False, None) if arg in ids else (None, False, 'unknown session %r (known: %s)' % (arg, ', '.join(ids + ([pl] if pl else []))))
+        hit = same_name(arg, ids)
+        return ([hit], False, None) if hit else (None, False, 'unknown session %r (known: %s)' % (arg, ', '.join(ids + ([pl] if pl else []))))
     try:
         cwd = os.getcwd()
         parts = re.split(r'[\\/]+', cwd)
@@ -896,15 +912,15 @@ def scope_of(plan, arg):
         except ValueError:  # another drive
             rel = os.pardir
         head = re.split(r'[\\/]+', rel)[0]
-        if head == pl:
+        if same_name(head, [pl]):
             return here, True, None
-        if head in ids:
-            return [head], False, None
+        if same_name(head, ids):
+            return [same_name(head, ids)], False, None
     for i, part in enumerate(parts[:-1]):
-        if part == 'projects' and parts[i + 1] == pl:
+        if part == 'projects' and same_name(parts[i + 1], [pl]):
             return here, True, None
-        if part == 'projects' and parts[i + 1] in ids:
-            return [parts[i + 1]], False, None
+        if part == 'projects' and same_name(parts[i + 1], ids):
+            return [same_name(parts[i + 1], ids)], False, None
     return list(ids), False, None
 
 
@@ -914,7 +930,7 @@ def hotfix_here(plan, arg):
     if not hf:
         return False
     if arg:
-        return arg == hf['id']
+        return bool(same_name(arg, [hf['id']]))
     try:
         cwd = os.getcwd()
     except OSError:
@@ -924,10 +940,10 @@ def hotfix_here(plan, arg):
             rel = os.path.relpath(os.path.realpath(cwd), os.path.realpath(os.path.expanduser(plan['root'])))
         except ValueError:  # another drive
             rel = os.pardir
-        if re.split(r'[\\/]+', rel)[0] == hf['id']:
+        if same_name(re.split(r'[\\/]+', rel)[0], [hf['id']]):
             return True
     parts = re.split(r'[\\/]+', cwd)
-    return any(part == 'projects' and parts[i + 1] == hf['id'] for i, part in enumerate(parts[:-1]))
+    return any(part == 'projects' and same_name(parts[i + 1], [hf['id']]) for i, part in enumerate(parts[:-1]))
 
 
 HF_OPEN = (('pending', '☐', 'pending'), ('in_progress', '🔄', 'in progress'), ('in_review', '👀', 'in review'), ('planner', '➡', 'to planner'))
@@ -987,7 +1003,7 @@ def hotfix_view(plan, brain, view, module=None):
     out = {'session': plan['hotfix']['id'], 'view': view, 'state': h['state'], 'findings': hotfix_findings(h), 'alert': hotfix_alert(h),
            'why': h.get('why'), 'plan_error': (plan.get('errors') or [None])[0], 'counts': h.get('counts'), 'open': [], 'open_total': 0, 'to_planner_no_wave': [],
            'folder_missing': view == 'root' and bool(plan.get('root')) and not os.path.isdir(
-               os.path.join(os.path.expanduser(plan['root']), plan['hotfix']['id']))}
+               lane_folder(os.path.expanduser(plan['root']), plan['hotfix']['id']))}
     if h['state'] == 'ok':
         keys = {k for k, _, _ in HF_OPEN}
         rows = sorted((r for r in h['rows'] if r['state'] in keys), key=lambda r: (r['date'] or '', r['id']))
@@ -1011,7 +1027,7 @@ def stray_folder(plan, arg):
         return None
     head = re.split(r'[\\/]+', rel)[0]
     top = os.path.join(root, head)
-    if head in (os.curdir, os.pardir) or head in plan['ids'] + [plan.get('planner'), plan['hotfix']['id']] or not os.path.isdir(top) \
+    if head in (os.curdir, os.pardir) or same_name(head, plan['ids'] + [plan.get('planner'), plan['hotfix']['id']]) or not os.path.isdir(top) \
             or os.path.exists(os.path.join(top, '.git')):
         return None
     try:
@@ -1734,11 +1750,11 @@ def devs_panel(args, brain, module, R):
         folder = os.path.abspath(os.path.expanduser(s.get('cwd') or ''))
         legacy = implicit or os.path.realpath(folder) == proot  # Workspace main: the dev works in the originals
         repos = originals if implicit else [str(r) for r in s.get('repos') or []]
-        base = root if legacy else folder
-        devs.append((str(s['id']), base if legacy or os.path.isdir(folder) else None, [(r, os.path.join(base, r)) for r in repos], legacy))
+        base = root if legacy else lane_folder(*os.path.split(folder))
+        devs.append((str(s['id']), base if legacy or os.path.isdir(base) else None, [(r, os.path.join(base, r)) for r in repos], legacy))
         for r in repos if legacy else []:
             used.setdefault(r, []).append(str(s['id']))
-    hfolder = os.path.join(root, str(hf['id'])) if hf else None
+    hfolder = lane_folder(root, str(hf['id'])) if hf else None
     hrepos = [(str(r), os.path.join(hfolder, str(r))) for r in hf.get('repos') or []] if hf and os.path.isdir(hfolder) else []
     opaths = {os.path.join(root, r): r for r in originals}
     paths = list(dict.fromkeys([p for _, b, rs, _ in devs if b for _, p in rs] + [p for _, p in hrepos] + list(opaths)))

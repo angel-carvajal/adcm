@@ -1,5 +1,19 @@
 # Changelog — adcm-toolkits
 
+## 0.31.1 — 2026-12-26
+
+Patch: session (lane) names and their folders are all lowercase. A project with one implicit session changes nothing.
+
+- **Changed: lane names.** The name pattern is `^[a-z][a-z0-9]+-[a-z][a-z0-9]+$`; the defaults are `<project>-dev<N>`, `<project>-planner` and `<project>-hotfix`, where `<project>` is the project name lowercased, alphanumerics only (e.g. `acme-dev2`). Templates, references and examples use this form.
+- **Changed: legacy names.** A capitalized name from 0.31.0 or earlier (`Acme-Dev2`) keeps working in existing plans and lanes, with the warning `legacy session name '<name>': rename it with session-workspace --brain <brain> --session <name> --rename-lower`. A new lane with such a name is refused (`new lanes must be lowercase`), and two names of one plan that differ only by case are an error.
+- **Changed: name lookups.** Matching by cwd and by `--session` ignores case.
+- **Added: `session-workspace --rename-lower`.** Renames one existing lane (folder, brain documents, lane-local files) to lowercase; a dry run without `--apply`. Plan-audit seal rows that were current stay valid (stale ones stay stale); a claimed wave stays claimed but its `PLAN` fingerprint changes, so a prompt pasted before the rename is stale. In a 0.28 plan, rename first, then `--migrate`. See `references/sessions.md` §16.
+- **Added: `selftest-all.py --jobs`.** It accepts `--jobs N` or `--jobs auto` (CPU count, at most 8) to run suites concurrently. Result lines keep the serial order and the total line is unchanged. A suite that fails or times out while others run is re-run once alone; if it then passes it is reported as `FLAKY`, counts as passed and is listed on a final `flaky under --jobs:` line. The main-thread guard suites run in the pool like the rest (each keeps its state in its own temp folder) and are only listed last; with `--jobs` above 1 the per-suite timeout defaults to 1800 s. The default is still 1, which runs as before.
+- **Fixed: found in review.** Planner and hotfix names that differ from an original clone only by case are refused; `status-digest --devs` and the hotfix log resolve lane folders by their on-disk spelling; removing a lane only unregisters that lane.
+- **Renovate.** `renovate-check` has a new EXECUTE flag, `lowercase-lanes` (the literal `Session names are lowercase` in `execute.md`, carried by `execute.md.tmpl` §5): a brain without it reads as needed.
+- **Migration from 0.31.0.** Update the plugin and restart; per project renovate the brain, run `renovate-check --brain <docs_dir> --copy-scripts`, then `session-workspace --rename-lower` (dry run, then `--apply`) for each lane. The commands are in the plugin README.
+- **Version constants.** The version markers read 0.31.1; `script-releases.json` regenerated.
+
 ## 0.31.0 — 2026-12-22
 
 Minor bump: the hotfix lane starts without pasting any prompt. Nothing changes for a brain without a `hotfix` row; dev and planner folders are byte-identical to 0.30.0.

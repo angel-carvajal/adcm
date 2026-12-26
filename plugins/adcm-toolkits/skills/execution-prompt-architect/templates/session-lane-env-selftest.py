@@ -38,17 +38,48 @@ def case(prefix='sw-lane-', **kw):
     return add
 
 
+def capital(name):
+    """The 0.30.0 spelling of a fixture session (acme-dev2 -> Acme-Dev2): the only names that release reads."""
+    return '-'.join(x.capitalize() for x in name.split('-')) if name.startswith('acme-') else name
+
+
+def legacy_cfg(cfg):
+    """A fixture config with every session name capitalised, for the cases that start from the 0.30.0 scripts."""
+    out = dict(cfg, sessions=[(capital(s[0]),) + s[1:] for s in cfg['sessions']],
+               waves=[(w, g, capital(s)) + tuple(rest) for w, g, s, *rest in ws.WAVES])
+    if cfg.get('env_rows'):
+        out['env_rows'] = [(capital(r[0]),) + r[1:] for r in cfg['env_rows']]
+    return out
+
+
+def lower_names(fx):
+    """Rename every capitalised session of the fixture brain to lowercase, and commit it."""
+    for n in ('task.md', 'execute.md'):
+        p = os.path.join(fx.brain, n)
+        text = read(p).decode()
+        for s in list(ws.HF_SESSIONS):
+            text = text.replace(capital(s[0]), s[0])
+        with open(p, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+    sh(fx.brain, 'git', 'commit', '-q', '-am', 'lowercase sessions')
+    sh(fx.brain, 'git', 'push', '-q')
+
+
+def hf_of(fx):
+    return getattr(fx, 'hf', HF)
+
+
 def read(path):
     with open(path, 'rb') as fh:
         return fh.read()
 
 
 def lane(fx, *p):
-    return fx.ws(HF, *p)
+    return fx.ws(hf_of(fx), *p)
 
 
-def run(fx, *args, session=HF, ok=True):
-    code, out, err = fx.run('--session', session, *args)
+def run(fx, *args, session=None, ok=True):
+    code, out, err = fx.run('--session', session or hf_of(fx), *args)
     need(not ok or code == 0, '%s exit %s: %s %s' % (' '.join(args), code, out, err))
     return out + err if not ok else out
 
@@ -125,7 +156,7 @@ def real_registry():
 
 # ---------------------------------------------------------------- the lane registry
 def entry(fx):
-    return {'session': HF, 'brain': fx.brain, 'module': None}
+    return {'session': hf_of(fx), 'brain': fx.brain, 'module': None}
 
 
 @case()
@@ -144,10 +175,10 @@ def create_registers_the_lane_and_the_dry_run_writes_nothing(fx):
 @case()
 def repair_adds_or_updates_the_entry_and_keeps_the_others(fx):
     run(fx, '--create', '--apply')
-    other = {'/elsewhere/Acme-Hotfix': {'session': HF, 'brain': '/elsewhere/brain', 'module': 'modules/x'}}
+    other = {'/elsewhere/acme-hotfix': {'session': HF, 'brain': '/elsewhere/brain', 'module': 'modules/x'}}
     for have, why in (({}, 'the lane is not registered'),
                       ({lane(fx): dict(entry(fx), brain='/elsewhere/brain')}, 'the entry of the lane differs'),
-                      ({lane(fx): dict(entry(fx), session='Acme-Other')}, 'the entry of the lane differs'),
+                      ({lane(fx): dict(entry(fx), session='acme-other')}, 'the entry of the lane differs'),
                       ({lane(fx): dict(entry(fx), module='modules/x')}, 'the entry of the lane differs')):
         put_registry(fx, dict(other, **have))
         need('lane registry: %s (run --repair --apply)' % why in run(fx, '--status'), 'status: %s' % why)
@@ -160,7 +191,7 @@ def repair_adds_or_updates_the_entry_and_keeps_the_others(fx):
 
 @case()
 def remove_unregisters_the_lane_only(fx):
-    other = {'/elsewhere/Acme-Hotfix': {'session': HF, 'brain': '/elsewhere/brain', 'module': None}}
+    other = {'/elsewhere/acme-hotfix': {'session': HF, 'brain': '/elsewhere/brain', 'module': None}}
     put_registry(fx, other)
     run(fx, '--create', '--apply')
     before = read(registry(fx))
@@ -212,7 +243,7 @@ def a_registry_that_cannot_be_trusted_is_not_overwritten(fx):
 @case()
 def a_dev_folder_never_touches_the_registry(fx):
     for mode in (('--create', '--apply'), ('--repair', '--apply'), ('--status',), ('--remove', '--apply')):
-        out = run(fx, *mode, session='Acme-Dev2')
+        out = run(fx, *mode, session='acme-dev2')
         need('registr' not in out and not os.path.lexists(registry(fx)), '%s: %s' % (mode, out))
 
 
@@ -271,7 +302,7 @@ def a_module_brain_gives_the_documents_root_and_the_module(fx):
 
 
 def planner_clone(fx):
-    d = os.path.join(fx.projects, 'Acme-Planner', 'ai-brain')
+    d = os.path.join(fx.projects, 'acme-planner', 'ai-brain')
     sh(fx.tmp, 'git', 'clone', '-q', os.path.join(fx.tmp, 'remotes', 'brain.git'), d)
     for k, v in (('user.name', 'Acme Dev'), ('user.email', 'dev@acme.example'), ('adcm.root', fx.projects), ('adcm.projectRoot', fx.proj)):
         sh(d, 'git', 'config', k, v)
@@ -326,24 +357,28 @@ def a_newline_or_control_character_in_the_brain_path_is_refused(fx):
 
 # ---------------------------------------------------------------- dev and planner folders do not change
 def same_as_old(fx, session):
+    """A folder 0.30.0 made under a legacy name: the current script finds nothing to repair and leaves its files as they are, and its
+    own --create into that folder, emptied, writes the same bytes."""
     new, fx.script = fx.script, old_scripts(fx)
     run(fx, '--create', '--apply', session=session)
     before = files(fx.ws(session))
-    run(fx, '--remove', '--apply', session=session)
     fx.script = new
-    run(fx, '--create', '--apply', session=session)
+    need(run(fx, '--repair', '--apply', session=session).rstrip().endswith('repair: nothing to change'), 'repair must find nothing')
     need(before and files(fx.ws(session)) == before, 'the %s folder differs from 0.30.0: %s / %s' % (session, before, files(fx.ws(session))))
-    need(run(fx, '--repair', session=session).rstrip().endswith('repair: nothing to change'), 'repair must find nothing')
+    run(fx, '--remove', '--apply', session=session)
+    os.makedirs(os.path.join(fx.ws(session), '.claude'))  # an existing folder may keep its legacy name
+    run(fx, '--create', '--apply', session=session)
+    need(files(fx.ws(session)) == before, 'a new %s folder differs from 0.30.0: %s / %s' % (session, before, files(fx.ws(session))))
 
 
-@case()
+@case(**legacy_cfg(ws.HF_CFG))
 def a_dev_folder_is_byte_identical_to_0_30_0(fx):
     same_as_old(fx, 'Acme-Dev2')
 
 
-@case(**ws.PCFG)
+@case(**legacy_cfg(ws.PCFG))
 def a_planner_folder_is_byte_identical_to_0_30_0(fx):
-    same_as_old(fx, ws.PLANNER[0])
+    same_as_old(fx, capital(ws.PLANNER[0]))
 
 
 # ---------------------------------------------------------------- model and effort
@@ -395,8 +430,9 @@ def the_template_decides_the_keys(fx):
 
 
 # ---------------------------------------------------------------- migration
-@case()
+@case(**legacy_cfg(ws.HF_CFG))
 def a_0_30_0_lane_repaired_equals_a_new_one_and_can_be_removed(fx):
+    fx.hf = capital(HF)
     new, fx.script = fx.script, old_scripts(fx)
     run(fx, '--create', '--apply')
     need('SESSION_KIND' not in read(lane(fx, '.session-env')).decode() and 'model' not in settings(fx), 'not a 0.30.0 lane')
@@ -406,16 +442,20 @@ def a_0_30_0_lane_repaired_equals_a_new_one_and_can_be_removed(fx):
     before = fx.snapshot()
     out = run(fx, '--repair')
     need('would register the lane in' in out, 'dry repair must list the registration: %s' % out)
-    need('would write %s/.session-env' % HF in out and 'would set model fable' in out and fx.snapshot() == before, 'dry repair: %s' % out)
+    need('would write %s/.session-env' % hf_of(fx) in out and 'would set model fable' in out and fx.snapshot() == before, 'dry repair: %s' % out)
     run(fx, '--repair', '--apply')
     repaired, registered = files(lane(fx)), lanes(fx)
     need(registered == {lane(fx): entry(fx)}, 'repaired lane not registered: %s' % registered)
     need('env: .session-env ok' in run(fx, '--status'), 'status after the repair')
     run(fx, '--remove', '--apply')
     need(not os.path.exists(lane(fx)), 'a repaired lane was not removed')
+    lower_names(fx)  # a new lane is lowercase only: the same plan with the table renamed
+    fx.hf = HF
     run(fx, '--create', '--apply')
-    fresh = files(lane(fx))
-    need(lanes(fx) == registered, 'the entry of a new lane differs: %s / %s' % (registered, lanes(fx)))
+    fresh = {n: v.lower() for n, v in files(lane(fx)).items()}
+    repaired = {n: v.lower() for n, v in repaired.items()}
+    need({k.lower(): dict(v, session=v['session'].lower(), brain=v['brain']) for k, v in registered.items()}
+         == {k.lower(): v for k, v in lanes(fx).items()}, 'the entry of a new lane differs: %s / %s' % (registered, lanes(fx)))
     for n in ('.session-env', 'SESSION-ENV.md'):
         need(repaired[n] == fresh[n], '%s differs: %s / %s' % (n, repaired[n], fresh[n]))
     need(json.loads(repaired[SETTINGS]) == json.loads(fresh[SETTINGS]), 'settings differ: %s / %s' % (repaired[SETTINGS], fresh[SETTINGS]))

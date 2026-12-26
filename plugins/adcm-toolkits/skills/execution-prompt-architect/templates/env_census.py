@@ -427,14 +427,14 @@ def session_table(plan, base):
     hot = hotfix_env(plan)
     kept = [e for e in have.values() if e] + ([hot] if hot else [])  # the hotfix session's numbers are taken too
     devs, shifts, stacks = {e['dev'] for e in kept + list(zero.values())}, {e['dev_shift'] for e in kept}, {e['stack_shift'] for e in kept}
-    free = max(devs | {int(m.group(1)) for m in (re.search(r'Dev(\d+)$', s['id']) for s in plan['sessions']) if m} | {0})
+    free = max(devs | {int(m.group(1)) for m in (re.search(r'dev(\d+)$', s['id'], re.I) for s in plan['sessions']) if m} | {0})
     for s in plan['sessions']:
         e = have[s['id']]
         if e:
             rows.append({'session': s['id'], 'dev': e['dev'], 'dev_shift': e['dev_shift'], 'stack_shift': e['stack_shift'],
                          'project_id': e['project_id']})
             continue
-        m = re.search(r'Dev(\d+)$', s['id'])
+        m = re.search(r'dev(\d+)$', s['id'], re.I)
         z = zero.get(s['id'])
         if z:  # its Dev number and Project id stay, only the shift pair is new
             dev = z['dev']
@@ -463,12 +463,12 @@ def env_table(c):
         return session_table(plan, base)
     main = main_session(plan, ws)
     rows, n = [], 0
-    devs = [int(m.group(1)) for m in (re.search(r'Dev(\d+)$', s['id']) for s in plan['sessions']) if m]
+    devs = [int(m.group(1)) for m in (re.search(r'dev(\d+)$', s['id'], re.I) for s in plan['sessions']) if m]
     hot = hotfix_env(plan)  # the hotfix session's numbers and shifts are taken too
     free, taken = max(devs + ([hot['dev']] if hot else []) or [0]), ({hot['dev']} if hot else set())
     for s in plan['sessions']:
-        m = re.search(r'Dev(\d+)$', s['id'])  # the dev's own number, else the next free one after the highest Dev
-        if m and int(m.group(1)) not in taken:  # a number an earlier row already holds (Api-Dev1, Web-Dev1) is not reused
+        m = re.search(r'dev(\d+)$', s['id'], re.I)  # the dev's own number, else the next free one after the highest Dev
+        if m and int(m.group(1)) not in taken:  # a number an earlier row already holds (api-dev1, web-dev1) is not reused
             dev = int(m.group(1))
         else:
             free += 1
@@ -648,7 +648,7 @@ def prompt_values(c):
     path = os.path.join(session_plan.module_dir(c['_brain'], c['_module']), 'execute.md')
     blocks = session_plan.s7_blocks(session_plan.read(path), numbered=True)
     own = {s['id'] for s in plan['sessions'] if ws.get(s['id']) != 'main'}
-    sessions = {s['id'] for s in plan['sessions']}
+    sessions = {s['id'].casefold() for s in plan['sessions']}
     pats, path_rx = c['_pats'], session_plan.repo_path_rx(root)
     rows = []
     for w in plan['waves']:
@@ -667,7 +667,7 @@ def prompt_values(c):
             vals = line_values(ln, pats)
             for m in path_rx.finditer(ln):
                 v = '%s/%s' % (m.group(1), m.group(2))
-                if m.group(2) not in sessions and m.group(2) in c['repos'] and v not in vals:
+                if m.group(2).casefold() not in sessions and m.group(2) in c['repos'] and v not in vals:
                     vals.append(v)
             rows += [{'wave': w['id'], 'phase': phase, 'line': n, 'value': v} for v in vals]
     return rows

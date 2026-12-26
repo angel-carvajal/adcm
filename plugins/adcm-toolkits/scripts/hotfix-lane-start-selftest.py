@@ -29,7 +29,7 @@ le = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(le)
 ws, Fx, need, Skip, HF, REPOS = le.ws, le.Fx, le.need, le.Skip, le.HF, le.REPOS
 SCRIPT = os.path.join(TEMPLATES, 'session_workspace.py')
-DEV = 'Acme-Dev2'
+DEV = 'acme-dev2'
 # the hook under an audit hook that records every process it starts and every toolkit module it loads
 AUDIT = """import runpy, sys
 seen = []
@@ -206,18 +206,23 @@ def d_a_brain_without_the_log_names_init(fx):
     need('Traceback' not in got and prompt == page_hotfix(fx), 'the prompt still follows: %s' % got)
 
 
-@case()
+@case(**le.legacy_cfg(ws.HF_CFG))
 def e_a_0_30_0_lane_once_repaired_equals_a_new_one(fx):
+    old = le.capital(HF)  # the only spelling 0.30.0 reads
+    fx.hf = old
     fx.script = le.old_scripts(fx)
-    create(fx)
+    create(fx, old)
     fx.script = SCRIPT
-    init_log(fx)
-    silent(fx, fx.ws(HF))
-    le.run(fx, '--repair', '--apply')
-    repaired = hook(fx, fx.ws(HF))[0]
-    le.run(fx, '--remove', '--apply')
+    tool(fx, 'hotfix_log.py', '--brain', fx.brain, 'init', cwd=fx.ws(old))
+    silent(fx, fx.ws(old))
+    le.run(fx, '--repair', '--apply', session=old)
+    repaired = hook(fx, fx.ws(old))[0]
+    le.run(fx, '--remove', '--apply', session=old)
+    le.lower_names(fx)  # a new lane is lowercase only: the same plan with the table renamed
+    fx.hf = HF
     create(fx)
-    need(repaired and hook(fx, fx.ws(HF))[0] == repaired, 'repaired and new differ: %s' % repaired[:400])
+    fresh = hook(fx, fx.ws(HF))[0]
+    need(repaired and fresh.lower() == repaired.lower(), 'repaired and new differ: %s / %s' % (repaired[:400], fresh[:400]))
 
 
 @case()
@@ -255,7 +260,7 @@ def g_bad_input_and_failures_stay_one_line(fx):
 @case()
 def g_a_folder_that_disagrees_with_the_plan_is_named(fx):
     lane = lane_ready(fx)
-    for where, name in ((lane, 'Acme-Other'), (os.path.join(fx.tmp, 'copied-lane'), HF)):
+    for where, name in ((lane, 'acme-other'), (os.path.join(fx.tmp, 'copied-lane'), HF)):
         lane_env(fx, where, SESSION_NAME=name)
         got = ctx(fx, where)
         need('disagree' in got and '\n' not in got, got)
@@ -385,6 +390,32 @@ def k_a_lane_without_its_entry_is_refused(fx):
 
 
 @case()
+def m_a_lane_whose_name_differs_only_by_case_is_accepted(fx):
+    lane = lane_ready(fx)
+    want, good = ctx(fx, lane), le.lanes(fx)[lane]
+    other = HF.swapcase()
+    put_env(lane, SESSION_NAME=other, SESSION_KIND='hotfix', SESSION_BRAIN="'%s'" % fx.brain)
+    need(ctx(fx, lane) == want, 'the .session-env name in another case')
+    le.put_registry(fx, {lane: dict(good, session=other)})
+    need(ctx(fx, lane) == want, 'both in another case than the plan')
+    respelled = os.path.join(os.path.dirname(lane), os.path.basename(lane).swapcase())
+    le.put_registry(fx, {respelled: good})
+    if os.path.exists(respelled) and os.path.samefile(respelled, lane):
+        need(ctx(fx, lane) == want, 'the registry spells the same folder in another case')
+    else:
+        refused(fx, lane, fx.tmp)
+
+
+@case()
+def m_an_unregistered_folder_with_the_registered_name_is_refused(fx):
+    lane = lane_ready(fx)
+    for i, name in enumerate((HF, HF.swapcase())):
+        folder = os.path.join(fx.tmp, 'planted%d' % i, os.path.basename(lane).swapcase() if i else os.path.basename(lane))
+        put_env(folder, SESSION_NAME=name, SESSION_KIND='hotfix', SESSION_BRAIN="'%s'" % fx.brain)
+        refused(fx, folder, fx.tmp)
+
+
+@case()
 def k_a_planted_folder_is_refused(fx):
     lane_ready(fx)
     brain = os.path.join(fx.tmp, 'planted-brain')
@@ -398,7 +429,7 @@ def k_a_planted_folder_is_refused(fx):
 def k_an_entry_that_differs_is_refused(fx):
     lane = lane_ready(fx)
     want, good = ctx(fx, lane), le.lanes(fx)[lane]
-    for bad in ({'brain': fx.brain + '-other'}, {'module': 'modules/billing'}, {'session': 'Acme-Other'}, {'brain': None}, {'session': None}):
+    for bad in ({'brain': fx.brain + '-other'}, {'module': 'modules/billing'}, {'session': 'acme-other'}, {'brain': None}, {'session': None}):
         le.put_registry(fx, {lane: dict(good, **bad)})
         refused(fx, lane, fx.tmp)
     le.put_registry(fx, {lane: good})

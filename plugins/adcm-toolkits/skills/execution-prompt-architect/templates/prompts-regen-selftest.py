@@ -485,14 +485,14 @@ def case_phase_cards(ctx, t):
         "### W1 · c — Fixes — ☐ pending\n\n```text\nPHASE c\n```",
         "### Wave W2 — Legacy — ☐ pending\n\n```text\nlegacy body\n```")
     plan = implicit_plan(["W1", "W2"])
-    plan["waves"][0].update(cwd="~/acme/projects/Acme-Quoter/acme-api", session="Acme-Quoter")
+    plan["waves"][0].update(cwd="~/acme/projects/acme-quoter/acme-api", session="acme-quoter")
     r, d, out = build(ctx, "W1,W2", md, plan=plan)
     t.eq(r.rc, 0, "build: " + r.text[:120])
     w1, w2 = W(d, "W1"), W(d, "W2")
     t.eq([p["p"] for p in w1["phases"]], ["a", "b", "c"], "one phase per header, in order")
     t.eq(w1["open"], "b", "open is the first phase not done")
-    t.eq(w1["session"], "Acme-Quoter", "session from the plan")
-    t.eq({p["cd"] for p in w1["phases"]}, {"~/acme/projects/Acme-Quoter/acme-api"}, "cd = the wave's cwd from the plan")
+    t.eq(w1["session"], "acme-quoter", "session from the plan")
+    t.eq({p["cd"] for p in w1["phases"]}, {"~/acme/projects/acme-quoter/acme-api"}, "cd = the wave's cwd from the plan")
     t.eq(w2["phases"][0]["cd"], "~/acme/brain", "legacy wave cd from the plan")
     a, b, c = w1["phases"]
     t.eq((a["deliveries"], a["collapsed"]), ([], True), "done phase collapses")
@@ -565,14 +565,14 @@ def case_summary_wording_follows_wave_status(ctx, t):
 # ------------------------------------------------------------------ session-plan gate and flag
 def case_session_json_flag(ctx, t):
     ids = ["W1", "W2"]
-    plan = implicit_plan(ids, implicit=False, max_sessions=2, warnings=["Acme-Docs has no repo clone"])
-    plan["waves"][1].update(session="Acme-Docs", cwd="~/acme/brain", ready=False, waits=["W1"])
+    plan = implicit_plan(ids, implicit=False, max_sessions=2, warnings=["acme-docs has no repo clone"])
+    plan["waves"][1].update(session="acme-docs", cwd="~/acme/brain", ready=False, waits=["W1"])
     md = execute_md(wave("W1", "A", "☐", "x"), wave("W2", "B", "☐", "y"))
     r, d, out = build(ctx, "W1,W2", md, plan=plan)
     t.eq(r.rc, 0, "exit code")
     t.eq(d["plan"], plan, "the plan is embedded verbatim")
-    t.eq([w["session"] for w in d["waves"]], ["Acme", "Acme-Docs"], "per-wave session from the plan")
-    t.has(r.text, "session-plan warning: Acme-Docs has no repo clone", "plan warnings are printed")
+    t.eq([w["session"] for w in d["waves"]], ["Acme", "acme-docs"], "per-wave session from the plan")
+    t.has(r.text, "session-plan warning: acme-docs has no repo clone", "plan warnings are printed")
     ctx.write("bad.json", "not json")
     r = ctx.run("W1,W2", "o.html", ctx.path("brain"), "--init", "--session-json", ctx.path("bad.json"), plan=None)
     t.ok(r.rc == 1 and "session-plan gate:" in r.text, "unreadable plan blocks")
@@ -584,11 +584,11 @@ def case_session_json_flag(ctx, t):
 def case_session_gate_errors(ctx, t):
     md = execute_md(wave("W1", "A", "☐", "x"))
     brain = ctx.brain("brain", md)
-    bad = implicit_plan(["W1"], errors=["dependency cycle W1 -> W2 -> W1", "unknown session Acme-Nope"])
+    bad = implicit_plan(["W1"], errors=["dependency cycle W1 -> W2 -> W1", "unknown session acme-nope"])
     r = ctx.run("W1", "prompts.html", brain, "--init", plan=bad)
     t.eq(r.rc, 1, "plan errors: exit 1")
     t.has(r.text, "session-plan gate:", "message names the gate")
-    t.has(r.text, "dependency cycle W1 -> W2 -> W1; unknown session Acme-Nope", "every error listed")
+    t.has(r.text, "dependency cycle W1 -> W2 -> W1; unknown session acme-nope", "every error listed")
     t.ok(not os.path.exists(ctx.path("prompts.html")), "nothing written on --init")
     ctx.write("prompts.html", v4_page())
     r = ctx.run("W1", "prompts.html", brain, plan=bad)
@@ -889,9 +889,9 @@ def case_help_shell_version(ctx, t):
 
 
 # ------------------------------------------------------------------ 0.28.0: the planner block
-PLANNER = {"name": "Acme-Planner", "cwd": "~/acme/Acme-Planner", "brain": "~/acme/Acme-Planner/ai-brain"}
-PL_PROMPT = ("LAUNCH: /model fable · /effort max\n\n```text\nSESSION: Acme-Planner · cwd ~/acme/Acme-Planner · waits —\n"
-             "BRAIN: ~/acme/Acme-Planner/ai-brain\nPlan <the wave> & more.\n```\n")
+PLANNER = {"name": "acme-planner", "cwd": "~/acme/acme-planner", "brain": "~/acme/acme-planner/ai-brain"}
+PL_PROMPT = ("LAUNCH: /model fable · /effort max\n\n```text\nSESSION: acme-planner · cwd ~/acme/acme-planner · waits —\n"
+             "BRAIN: ~/acme/acme-planner/ai-brain\nPlan <the wave> & more.\n```\n")
 PL_STUB = """import sys
 if '--planner-prompt' in sys.argv:
     sys.stdout.write(%r)
@@ -915,8 +915,8 @@ def case_planner_block(ctx, t):
     t.eq(page.count('id="planner"'), 1, "one planner section, the shell's own")
     t.lacks(page, 'onclick="', "no inline onclick attribute")
     t.has(page, 'id="nav-planner"', "a nav pill for the Planner")
-    t.eq(d.get("planner"), {"name": "Acme-Planner", "launch": "/model fable · /effort max",
-                            "prompt": "SESSION: Acme-Planner · cwd ~/acme/Acme-Planner · waits —\nBRAIN: ~/acme/Acme-Planner/ai-brain\nPlan <the wave> & more."},
+    t.eq(d.get("planner"), {"name": "acme-planner", "launch": "/model fable · /effort max",
+                            "prompt": "SESSION: acme-planner · cwd ~/acme/acme-planner · waits —\nBRAIN: ~/acme/acme-planner/ai-brain\nPlan <the wave> & more."},
          "the planner data rides in the blob: LAUNCH apart from the fence body")
     t.has(page, "<!-- prompts-html shell v7 -->", "shell v7")
     t.eq(d["plan"]["planner"], PLANNER, "the planner key rides in the blob")
@@ -955,7 +955,7 @@ def case_planner_check_names_block(ctx, t):
 
 
 # ------------------------------------------------------------------ 0.30.0: the hotfix block
-HOTFIX = {"id": "Acme-Hotfix", "repos": ["acme-api", "acme-web"], "all": True, "preview": "acme-hotfix",
+HOTFIX = {"id": "acme-hotfix", "repos": ["acme-api", "acme-web"], "all": True, "preview": "acme-hotfix",
           "env": {"dev": 9, "dev_shift": 900, "stack_shift": 9000, "project_id": "acme-hotfix"}}
 
 
@@ -973,9 +973,9 @@ def case_hotfix_prompt_block(ctx, t):
     r, d, page = build(ctx, "W1", md, plan=plan)
     t.eq(r.rc, 0, "exit code: " + r.text[:160])
     h = d.get("hotfix") or {}
-    t.eq((h.get("name"), h.get("launch")), ("Acme-Hotfix", "/model fable · /effort high"), "name and LAUNCH ride in the blob")
+    t.eq((h.get("name"), h.get("launch")), ("acme-hotfix", "/model fable · /effort high"), "name and LAUNCH ride in the blob")
     p = h.get("prompt", "")
-    t.has(p, "SESSION: Acme-Hotfix · cwd ~/acme/Acme-Hotfix · waits —", "the SESSION line names the folder")
+    t.has(p, "SESSION: acme-hotfix · cwd ~/acme/acme-hotfix · waits —", "the SESSION line names the folder")
     t.has(p, "hotfix-log --brain ~/brain", "the commands carry the brain (tilde form)")
     t.lacks(p, "{{", "no placeholder left")
     t.lacks(p, "LAUNCH:", "LAUNCH is apart from the fence body")
@@ -1104,10 +1104,10 @@ def session_model_brain(ctx, workspace, name="proj"):
     os.makedirs(ctx.path(name + "/projects/acme-api"))
     task = ("# Acme — Task tracker\n\n## Wave map\n\n"
             "| Status | Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |\n|---|---|---|---|---|---|---|---|---|\n"
-            "| ☐ | **W1** | T-1 | — | x | main | Acme-Dev1 | H1 | — |\n")
+            "| ☐ | **W1** | T-1 | — | x | main | acme-dev1 | H1 | — |\n")
     sec5 = ("## 5. Wave map (identity)\n\n| Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |\n|---|---|---|---|---|---|---|---|\n"
-            "| **W1** | T-1 | — | x | main | Acme-Dev1 | H1 | — |\n\n### Sessions\n\n| Session | Goal | Repos | Workspace | Preview |\n|---|---|---|---|---|\n"
-            "| Acme-Dev1 | Dev | acme-api | %s | acme-dev1 |\n| Acme-Planner | Planning | — | planner | — |\n\n"
+            "| **W1** | T-1 | — | x | main | acme-dev1 | H1 | — |\n\n### Sessions\n\n| Session | Goal | Repos | Workspace | Preview |\n|---|---|---|---|---|\n"
+            "| acme-dev1 | Dev | acme-api | %s | acme-dev1 |\n| acme-planner | Planning | — | planner | — |\n\n"
             "### Milestones\n\n| Milestone | Title | Exit |\n|---|---|---|\n| H1 | One | W1 merged |\n\n" % workspace)
     md = execute_md("### W1 · a — Alpha — ☐ pending\n" + fence("one"))
     md = md.replace("## 7. Wave prompts", sec5 + "## 7. Wave prompts", 1)
@@ -1122,16 +1122,16 @@ def case_session_model_planner_block_uses_the_project_root(ctx, t):
     t.eq(r.rc, 0, "run: " + r.text[:200])
     d = blob(ctx.read("prompts.html"))
     t.ok(d.get("planner"), "planner block: " + r.text[:300])
-    t.eq(d["planner"]["name"], "Acme-Planner", "planner block present")
-    t.has(d["planner"]["prompt"], "SESSION: Acme-Planner · cwd ~/proj · waits —", "step zero names the project root as cwd (HOME is the temp root)")
+    t.eq(d["planner"]["name"], "acme-planner", "planner block present")
+    t.has(d["planner"]["prompt"], "SESSION: acme-planner · cwd ~/proj · waits —", "step zero names the project root as cwd (HOME is the temp root)")
     t.has(d["planner"]["prompt"], "the project root", "the new prompt text")
-    t.eq(d["plan"]["planner"]["folder"], "~/proj/projects/Acme-Planner", "the plan blob carries the folder")
+    t.eq(d["plan"]["planner"]["folder"], "~/proj/projects/acme-planner", "the plan blob carries the folder")
     t.eq(d["plan"]["planner"]["cwd"], "~/proj", "the plan blob carries the project root as cwd")
     legacy = session_model_brain(ctx, "main", "leg")
     r = ctx.run("W1", "leg.html", legacy, "--init", "--project", "Acme", plan=None)
     t.eq(r.rc, 0, "legacy run: " + r.text[:200])
     d = blob(ctx.read("leg.html"))
-    t.has(d["planner"]["prompt"], "SESSION: Acme-Planner · cwd ~/leg/projects/Acme-Planner · waits —", "legacy: the planner's folder")
+    t.has(d["planner"]["prompt"], "SESSION: acme-planner · cwd ~/leg/projects/acme-planner · waits —", "legacy: the planner's folder")
     t.ok("folder" not in d["plan"]["planner"] and "the project root" not in d["planner"]["prompt"], "legacy block is the 0.28 one")
 
 

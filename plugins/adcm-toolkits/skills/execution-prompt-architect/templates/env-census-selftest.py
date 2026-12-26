@@ -19,12 +19,12 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SESSIONS = [('Acme-Dev1', 'Base', 'acme-api, acme-web', 'main', 'acme'),
-            ('Acme-Dev2', 'Quoter', 'acme-api, acme-web', 'own', 'acme-quoter'),
-            ('Acme-Dev3', 'Search', 'acme-api, acme-web', 'own', 'acme-search')]
+SESSIONS = [('acme-dev1', 'Base', 'acme-api, acme-web', 'main', 'acme'),
+            ('acme-dev2', 'Quoter', 'acme-api, acme-web', 'own', 'acme-quoter'),
+            ('acme-dev3', 'Search', 'acme-api, acme-web', 'own', 'acme-search')]
 MILESTONES = [('H1', 'Base', 'W1 merged'), ('H2', 'Modules', 'W2, W3 merged')]
-WAVES = [('W1', '✅', 'Acme-Dev1', 'H1', '—', 1), ('W2', '☐', 'Acme-Dev2', 'H2', 'W1', 1),
-         ('W3', '☐', 'Acme-Dev3', 'H2', 'W1', 1)]
+WAVES = [('W1', '✅', 'acme-dev1', 'H1', '—', 1), ('W2', '☐', 'acme-dev2', 'H2', 'W1', 1),
+         ('W3', '☐', 'acme-dev3', 'H2', 'W1', 1)]
 IGNORE_LINE = '> **Env census ignore:** `acme-web/legacy/**`\n'
 
 API = {
@@ -236,9 +236,9 @@ def no_stack_gives_stack_none_and_no_wave(fx):
 def wave_is_ready_with_a_stack_and_hits(fx):
     code, out, _ = fx.run('--wave')
     need(code == 0, 'wave exit %s' % code)
-    need('| ☐ | **WENV-1** | T-WENV1-1 | — | — | main | Acme-Dev1 | H2 | — |' in out, 'task.md row: %s' % out)
-    need('\n| **WENV-1** | T-WENV1-1 | — | — | main | Acme-Dev1 | H2 | — |\n' in out, 'execute.md row: %s' % out)
-    need('| **WENV-1 — environment per session** | 2 |' not in out and '| **WENV-1 — environment per session** | 1 | 1 | — | Acme-Dev1 | H2 | — |' in out,
+    need('| ☐ | **WENV-1** | T-WENV1-1 | — | — | main | acme-dev1 | H2 | — |' in out, 'task.md row: %s' % out)
+    need('\n| **WENV-1** | T-WENV1-1 | — | — | main | acme-dev1 | H2 | — |\n' in out, 'execute.md row: %s' % out)
+    need('| **WENV-1 — environment per session** | 2 |' not in out and '| **WENV-1 — environment per session** | 1 | 1 | — | acme-dev1 | H2 | — |' in out,
          'timeframe row: %s' % out)
     labels = [l for l in out.split('\n') if re.match(r'\[\d\] ', l)]
     need(len(labels) == 5 and 'task.md' in labels[0] and 'execute.md section 5' in labels[1] and 'timeframe-plan.md' in labels[2],
@@ -256,7 +256,7 @@ def wave_id_is_first_free_wenv_and_id_overrides(fx):
     out = fx.run('--wave', '--id', 'W9')[1]
     need('**W9**' in out and 'T-W9-1' in out and '> **Env wave:** W9' in out, 'override: %s' % out)
     tk = os.path.join(fx.brain, 'task.md')
-    text = open(tk, encoding='utf-8').read().replace('\n## Logbook', '| ☐ | **WENV-1** | T-WENV1-1 | — | — | main | Acme-Dev1 | H2 | — |\n\n## Logbook', 1)
+    text = open(tk, encoding='utf-8').read().replace('\n## Logbook', '| ☐ | **WENV-1** | T-WENV1-1 | — | — | main | acme-dev1 | H2 | — |\n\n## Logbook', 1)
     open(tk, 'w', encoding='utf-8').write(text)
     out = fx.run('--wave')[1]
     need('**WENV-2**' in out and 'T-WENV2-1' in out and '**WENV-1**' not in out, 'first free: %s' % out)
@@ -335,8 +335,8 @@ def default_output_says_how_to_ignore_repos(fx):
 def table_follows_the_default_rule(fx):
     code, out, _ = fx.run('--table')
     need(code == 0, 'table exit %s' % code)
-    for row in ('| Session | Dev | Dev shift | Stack shift | Project id |', '| Acme-Dev1 | 1 | 0 | 0 | acme |',
-                '| Acme-Dev2 | 2 | 100 | 1000 | acme-dev2 |', '| Acme-Dev3 | 3 | 200 | 2000 | acme-dev3 |'):
+    for row in ('| Session | Dev | Dev shift | Stack shift | Project id |', '| acme-dev1 | 1 | 0 | 0 | acme |',
+                '| acme-dev2 | 2 | 100 | 1000 | acme-dev2 |', '| acme-dev3 | 3 | 200 | 2000 | acme-dev3 |'):
         need(row in out, '%r missing: %s' % (row, out))
     need(out.startswith('### Session environment'), 'heading')
 
@@ -347,11 +347,11 @@ def table_skips_the_planner_row(fx):
     text = open(p, encoding='utf-8').read()
     need('\n### Milestones' in text, 'fixture has a Milestones table')
     with open(p, 'w', encoding='utf-8') as fh:
-        fh.write(text.replace('\n### Milestones', '| Acme-Planner | Planning | — | planner | — |\n\n### Milestones', 1))
-    need(fh.closed and 'Acme-Planner' in open(p, encoding='utf-8').read(), 'planner row written')
+        fh.write(text.replace('\n### Milestones', '| acme-planner | Planning | — | planner | — |\n\n### Milestones', 1))
+    need(fh.closed and 'acme-planner' in open(p, encoding='utf-8').read(), 'planner row written')
     code, out, err = fx.run('--table')
-    need(code == 0 and 'Acme-Planner' not in out, 'no planner row in the table: %s %s' % (out, err))
-    for row in ('| Acme-Dev1 | 1 | 0 | 0 | acme |', '| Acme-Dev2 | 2 | 100 | 1000 | acme-dev2 |', '| Acme-Dev3 | 3 | 200 | 2000 | acme-dev3 |'):
+    need(code == 0 and 'acme-planner' not in out, 'no planner row in the table: %s %s' % (out, err))
+    for row in ('| acme-dev1 | 1 | 0 | 0 | acme |', '| acme-dev2 | 2 | 100 | 1000 | acme-dev2 |', '| acme-dev3 | 3 | 200 | 2000 | acme-dev3 |'):
         need(row in out, '%r missing: %s' % (row, out))
     need(fx.census()['hits'] > 0 and fx.run('--json', '--prompts')[0] in (0, 1), 'census and prompts still run')
 
@@ -360,11 +360,11 @@ def table_skips_the_planner_row(fx):
 def table_dev_number_falls_back_to_the_table_position(fx):
     for name in ('task.md', 'execute.md'):
         p = os.path.join(fx.brain, name)
-        text = open(p, encoding='utf-8').read().replace('Acme-Dev3', 'Acme-Docs').replace('Acme-Dev2', 'Acme-Quoter')
+        text = open(p, encoding='utf-8').read().replace('acme-dev3', 'acme-docs').replace('acme-dev2', 'acme-quoter')
         open(p, 'w', encoding='utf-8').write(text)
     out = fx.run('--table')[1]
-    for row in ('| Acme-Dev1 | 1 | 0 | 0 | acme |', '| Acme-Quoter | 2 | 100 | 1000 | acme-dev2 |',
-                '| Acme-Docs | 3 | 200 | 2000 | acme-dev3 |'):
+    for row in ('| acme-dev1 | 1 | 0 | 0 | acme |', '| acme-quoter | 2 | 100 | 1000 | acme-dev2 |',
+                '| acme-docs | 3 | 200 | 2000 | acme-dev3 |'):
         need(row in out, '%r missing: %s' % (row, out))
 
 
@@ -372,10 +372,10 @@ def table_dev_number_falls_back_to_the_table_position(fx):
 def table_unsuffixed_session_takes_the_next_free_dev_number(fx):
     for name in ('task.md', 'execute.md'):
         p = os.path.join(fx.brain, name)
-        text = open(p, encoding='utf-8').read().replace('Acme-Dev2', 'Acme-Quoter')
+        text = open(p, encoding='utf-8').read().replace('acme-dev2', 'acme-quoter')
         open(p, 'w', encoding='utf-8').write(text)
     out = fx.run('--table')[1]
-    for row in ('| Acme-Dev1 | 1 | 0 | 0 | acme |', '| Acme-Quoter | 4 | 100 | 1000 | acme-dev4 |', '| Acme-Dev3 | 3 | 200 | 2000 | acme-dev3 |'):
+    for row in ('| acme-dev1 | 1 | 0 | 0 | acme |', '| acme-quoter | 4 | 100 | 1000 | acme-dev4 |', '| acme-dev3 | 3 | 200 | 2000 | acme-dev3 |'):
         need(row in out, '%r missing: %s' % (row, out))
 
 
@@ -383,18 +383,44 @@ def table_unsuffixed_session_takes_the_next_free_dev_number(fx):
 def table_dev_number_already_taken_takes_the_next_free_one(fx):
     for name in ('task.md', 'execute.md'):
         p = os.path.join(fx.brain, name)
-        text = open(p, encoding='utf-8').read().replace('Acme-Dev2', 'Acme-Web-Dev1')
+        text = open(p, encoding='utf-8').read().replace('acme-dev2', 'acme-webdev1')
         open(p, 'w', encoding='utf-8').write(text)
     out = fx.run('--table')[1]
-    for row in ('| Acme-Dev1 | 1 | 0 | 0 | acme |', '| Acme-Web-Dev1 | 4 | 100 | 1000 | acme-dev4 |', '| Acme-Dev3 | 3 | 200 | 2000 | acme-dev3 |'):
+    for row in ('| acme-dev1 | 1 | 0 | 0 | acme |', '| acme-webdev1 | 4 | 100 | 1000 | acme-dev4 |', '| acme-dev3 | 3 | 200 | 2000 | acme-dev3 |'):
         need(row in out, '%r missing: %s' % (row, out))
+
+
+@case(STACK)
+def table_lowercase_dev_suffix_keeps_its_number(fx):
+    for name in ('task.md', 'execute.md'):
+        p = os.path.join(fx.brain, name)
+        text = open(p, encoding='utf-8').read().replace('acme-dev2', 'acme-dev2')
+        open(p, 'w', encoding='utf-8').write(text)
+    out = fx.run('--table')[1]
+    need('| acme-dev2 | 2 | ' in out, 'the legacy-model table keeps Dev 2: %s' % out)
+    session_model(fx)
+    out = fx.run('--table')[1]
+    need('| acme-dev2 | 2 | 200 | 2000 | acme-dev2 |' in out, 'the session-model table keeps Dev 2: %s' % out)
+
+
+@case(STACK)
+def table_legacy_dev_suffix_keeps_its_number(fx):
+    for name in ('task.md', 'execute.md'):
+        p = os.path.join(fx.brain, name)
+        text = open(p, encoding='utf-8').read().replace('acme-dev2', 'Acme-Dev2')
+        open(p, 'w', encoding='utf-8').write(text)
+    out = fx.run('--table')[1]
+    need('| Acme-Dev2 | 2 | ' in out, 'the legacy-model table keeps Dev 2: %s' % out)
+    session_model(fx)
+    out = fx.run('--table')[1]
+    need('| Acme-Dev2 | 2 | 200 | 2000 | acme-dev2 |' in out, 'the session-model table keeps Dev 2: %s' % out)
 
 
 def session_model(fx, env_rows=None):
     """0.29.0 session model: Dev1 leaves Workspace main (no dev is main), optionally with a Session environment table."""
     p = os.path.join(fx.brain, 'execute.md')
-    text = open(p, encoding='utf-8').read().replace('| Acme-Dev1 | Base | acme-api, acme-web | main | acme |',
-                                                    '| Acme-Dev1 | Base | acme-api, acme-web | own | acme-dev1 |', 1)
+    text = open(p, encoding='utf-8').read().replace('| acme-dev1 | Base | acme-api, acme-web | main | acme |',
+                                                    '| acme-dev1 | Base | acme-api, acme-web | own | acme-dev1 |', 1)
     if env_rows:
         table = ('\n### Session environment\n\n| Session | Dev | Dev shift | Stack shift | Project id |\n|---|---|---|---|---|\n'
                  + ''.join('| %s | %s | %s | %s | %s |\n' % r for r in env_rows))
@@ -406,41 +432,41 @@ def session_model(fx, env_rows=None):
 def session_model_table_gives_dev1_the_first_free_shift(fx):
     session_model(fx)
     out = fx.run('--table')[1]
-    for row in ('| Acme-Dev1 | 1 | 100 | 1000 | acme-dev1 |', '| Acme-Dev2 | 2 | 200 | 2000 | acme-dev2 |', '| Acme-Dev3 | 3 | 300 | 3000 | acme-dev3 |'):
+    for row in ('| acme-dev1 | 1 | 100 | 1000 | acme-dev1 |', '| acme-dev2 | 2 | 200 | 2000 | acme-dev2 |', '| acme-dev3 | 3 | 300 | 3000 | acme-dev3 |'):
         need(row in out, '%r missing: %s' % (row, out))
     need('| 0 | 0 |' not in out, 'no session holds the base values: they belong to the original clones')
 
 
 @case(STACK)
 def session_model_table_keeps_the_rows_that_exist_and_never_renumbers(fx):
-    session_model(fx, [('Acme-Dev2', '2', '100', '1000', 'acme-quoter'), ('Acme-Dev3', '3', '400', '4000', 'acme-search')])
+    session_model(fx, [('acme-dev2', '2', '100', '1000', 'acme-quoter'), ('acme-dev3', '3', '400', '4000', 'acme-search')])
     out = fx.run('--table')[1]
-    for row in ('| Acme-Dev2 | 2 | 100 | 1000 | acme-quoter |', '| Acme-Dev3 | 3 | 400 | 4000 | acme-search |',
-                '| Acme-Dev1 | 1 | 200 | 2000 | acme-dev1 |'):
+    for row in ('| acme-dev2 | 2 | 100 | 1000 | acme-quoter |', '| acme-dev3 | 3 | 400 | 4000 | acme-search |',
+                '| acme-dev1 | 1 | 200 | 2000 | acme-dev1 |'):
         need(row in out, '%r missing: %s' % (row, out))
-    need(out.index('Acme-Dev1') < out.index('Acme-Dev2'), 'rows follow the Sessions table order')
+    need(out.index('acme-dev1') < out.index('acme-dev2'), 'rows follow the Sessions table order')
     need(fx.run('--table')[1] == out, 'deterministic')
 
 
 @case(STACK)
 def legacy_table_is_unchanged_by_the_session_model_rules(fx):
     out = fx.run('--table')[1]
-    need('| Acme-Dev1 | 1 | 0 | 0 | acme |' in out and '| Acme-Dev2 | 2 | 100 | 1000 | acme-dev2 |' in out, 'main keeps the base values: %s' % out)
+    need('| acme-dev1 | 1 | 0 | 0 | acme |' in out and '| acme-dev2 | 2 | 100 | 1000 | acme-dev2 |' in out, 'main keeps the base values: %s' % out)
 
 
 @case(STACK)
 def session_model_wave_goes_to_a_dev_and_measures_its_folder(fx):
-    session_model(fx, [('Acme-Dev1', '1', '100', '1000', 'acme-dev1'), ('Acme-Dev2', '2', '200', '2000', 'acme-dev2'),
-                       ('Acme-Dev3', '3', '300', '3000', 'acme-dev3')])
+    session_model(fx, [('acme-dev1', '1', '100', '1000', 'acme-dev1'), ('acme-dev2', '2', '200', '2000', 'acme-dev2'),
+                       ('acme-dev3', '3', '300', '3000', 'acme-dev3')])
     w = fx.census()['wave']
-    need(w and w['session'] == 'Acme-Dev1' and not any('no Workspace main' in n for n in w['notes']), 'the wave goes to the first dev: %s' % w)
+    need(w and w['session'] == 'acme-dev1' and not any('no Workspace main' in n for n in w['notes']), 'the wave goes to the first dev: %s' % w)
     dod = w['dod'][0]
-    need(dod == 'env-census --brain <docs_dir> --expect-zero --root %s' % os.path.join(fx.projects, 'Acme-Dev1'), 'DoD measures the dev folder: %s' % dod)
+    need(dod == 'env-census --brain <docs_dir> --expect-zero --root %s' % os.path.join(fx.projects, 'acme-dev1'), 'DoD measures the dev folder: %s' % dod)
     need(dod in fx.run('--wave')[1], 'the pasted text carries it')
     # the dev folder: clones of the originals; --root must scan THEIR working tree, never the originals
     for r in ('acme-api', 'acme-web'):
-        sh(fx.projects, 'git', 'clone', '-q', os.path.join(fx.projects, r), os.path.join(fx.projects, 'Acme-Dev1', r))
-    dev = os.path.join(fx.projects, 'Acme-Dev1')
+        sh(fx.projects, 'git', 'clone', '-q', os.path.join(fx.projects, r), os.path.join(fx.projects, 'acme-dev1', r))
+    dev = os.path.join(fx.projects, 'acme-dev1')
     base = fx.census()
     here = fx.census('--root', dev)
     need(here['repos'] == ['acme-api', 'acme-web'] and here['root'] == dev, 'the dev folder is the root: %s %s' % (here['repos'], here['root']))
@@ -457,22 +483,22 @@ def session_model_wave_goes_to_a_dev_and_measures_its_folder(fx):
 
 @case(STACK)
 def session_model_a_row_with_a_zero_shift_is_not_kept_and_no_other_row_moves(fx):
-    session_model(fx, [('Acme-Dev2', '2', '0', '0', 'acme-quoter'), ('Acme-Dev3', '3', '400', '4000', 'acme-search')])
+    session_model(fx, [('acme-dev2', '2', '0', '0', 'acme-quoter'), ('acme-dev3', '3', '400', '4000', 'acme-search')])
     out = fx.run('--table')[1]
-    for row in ('| Acme-Dev1 | 1 | 100 | 1000 | acme-dev1 |', '| Acme-Dev2 | 2 | 200 | 2000 | acme-quoter |', '| Acme-Dev3 | 3 | 400 | 4000 | acme-search |'):
+    for row in ('| acme-dev1 | 1 | 100 | 1000 | acme-dev1 |', '| acme-dev2 | 2 | 200 | 2000 | acme-quoter |', '| acme-dev3 | 3 | 400 | 4000 | acme-search |'):
         need(row in out, '%r missing: %s' % (row, out))
     need('| 0 | 0 |' not in out, 'no session holds the base values: %s' % out)
-    session_model(fx, [('Acme-Dev2', '2', '100', '0', 'acme-quoter')])
+    session_model(fx, [('acme-dev2', '2', '100', '0', 'acme-quoter')])
     out = fx.run('--table')[1]
-    need('| Acme-Dev2 | 2 | 100 | 0 |' not in out and '| 0 |' not in out.replace('| 0 | 0 |', ''), 'a 0 stack shift is not kept either: %s' % out)
+    need('| acme-dev2 | 2 | 100 | 0 |' not in out and '| 0 |' not in out.replace('| 0 | 0 |', ''), 'a 0 stack shift is not kept either: %s' % out)
 
 
 @case(STACK)
 def session_model_a_zero_shift_row_with_the_base_id_gets_its_own_project_id(fx):
     """Re-shifting a 0/0 row must not leave it on the base project id (it would share containers and volumes with the originals)."""
-    session_model(fx, [('Acme-Dev1', '1', '0', '0', 'acme'), ('Acme-Dev2', '2', '0', '0', 'ACME'), ('Acme-Dev3', '3', '0', '0', 'acme-search')])
+    session_model(fx, [('acme-dev1', '1', '0', '0', 'acme'), ('acme-dev2', '2', '0', '0', 'ACME'), ('acme-dev3', '3', '0', '0', 'acme-search')])
     out = fx.run('--table')[1]
-    for row in ('| Acme-Dev1 | 1 | 100 | 1000 | acme-dev1 |', '| Acme-Dev2 | 2 | 200 | 2000 | acme-dev2 |', '| Acme-Dev3 | 3 | 300 | 3000 | acme-search |'):
+    for row in ('| acme-dev1 | 1 | 100 | 1000 | acme-dev1 |', '| acme-dev2 | 2 | 200 | 2000 | acme-dev2 |', '| acme-dev3 | 3 | 300 | 3000 | acme-search |'):
         need(row in out, '%r missing: %s' % (row, out))
 
 
@@ -480,20 +506,20 @@ def session_model_a_zero_shift_row_with_the_base_id_gets_its_own_project_id(fx):
 def session_model_wave_skips_a_dev_with_no_repos(fx):
     session_model(fx)
     p = os.path.join(fx.brain, 'execute.md')
-    text = open(p, encoding='utf-8').read().replace('| Acme-Dev1 | Base | acme-api, acme-web | own | acme-dev1 |', '| Acme-Dev1 | Base | — | — | — |', 1)
+    text = open(p, encoding='utf-8').read().replace('| acme-dev1 | Base | acme-api, acme-web | own | acme-dev1 |', '| acme-dev1 | Base | — | — | — |', 1)
     open(p, 'w', encoding='utf-8').write(text)
     w = fx.census()['wave']
-    need(w and w['session'] == 'Acme-Dev2', 'the wave goes to the first dev that has repos: %s' % (w and w['session']))
+    need(w and w['session'] == 'acme-dev2', 'the wave goes to the first dev that has repos: %s' % (w and w['session']))
 
 
 @case(STACK)
 def session_model_a_new_row_skips_a_shift_pair_that_any_row_holds(fx):
     """A held dev shift or a held stack shift each push the new row to the next free pair (the stack one alone too)."""
-    session_model(fx, [('Acme-Dev2', '2', '200', '1000', 'acme-quoter'), ('Acme-Dev3', '3', '500', '5000', 'acme-search')])
+    session_model(fx, [('acme-dev2', '2', '200', '1000', 'acme-quoter'), ('acme-dev3', '3', '500', '5000', 'acme-search')])
     out = fx.run('--table')[1]
-    need('| Acme-Dev1 | 1 | 300 | 3000 | acme-dev1 |' in out, 'stack 1000 is held by another row, dev shift 200 too: %s' % out)
-    session_model(fx, [('Acme-Dev2', '2', '100', '2000', 'acme-quoter'), ('Acme-Dev3', '3', '500', '5000', 'acme-search')])
-    need('| Acme-Dev1 | 1 | 300 | 3000 | acme-dev1 |' in fx.run('--table')[1], 'dev shift 100 and stack 2000 are held')
+    need('| acme-dev1 | 1 | 300 | 3000 | acme-dev1 |' in out, 'stack 1000 is held by another row, dev shift 200 too: %s' % out)
+    session_model(fx, [('acme-dev2', '2', '100', '2000', 'acme-quoter'), ('acme-dev3', '3', '500', '5000', 'acme-search')])
+    need('| acme-dev1 | 1 | 300 | 3000 | acme-dev1 |' in fx.run('--table')[1], 'dev shift 100 and stack 2000 are held')
 
 
 CLEAN = {'acme-api': {'src/a.ts': 'export const a = 1\n'}, 'acme-web': {'src/b.ts': 'export const b = 2\n'}}
@@ -523,30 +549,30 @@ def expect_zero_fails_when_the_root_is_missing_or_holds_no_repo(fx):
 @case(CLEAN)
 def expect_zero_in_a_session_folder_needs_every_repo_of_that_session(fx):
     session_model(fx)
-    dev = dev_folder(fx, 'Acme-Dev2', ['acme-api'])
+    dev = dev_folder(fx, 'acme-dev2', ['acme-api'])
     code, out, err = fx.run('--root', dev, '--expect-zero')
-    need(code == 1 and 'acme-web' in err and 'Acme-Dev2' in err and 'acme-web' in err.split('Repos')[0], 'names the missing clone: %s %r' % (code, err))
-    dev_folder(fx, 'Acme-Dev2', ['acme-web'])
+    need(code == 1 and 'acme-web' in err and 'acme-dev2' in err and 'acme-web' in err.split('Repos')[0], 'names the missing clone: %s %r' % (code, err))
+    dev_folder(fx, 'acme-dev2', ['acme-web'])
     code, out, err = fx.run('--root', dev, '--expect-zero')
     need(code == 0 and err.strip() == '', 'every repo of the session is there: %s %r' % (code, err))
     need(fx.run('--root', dev)[0] == 0, 'without --expect-zero the partial folder is only measured')
-    dev3 = dev_folder(fx, 'Acme-Dev3', ['acme-api'])
+    dev3 = dev_folder(fx, 'acme-dev3', ['acme-api'])
     sess = os.path.join(fx.brain, 'execute.md')
     text = open(sess, encoding='utf-8').read()
-    open(sess, 'w', encoding='utf-8').write(text.replace('| Acme-Dev3 | Search | acme-api, acme-web |', '| Acme-Dev3 | Search | all |'))
+    open(sess, 'w', encoding='utf-8').write(text.replace('| acme-dev3 | Search | acme-api, acme-web |', '| acme-dev3 | Search | all |'))
     code, out, err = fx.run('--root', dev3, '--expect-zero')
     need(code == 1 and 'acme-web' in err, 'a Repos cell `all` means every original clone: %s %r' % (code, err))
 
 
-HOTFIX = ('Acme-Hotfix', '', 'all', 'hotfix', 'acme-hotfix')
-HOTFIX_ENV = ('Acme-Hotfix', '9', '900', '9000', 'acme-hotfix')
+HOTFIX = ('acme-hotfix', '', 'all', 'hotfix', 'acme-hotfix')
+HOTFIX_ENV = ('acme-hotfix', '9', '900', '9000', 'acme-hotfix')
 
 
 def hotfix_model(fx, first=False, devs=True):
     """0.30.0: the session model plus a `Workspace hotfix` row (Dev 9, shifts 900/9000), before the Devs when `first`; `devs=False`
     leaves the planner and the hotfix session only."""
-    session_model(fx, [('Acme-Dev1', '1', '100', '1000', 'acme-dev1'), ('Acme-Dev2', '2', '200', '2000', 'acme-quoter'),
-                       ('Acme-Dev3', '3', '300', '3000', 'acme-search'), HOTFIX_ENV] if devs else [HOTFIX_ENV])
+    session_model(fx, [('acme-dev1', '1', '100', '1000', 'acme-dev1'), ('acme-dev2', '2', '200', '2000', 'acme-quoter'),
+                       ('acme-dev3', '3', '300', '3000', 'acme-search'), HOTFIX_ENV] if devs else [HOTFIX_ENV])
     p = os.path.join(fx.brain, 'execute.md')
     text = open(p, encoding='utf-8').read()
     head, body = text.split('### Sessions\n\n', 1)
@@ -554,8 +580,8 @@ def hotfix_model(fx, first=False, devs=True):
     n = next(i for i, l in enumerate(lines) if not l.startswith('|'))
     table = lines[:n]
     if not devs:
-        table = [l for l in table if not l.startswith('| Acme-Dev')]
-    row = '| Acme-Hotfix | Hotfixes | all | hotfix | acme-hotfix |'
+        table = [l for l in table if not l.startswith('| acme-dev')]
+    row = '| acme-hotfix | Hotfixes | all | hotfix | acme-hotfix |'
     table = table[:2] + [row] + table[2:] if first else table + [row]
     open(p, 'w', encoding='utf-8').write(head + '### Sessions\n\n' + '\n'.join(table + lines[n:]))
 
@@ -571,10 +597,10 @@ def named(name):
 @named('first-dev-skips-hotfix')
 def first_dev_skips_hotfix(fx):
     hotfix_model(fx, first=True)
-    rows = [l for l in open(os.path.join(fx.brain, 'execute.md'), encoding='utf-8') if l.startswith('| Acme-')]
-    need(rows[0].startswith('| Acme-Hotfix'), 'fixture: the hotfix row sits before the Devs: %r' % rows[:2])
+    rows = [l for l in open(os.path.join(fx.brain, 'execute.md'), encoding='utf-8') if l.startswith('| acme-')]
+    need(rows[0].startswith('| acme-hotfix'), 'fixture: the hotfix row sits before the Devs: %r' % rows[:2])
     w = fx.census()['wave']
-    need(w is None or w['session'] == 'Acme-Dev1', 'the environment wave is measured in Dev1, not in the hotfix session: %r' % (w and w['session']))
+    need(w is None or w['session'] == 'acme-dev1', 'the environment wave is measured in Dev1, not in the hotfix session: %r' % (w and w['session']))
     for first in (True, False):
         hotfix_model(fx, first=first)
         need(fx.run('--table')[0] == 0 and fx.run()[0] == 0, 'census runs with the hotfix row (first=%s)' % first)
@@ -584,14 +610,14 @@ def first_dev_skips_hotfix(fx):
 @named('expect-zero-in-hotfix-folder')
 def expect_zero_in_hotfix_folder(fx):
     hotfix_model(fx)
-    folder = os.path.join(fx.projects, 'Acme-Hotfix')
+    folder = os.path.join(fx.projects, 'acme-hotfix')
     os.makedirs(folder)
     code, out, err = fx.run('--root', folder, '--expect-zero')
     need(code == 1 and err.strip(), 'a hotfix folder with no clones exits 1: %s %r' % (code, err))
-    dev_folder(fx, 'Acme-Hotfix', ['acme-api'])
+    dev_folder(fx, 'acme-hotfix', ['acme-api'])
     code, out, err = fx.run('--root', folder, '--expect-zero')
-    need(code == 1 and 'acme-web' in err and 'Acme-Hotfix' in err, 'names the clone it lacks: %s %r' % (code, err))
-    dev_folder(fx, 'Acme-Hotfix', ['acme-web'])
+    need(code == 1 and 'acme-web' in err and 'acme-hotfix' in err, 'names the clone it lacks: %s %r' % (code, err))
+    dev_folder(fx, 'acme-hotfix', ['acme-web'])
     code, out, err = fx.run('--root', folder, '--expect-zero')
     need(code == 0 and err.strip() == '', 'its clones are there and clean: %s %r' % (code, err))
 
@@ -601,8 +627,8 @@ def expect_zero_in_hotfix_folder(fx):
 def table_keeps_hotfix_row(fx):
     hotfix_model(fx, first=True)
     out = fx.run('--table')[1]
-    rows = [l for l in out.split('\n') if l.startswith('| Acme-')]
-    need(rows[-1] == '| Acme-Hotfix | 9 | 900 | 9000 | acme-hotfix |' and len(rows) == 4, 'the hotfix row closes the table: %s' % out)
+    rows = [l for l in out.split('\n') if l.startswith('| acme-')]
+    need(rows[-1] == '| acme-hotfix | 9 | 900 | 9000 | acme-hotfix |' and len(rows) == 4, 'the hotfix row closes the table: %s' % out)
     need(all('| 9 |' not in r for r in rows[:-1]), 'no Dev takes the hotfix number: %s' % out)
     p = os.path.join(fx.brain, 'execute.md')
     text = open(p, encoding='utf-8').read()
@@ -629,8 +655,8 @@ def paste_and_check(fx, out):
 def add_devs(fx, numbers):
     p = os.path.join(fx.brain, 'execute.md')
     text = open(p, encoding='utf-8').read()
-    row = '| Acme-Dev3 | Search | acme-api, acme-web | own | acme-search |\n'
-    new = ''.join('| Acme-Dev%d | Extra | acme-api, acme-web | own | acme-extra%d |\n' % (n, n) for n in numbers)
+    row = '| acme-dev3 | Search | acme-api, acme-web | own | acme-search |\n'
+    new = ''.join('| acme-dev%d | Extra | acme-api, acme-web | own | acme-extra%d |\n' % (n, n) for n in numbers)
     open(p, 'w', encoding='utf-8').write(text.replace(row, row + new, 1))
 
 
@@ -639,12 +665,12 @@ def add_devs(fx, numbers):
 def table_legacy_keeps_hotfix_numbers(fx):
     hotfix_model(fx)
     p = os.path.join(fx.brain, 'execute.md')
-    text = open(p, encoding='utf-8').read().replace('| Acme-Dev1 | Base | acme-api, acme-web | own | acme-dev1 |', '| Acme-Dev1 | Base | acme-api, acme-web | main | acme |', 1)
+    text = open(p, encoding='utf-8').read().replace('| acme-dev1 | Base | acme-api, acme-web | own | acme-dev1 |', '| acme-dev1 | Base | acme-api, acme-web | main | acme |', 1)
     open(p, 'w', encoding='utf-8').write(text)
     add_devs(fx, range(4, 11))
     out = fx.run('--table')[1]
-    rows = [l for l in out.split('\n') if l.startswith('| Acme-')]
-    need(rows[-1] == '| Acme-Hotfix | 9 | 900 | 9000 | acme-hotfix |', 'the hotfix row closes the table: %s' % out)
+    rows = [l for l in out.split('\n') if l.startswith('| acme-')]
+    need(rows[-1] == '| acme-hotfix | 9 | 900 | 9000 | acme-hotfix |', 'the hotfix row closes the table: %s' % out)
     need(sum(' | 9 | ' in r for r in rows) == 1 and not any('| 900 |' in r or '| 9000 |' in r for r in rows[:-1]), 'no Dev takes its number or shifts: %s' % out)
     code, msg = paste_and_check(fx, out)
     need(code == 0, 'session-plan --check after pasting: %s %s' % (code, msg[-400:]))
@@ -659,7 +685,7 @@ def table_proposes_hotfix_default(fx):
     start = text.index('### Session environment')
     open(p, 'w', encoding='utf-8').write(text[:start] + text[text.index('### Milestones'):])  # a hotfix row but no environment row
     out = fx.run('--table')[1]
-    need('| Acme-Hotfix | 9 | 900 | 9000 | acme-hotfix |' in out, 'the default row is proposed: %s' % out)
+    need('| acme-hotfix | 9 | 900 | 9000 | acme-hotfix |' in out, 'the default row is proposed: %s' % out)
     code, msg = paste_and_check(fx, out)
     need(code == 0, 'session-plan --check after pasting: %s %s' % (code, msg[-400:]))
 
@@ -674,8 +700,8 @@ def table_proposes_hotfix_next_free(fx):
     open(p, 'w', encoding='utf-8').write(text[:start] + text[text.index('### Milestones'):])
     add_devs(fx, range(4, 10))  # Dev9 takes number 9 (and shifts 900/9000 in the table)
     out = fx.run('--table')[1]
-    need('| Acme-Dev9 | 9 | 900 | 9000 | acme-dev9 |' in out, 'fixture: Dev9 holds 9: %s' % out)
-    need('| Acme-Hotfix | 10 | 1000 | 10000 | acme-hotfix |' in out, 'the next free Dev number upward: %s' % out)
+    need('| acme-dev9 | 9 | 900 | 9000 | acme-dev9 |' in out, 'fixture: Dev9 holds 9: %s' % out)
+    need('| acme-hotfix | 10 | 1000 | 10000 | acme-hotfix |' in out, 'the next free Dev number upward: %s' % out)
     code, msg = paste_and_check(fx, out)
     need(code == 0, 'session-plan --check after pasting: %s %s' % (code, msg[-400:]))
 
@@ -717,9 +743,9 @@ def usage_errors_exit_64(fx):
 def with_prompts(fx):
     """execute.md section 7 with fixed values in two open own-session waves and one done wave."""
     r = fx.projects
-    w2 = ('cd %s/acme-api\ncd %s/Acme-Dev2/acme-web\ncurl http://localhost:54321/health --retry 127.0.0.1:3000\n'
+    w2 = ('cd %s/acme-api\ncd %s/acme-dev2/acme-web\ncurl http://localhost:54321/health --retry 127.0.0.1:3000\n'
           'docker exec acme-redis redis-cli ping\nDB_PORT=${SESSION_DB_PORT:-54322}\n'
-          'SESSION: Acme-Dev2 · cwd %s/Acme-Dev2 · waits W1\n%s\n' % (r, r, r, plan_st.REBASE))
+          'SESSION: acme-dev2 · cwd %s/acme-dev2 · waits W1\n%s\n' % (r, r, r, plan_st.REBASE))
     s7 = (plan_st.prompt('W1', 'a', 'curl http://localhost:54321').replace('☐ pending', '✅ done') + '\n'
           + plan_st.prompt('W2', 'b', w2) + '\n' + plan_st.prompt('W3', 'a', 'cd %s/acme-web' % r))
     with open(os.path.join(fx.brain, 'execute.md'), 'a', encoding='utf-8') as fh:
@@ -744,7 +770,7 @@ def prompts_list_fixed_main_clone_values_of_open_own_waves(fx):
 
 @case(STACK)
 def prompts_clean_passes_expect_zero(fx):
-    plan_st_clean = plan_st.prompt('W2', 'a', 'cd %s/Acme-Dev2/acme-api\nDB_PORT=${SESSION_DB_PORT:-54322}' % fx.projects)
+    plan_st_clean = plan_st.prompt('W2', 'a', 'cd %s/acme-dev2/acme-api\nDB_PORT=${SESSION_DB_PORT:-54322}' % fx.projects)
     with open(os.path.join(fx.brain, 'execute.md'), 'a', encoding='utf-8') as fh:
         fh.write(plan_st_clean)
     code, out, _ = fx.run('--prompts', '--expect-zero')

@@ -431,19 +431,24 @@ def resolve(plan, arg):
     hot = plan['hotfix']['id'] if plan['hotfix'] else None
     pl = plan['planner']['name'] if plan['planner'] else None
 
+    def named(s):
+        """`s` as the Sessions table spells it (compared by casefold: macOS disks ignore case), else None."""
+        return next((x for x in [hot, pl] + devs if x and x.casefold() == s.casefold()), None)
+
     def kind(s):
-        return 'hotfix' if s == hot else 'planner' if s == pl else 'dev' if s in devs else None
+        s = named(s)
+        return None if s is None else 'hotfix' if s == hot else 'planner' if s == pl else 'dev'
     cwd = os.path.realpath(os.getcwd())
     root = os.path.realpath(os.path.expanduser(plan['root']))
     rel = os.path.relpath(cwd, root).split(os.sep)[0]
     if arg and kind(rel) == 'dev' and not rel.startswith('..'):
-        return rel, 'dev'  # --session cannot take a dev folder's cwd out of its session
+        return named(rel), 'dev'  # --session cannot take a dev folder's cwd out of its session
     if arg:
         if not kind(arg):
             raise Refuse('unknown session %s (known: %s)' % (arg, ', '.join(devs + [x for x in (hot, pl) if x])))
-        return arg, kind(arg)
+        return named(arg), kind(arg)
     if kind(rel) and not rel.startswith('..'):
-        return rel, kind(rel)
+        return named(rel), kind(rel)
     if pl and cwd == os.path.realpath(os.path.expanduser(plan['project_root'])):
         return pl, 'planner'
     return None, None
@@ -658,7 +663,7 @@ def forge_of_clone(path):
 def mr_state(plan, repo, branch, ref):
     """('open'|'merged'|'closed', None) or (None, why): the state of one MR through gh or glab, asked in the hotfix session's clone."""
     m = REF_RX.match(ref)
-    path = os.path.join(os.path.expanduser(plan['root']), plan['hotfix']['id'], repo)
+    path = on_disk(os.path.abspath(os.path.join(os.path.expanduser(plan['root']), plan['hotfix']['id'], repo)))
     if not m or not os.path.isdir(path):
         return None, 'no clone of %s in the hotfix folder' % repo
     forge = forge_of_clone(path)
@@ -861,8 +866,9 @@ def on_disk(path):
             names = os.listdir(cur)
         except OSError:
             names = []
-        same = part if part in names else next((n for n in sorted(names) if n.lower() == part.lower()
-                                                and os.path.samefile(os.path.join(cur, n), os.path.join(cur, part))), part)
+        asked = os.path.join(cur, part)  # absent on a case-sensitive disk when spelled otherwise: then the name alone decides
+        same = part if part in names else next((n for n in sorted(names) if n.casefold() == part.casefold()
+                                                and (not os.path.exists(asked) or os.path.samefile(os.path.join(cur, n), asked))), part)
         cur = os.path.join(cur, same)
     return cur
 

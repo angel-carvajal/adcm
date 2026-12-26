@@ -75,6 +75,12 @@ def same_folder(a, b):
         return False
 
 
+def same_spelling(key, folder):
+    """True when the registry's `key` is `folder` written with other letter case: equal by casefold AND the same directory on disk
+    (a case-sensitive disk keeps them apart)."""
+    return key.casefold() == folder.casefold() and os.path.samefile(key, folder)
+
+
 def safe(*names):
     return all(x is None or (isinstance(x, str) and SAFE_NAME.fullmatch(x)) for x in names)
 
@@ -95,9 +101,10 @@ def registered(folder, env):
             data = json.loads(fh.read(MAX_REGISTRY).decode('utf-8'))
         if type(data['version']) is not int or data['version'] != 1:
             return None
-        entry = data['lanes'][folder]
+        lanes = data['lanes']
+        entry = lanes[folder] if folder in lanes else lanes[next(k for k in lanes if same_spelling(k, folder))]
         brain, module = entry['brain'], entry['module']
-        if (entry['session'] != env['SESSION_NAME'] or brain != os.path.realpath(env['SESSION_BRAIN'])
+        if (entry['session'].casefold() != env['SESSION_NAME'].casefold() or brain != os.path.realpath(env['SESSION_BRAIN'])
                 or module != (env.get('SESSION_MODULE') or None)):
             return None
         return brain, module
@@ -141,7 +148,7 @@ def context(folder, env):
             return UNSAFE
     except (ValueError, KeyError, TypeError):
         return failed('exited 0 with unreadable output')
-    if name != env.get('SESSION_NAME') or not same_folder(cwd, folder):
+    if str(name).casefold() != env['SESSION_NAME'].casefold() or not same_folder(cwd, folder):
         return ('Hotfix lane: the folder %s (session %s) and the plan disagree, so no standing prompt was added; the plan\'s hotfix session is '
                 '%s at %s: open that folder, or run `session-workspace --repair --apply` or `--create` for that session.'
                 % (folder[:SHOWN], str(env.get('SESSION_NAME'))[:SHOWN], str(name)[:SHOWN], str(cwd)[:SHOWN]))

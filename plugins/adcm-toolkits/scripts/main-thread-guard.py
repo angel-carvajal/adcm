@@ -1599,7 +1599,7 @@ def originals(tool, ti, cwd):
         if found:
             name, root = found
             return (f"`{name}` es un repo original (main) y no se toca desde ninguna sesión: solo leer, fetch y pull --ff-only; "
-                    f"trabaja en {root}/<DevN>/{name} o en el borrador del planner.")
+                    f"trabaja en {root}/<devN>/{name} o en el borrador del planner.")
     except (Exception, SystemExit):
         return None
     return None

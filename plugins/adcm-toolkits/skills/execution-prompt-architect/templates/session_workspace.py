@@ -5,10 +5,15 @@ Usage:
   session_workspace.py --brain DIR --session NAME (--create | --status | --remove | --repair) [--apply] [--module M] [--root DIR] [--memory-from DIR]
   session_workspace.py --brain DIR --session PLANNER --refresh
   session_workspace.py --brain DIR --session DEV --migrate [--apply]
+  session_workspace.py --brain DIR --session NAME --rename-lower [--apply] [--module M]
   session_workspace.py --brain DIR --return-originals [--apply]
 
 Reads the lanes of the brain with session_plan (a sibling module) and manages `<root>/<Session>/<repo>/`, where
 <root> is the container's `projects/` folder. The sessions run it, and the owner gives the OK; it is NOT copied into the brain.
+NAMES: a session and its folder are lowercase `<project>-<name>`. `--session` matches the Sessions table ignoring case (the
+table's spelling is the session's name); the folder is used as the disk spells it (a warning when the two differ). A capitalised
+name of 0.31.0 keeps working on a folder that exists, with a warning; --create (and --migrate) never make a new folder with one: they
+say to rename the row first with --rename-lower (a 0.28 plan renames, then migrates).
 Without --apply only the plan is printed and nothing on disk changes; a problem that --apply would refuse on (a main
 clone with no pre-push hook) is marked `would refuse` in the plan, printed once, and the exit is 1 after the plan.
 
@@ -82,6 +87,14 @@ holds the planner's memory natively): the planner owns ONE clone, the brain's, a
 A plan with a dev on Workspace `main` (the 0.28 model) and the implicit ones keep every rule above this paragraph.
 A session whose Workspace is `main` or that has no repos creates nothing. Claude Code only honours the memory setting
 after the session folder is trusted once.
+RENAME TO LOWERCASE (0.31.1; dry run unless --apply; run from the project root with the lane's Claude session closed):
+  --rename-lower  one existing dev, planner or hotfix lane. Refuses on: a name the Sessions table has not, a lowercase form that is not
+            `<project>-<name>`, two rows or two folders that differ by case only, a cwd or --brain inside the lane folder. Then, each step
+            repeatable: 1 the folder, two renames through `.<name>.rename-lower-tmp` (nothing inside is touched); 2 the brain, one commit
+            made like --migrate's (sync, HEAD's text plus the edit, push): the Session cells of task.md, execute.md and the timeframe
+            plan, the SESSION/ENV lines, `--session` arguments and `<root>/<Name>` paths of execute.md (a PLAN fp that was current follows),
+            the README row, and the plan-audit seal rows that were current (the name is the only change); 3 --repair of the lane (env
+            files, settings, hotfix registry). Lanes are full clones, not git worktrees: no git link needs repair. Project ids stay.
 MOVE OUT OF THE ORIGINALS (0.29, a dev on Workspace `main` of a 0.28 plan; dry run unless --apply):
   --migrate  1 checks every original of the dev's `Repos` and refuses (exit 1, nothing changed) listing per repo what is missing: an
             uncommitted change (untracked and hidden ones too), a merge, rebase or similar operation in progress, a stash, a detached
@@ -140,6 +153,8 @@ EFFORT_LEVELS = ('low', 'medium', 'high', 'xhigh')  # what `effortLevel` accepts
 QUOTED_ENV = ('SESSION_BRAIN', 'SESSION_MODULE')  # paths: single-quoted in .session-env
 LS_REMOTE_TIMEOUT = 15  # seconds the one network question of --refresh may take
 BRAIN_CLONE = 'ai-brain clone'  # the label of a planner's clone of the brain in plans and refusals
+NEW_NAME = re.compile(r'^[a-z][a-z0-9]+-[a-z][a-z0-9]+$')  # the name of a lane created from now on
+LEGACY_NAME = re.compile(r'^[A-Z][A-Za-z0-9]+-[A-Z][A-Za-z0-9]+$')  # 0.31.0: valid for a lane that already exists
 
 
 def trust_line(ctx):
@@ -173,6 +188,54 @@ def say(msg):
 
 def warn(msg):
     print('warning: ' + msg)
+
+
+def same_name(a, b):
+    """True when two session or folder names differ by case only, or not at all."""
+    return (a or '').casefold() == (b or '').casefold()
+
+
+def table_name(names, typed):
+    """The Sessions table's spelling of `typed` (an exact row first), or None when no row has that name."""
+    if typed in names:
+        return typed
+    return next((n for n in names if same_name(n, typed)), None)
+
+
+def folder_on_disk(root, name):
+    """The entry of `root` that is `name`, spelled as the disk spells it (the exact spelling first), or None. os.listdir, not isdir: on a
+    case-insensitive disk every spelling `exists`. Two entries that differ by case only, neither exact: exits, nothing is guessed."""
+    try:
+        entries = os.listdir(root)
+    except OSError:
+        return None
+    if name in entries:
+        return name
+    found = sorted(e for e in entries if same_name(e, name))
+    if len(found) > 1:
+        sys.exit('session-workspace: %s holds %s: they differ by case only and none is %s: nothing done' % (root, ' and '.join(found), name))
+    return found[0] if found else None
+
+
+def lane_exists(base):
+    """True when the folder `base` holds a lane: a clone, a .session-env or a .claude folder. An empty (or other) folder is not one."""
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return False
+    return (os.path.isfile(os.path.join(base, ENV_FILE)) or os.path.isdir(os.path.join(base, '.claude'))
+            or any(os.path.exists(os.path.join(base, n, '.git')) for n in names))
+
+
+def handle_name(brain, root, name, module=None):
+    """The warnings of the session this run works on (table spelling `name`): a folder spelled another way, a legacy name."""
+    folder = folder_on_disk(root, name) or name
+    if folder != name:
+        warn('session %s: its folder on disk is spelled %s: using %s' % (name, folder, os.path.join(root, folder)))
+    for n in dict.fromkeys((name, folder)):
+        if LEGACY_NAME.match(n):
+            warn("legacy session name '%s': rename it with session-workspace --brain %s --session %s --rename-lower%s"
+                 % (n, brain, n, ' --module %s' % module if module else ''))
 
 
 def config_dir():
@@ -268,9 +331,13 @@ class Ctx:
     def __init__(self, apply, root, session, repos, brain, env=None, preview=None):
         self.apply, self.root, self.session, self.repos, self.brain = apply, root, session, repos, brain
         self.env, self.preview = env, preview
+        self.module = None  # --module, for the commands a message suggests
         self.lane = []  # hotfix lane only: the extra [(name, value)] of its .session-env (lane_env)
         self.hotfix = False  # the session is the plan's hotfix session: --remove also unregisters it
-        self.base = os.path.join(root, session)
+        found = folder_on_disk(root, session)
+        self.folder = found or session  # the folder as the disk spells it; session: as the table does
+        self.base = os.path.join(root, self.folder)
+        self.existed = found is not None and lane_exists(self.base)  # a lane is there, not just a folder
         self.changes, self.memory_from, self.project_root, self.failed = 0, None, None, False
         self.planner, self.pbrain = False, None  # planner: pbrain = the brain folder of its own clone of the brain's repo
         self.pbrain_repo, self.brain_top = None, brain  # the clone's git root, and the main brain's git root
@@ -341,7 +408,7 @@ def row_upstream(ctx):
     up = gout(top, 'rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}') or 'origin/' + (gout(top, 'symbolic-ref', '-q', '--short', 'HEAD') or '')
     rel = os.path.relpath(os.path.realpath(ctx.exec_path), os.path.realpath(top))
     shown = gout(top, 'show', '%s:%s' % (up, rel))
-    return any(re.match(r'^\|\s*%s\s*\|.*\|\s*planner\s*\|' % re.escape(ctx.session), ln) for ln in (shown or '').split('\n'))
+    return any(re.match(r'^\|\s*%s\s*\|.*\|\s*planner\s*\|' % re.escape(ctx.session), ln, re.I) for ln in (shown or '').split('\n'))
 
 
 def store_roots(ctx):
@@ -527,7 +594,7 @@ def link_root(ctx):
         if not memory_files(cur):
             warn('the kept memory folder %s is missing or empty' % cur)
     else:
-        ctx.act('%s %s in %s -> %s' % ('replace' if cur else 'set', MEMORY_KEY, os.path.join(ctx.session, SETTINGS),
+        ctx.act('%s %s in %s -> %s' % ('replace' if cur else 'set', MEMORY_KEY, os.path.join(ctx.folder, SETTINGS),
                                        '%s -> %s' % (cur, val) if cur else val),
                 lambda: write_settings(ctx, path, dict(data or {}, **{MEMORY_KEY: val})))
 
@@ -559,7 +626,7 @@ def lane_settings(ctx):
         return
     add = {k: v for k, v in want.items() if k not in (data or {})}
     if add:
-        ctx.act('set %s in %s' % (', '.join('%s %s' % kv for kv in add.items()), os.path.join(ctx.session, SETTINGS)),
+        ctx.act('set %s in %s' % (', '.join('%s %s' % kv for kv in add.items()), os.path.join(ctx.folder, SETTINGS)),
                 lambda: write_settings(ctx, path, dict(data or {}, **add)))
 
 
@@ -568,17 +635,21 @@ def readme_row(session, repos, es=True):
             '| projects/%s/ | Session workspace (%s) | per clone |') % (session, ', '.join(repos))
 
 
+def is_row(line, session):
+    """True for the README row of the session's folder, however its name is capitalised."""
+    return line.casefold().startswith(('| projects/%s/ |' % session).casefold())
+
+
 def upsert_row(text, session, repos):
     """Text with the row replaced or added under the container table; None when there is no such table.
     The row's language follows the header (Carpeta: Spanish, Folder: English)."""
     lines = text.split('\n')
-    prefix = '| projects/%s/ |' % session
     hdr = next(((i, m.group(1)) for i, m in ((i, re.match(r'^\|\s*(Folder|Carpeta)\s*\|', l)) for i, l in enumerate(lines)) if m), None)
     row = readme_row(session, repos, bool(hdr) and hdr[1] == 'Carpeta')
-    for i, l in enumerate(lines):
-        if l.startswith(prefix):
-            lines[i] = row
-            return '\n'.join(lines)
+    mine = [i for i, l in enumerate(lines) if is_row(l, session)]
+    if mine:
+        lines[mine[0]] = row
+        return '\n'.join(l for i, l in enumerate(lines) if i not in mine[1:])
     if hdr:
         j = hdr[0] + 1
         while j < len(lines) and lines[j].startswith('|'):
@@ -589,8 +660,7 @@ def upsert_row(text, session, repos):
 
 
 def drop_row(text, session):
-    prefix = '| projects/%s/ |' % session
-    return '\n'.join(l for l in text.split('\n') if not l.startswith(prefix))
+    return '\n'.join(l for l in text.split('\n') if not is_row(l, session))
 
 
 def commit_readme(ctx, change, msg):
@@ -701,6 +771,12 @@ def lane_entry(ctx):
     return {'session': ctx.session, 'brain': os.path.realpath(keys['SESSION_BRAIN']), 'module': keys.get('SESSION_MODULE')}
 
 
+def stale_keys(lanes, key, exists=os.path.exists, samefile=os.path.samefile):
+    """The other keys that name the lane folder `key` in another capitalisation: the same directory, or one that is gone (also after a
+    removal). A variant whose folder is there and is another directory (a case-sensitive disk) is another project's lane: kept."""
+    return [k for k in lanes if k != key and same_name(k, key) and (not exists(k) or (exists(key) and samefile(k, key)))]
+
+
 def set_lane(ctx, key, entry):
     """Set the registry's entry of the lane folder `key` (None: delete it); the other entries stay as they are."""
     data, why = read_registry()
@@ -709,10 +785,14 @@ def set_lane(ctx, key, entry):
         ctx.failed = True
         return
     lanes = data['lanes']
-    if lanes.get(key) == entry:
+    # the same folder registered under another capitalisation (it was renamed, or is gone): one entry per folder
+    stale = stale_keys(lanes, key)
+    if lanes.get(key) == entry and not stale:
         return
+    for k in stale:
+        del lanes[k]
     if entry is None:
-        del lanes[key]
+        lanes.pop(key, None)
     else:
         lanes[key] = entry
     verb = 'unregister the lane from' if entry is None else 'register the lane in'
@@ -805,7 +885,7 @@ def write_env(ctx):
         def go(path=path, text=text):
             with open(path, 'w', encoding='utf-8') as fh:
                 fh.write(text)
-        ctx.act('write %s' % os.path.join(ctx.session, name), go)
+        ctx.act('write %s' % os.path.join(ctx.folder, name), go)
 
 
 def env_status(ctx):
@@ -823,7 +903,17 @@ def env_status(ctx):
         v['SESSION_DEV_SHIFT'], v['SESSION_STACK_SHIFT'], v['SESSION_PROJECT_ID'])
 
 
+def legacy_row_line(ctx):
+    """The refusal for a capitalised Sessions row (ctx.session is the table's spelling): the row is renamed first, typing it in lowercase
+    changes nothing."""
+    return ('error: new lanes must be lowercase: rename the row first with session-workspace --brain %s --session %s --rename-lower%s'
+            % (ctx.brain, ctx.session, ' --module %s' % ctx.module if ctx.module else ''))
+
+
 def do_create(ctx):
+    if not ctx.existed and not NEW_NAME.match(ctx.session):
+        say(legacy_row_line(ctx))
+        return 1
     ctx.errs, ctx.hard = preflight(ctx)
     if ctx.errs and ctx.apply:
         for e in ctx.errs.values():
@@ -849,7 +939,7 @@ def do_create(ctx):
         write_env(ctx)
         register(ctx)
     rows = [os.path.basename(ctx.pbrain_repo)] if ctx.nm else ctx.repos
-    rc = commit_readme(ctx, lambda t: upsert_row(t, ctx.session, rows),
+    rc = commit_readme(ctx, lambda t: upsert_row(t, ctx.folder, rows),
                        'docs: workspace row for session %s' % ctx.session) or int(ctx.unprotected)
     if ctx.nm:
         say(planner_line(ctx))
@@ -1220,7 +1310,7 @@ def do_remove(ctx):
         say('  nothing to delete: %s does not exist' % ctx.base)
     if ctx.hotfix:
         set_lane(ctx, key, None)
-    return commit_readme(ctx, lambda t: drop_row(t, ctx.session), 'docs: drop workspace row for session %s' % ctx.session)
+    return commit_readme(ctx, lambda t: drop_row(t, ctx.folder), 'docs: drop workspace row for session %s' % ctx.session)
 
 
 # ---------------------------------------------------------------- refresh
@@ -1631,7 +1721,7 @@ def step_report(ctx, env, state):
         say('    ' + l)
     if env:
         say('  The local database of project id %s starts empty: it is a new project id. Load the values from a repo of the folder with '
-            '`set -a; . ../%s; set +a` and start the stack with the project\'s own command (see %s/%s).' % (env['project_id'], ENV_FILE, ctx.session, ENV_DOC))
+            '`set -a; . ../%s; set +a` and start the stack with the project\'s own command (see %s/%s).' % (env['project_id'], ENV_FILE, ctx.folder, ENV_DOC))
     else:
         say('  The plan has no Session environment table: no shifts were assigned, the local database is not separated.')
     say('  The originals stay on their branches until you run `--return-originals` (a separate approval).')
@@ -1658,6 +1748,7 @@ def run_migrate(args, plan, ses, workspace, brain, root):
         return 1
     ctx = Ctx(args.apply, root, dev, ses['repos'], brain, ses.get('env'), ses.get('preview'))
     ctx.memory_from, ctx.project_root = args.memory_from, os.path.expanduser(plan['project_root'])
+    ctx.module = args.module
     own = workspace.get(dev) != 'main'
     started = session_plan.waves_at_root(brain, args.module, plan) if own else set()
     started = {w['id'] for w in plan['waves'] if w['id'] in started and w['session'] == dev}
@@ -1666,6 +1757,9 @@ def run_migrate(args, plan, ses, workspace, brain, root):
         say('session %s is already own: %s holds its clones, nothing of it is stamped at the project root and no prompt is left to stamp: '
             'nothing to move' % (dev, ctx.base))
         return 0
+    if not NEW_NAME.match(dev):  # before step 1: step 2 could not create the folder
+        say(legacy_row_line(ctx))
+        return 1
     kept = 'the plan row of %s is already written (Workspace own)' % dev if own else 'the plan is untouched'
     say('migrate %s: %d repo(s) %s -> %s%s' % (dev, len(ctx.repos), root, ctx.base, '' if args.apply else ' (plan only: add --apply)'))
     follow = own and all(os.path.isdir(gitdir(os.path.join(ctx.base, r))) for r in ctx.repos)
@@ -1852,8 +1946,8 @@ def session_folder_of(root, name, sessions):
     direct child folder of the root that is no clone itself (a stale or foreign session folder). Else None: an original."""
     top, real = os.path.realpath(root), os.path.realpath(os.path.join(root, name))
     for n in sessions:
-        f = os.path.realpath(os.path.join(root, n))
-        if real.startswith(f + os.sep):
+        f = os.path.realpath(os.path.join(root, folder_on_disk(root, n) or n))
+        if real.casefold().startswith((f + os.sep).casefold()):
             return os.path.basename(f)
     rel = os.path.relpath(real, top).split(os.sep)
     if rel[0] != '..' and len(rel) > 1 and not os.path.exists(os.path.join(top, rel[0], '.git')):
@@ -1868,7 +1962,11 @@ def run_planner(args, plan, pl, brain, root):
     devs = [s['id'] for s in plan['sessions']]
     repos = session_plan.clones_under(root, devs + [pl['name']])
     ctx = Ctx(args.apply, root, pl['name'], repos, brain)
-    ctx.planner, ctx.pbrain, ctx.pbrain_repo = True, os.path.expanduser(pl['brain']), os.path.expanduser(pl['brain_repo'])
+    # session_plan spells the planner's paths as the table does; the folder is used as the disk spells it
+    named = os.path.join(root, pl['name'])
+    ctx.planner, ctx.module = True, args.module
+    ctx.pbrain, ctx.pbrain_repo = (os.path.normpath(os.path.join(ctx.base, os.path.relpath(os.path.expanduser(pl[k]), named)))
+                                   for k in ('brain', 'brain_repo'))
     top = gout(brain, 'rev-parse', '--show-toplevel')
     ctx.brain_top = os.path.realpath(top) if top else brain
     ctx.exec_path = os.path.join(session_plan.module_dir(brain, args.module), 'execute.md')
@@ -1883,6 +1981,316 @@ def run_planner(args, plan, pl, brain, root):
     return rc or int(ctx.failed)
 
 
+# ---------------------------------------------------------------- rename to lowercase (0.31.1)
+def lower_cells(lines, name):
+    """Lines edited in place: the cell of every table's Session column that is `name` in another case."""
+    col = None
+    for i, ln in enumerate(lines):
+        if not ln.lstrip().startswith('|'):
+            col = None
+            continue
+        cs = session_plan.sd.cells(ln)
+        if col is None:  # the header row of a table
+            k = session_plan.sd.col(session_plan.norm_header(cs), r'(?:session|sesion)')
+            col = -1 if k is None else k
+        elif 0 <= col < len(cs) and same_name(session_plan.cell(cs[col]), name):
+            p = session_plan.pipes(ln)  # the pipes that separate cells: one inside a code span is text
+            a, b = p[col] + 1, p[col + 1] if len(p) > col + 1 else len(ln)
+            lines[i] = ln[:a] + re.sub(re.escape(name), name, ln[a:b], flags=re.I) + ln[b:]
+
+
+def lower_doc(text, name, root, wave):
+    """A plan document with the lowercase `name` in its Session cells, SESSION lines, `--session` arguments and `<root>/<name>` paths
+    (absolute, ~ and relative forms; the ENV line is one). A PLAN line that carried the fp of its wave's prompt gets the new fp; one
+    that was already out of date stays so. Nothing else changes, whatever the wave's status."""
+    lines = text.split('\n')
+    crs = ['\r' if l.endswith('\r') else '' for l in lines]  # each line keeps its own ending: a mixed file stays mixed
+    lines = [l[:-len(cr)] if cr else l for l, cr in zip(lines, crs)]
+    start = session_plan.s7_start(lines)
+    spans = [] if start is None else session_plan.pending_fences(lines, start, wave)[0]
+
+    def fps():
+        return {w: session_plan.fence_fp([lines[o + 1:c] for o, c, x in spans if x == w]) for _, _, w in spans}
+    before = fps()
+    ab = os.path.abspath(root)
+    forms = sorted({ab, session_plan.tilde(ab), os.path.basename(ab)} - {''}, key=len, reverse=True)
+    end = r'(?![A-Za-z0-9_-]|\.[A-Za-z0-9])'
+    rxs = [re.compile(r'((?<![\w.~/:-])(?:%s)/)%s%s' % ('|'.join(map(re.escape, forms)), re.escape(name), end), re.I),
+           re.compile(r'(^SESSION: )%s(?= )' % re.escape(name), re.I),
+           re.compile(r'(--session[ =])%s%s' % (re.escape(name), end), re.I)]
+    lower_cells(lines, name)
+    for i in range(len(lines)):
+        for rx in rxs:
+            lines[i] = rx.sub(lambda m: m.group(1) + name, lines[i])
+    after = fps()
+    for o, c, w in spans:
+        for k in range(o + 1, c):
+            m = session_plan.PLAN_LINE.match(lines[k])
+            if m and m.group(2) == before[w]:
+                lines[k] = 'PLAN: %s · %s' % (m.group(1), after[w])
+    return '\n'.join(l + cr for l, cr in zip(lines, crs))
+
+
+def lower_readme(text, name):
+    return re.sub(r'(?mi)^(\|\s*projects/)%s(?=/\s*\|)' % re.escape(name), lambda m: m.group(1) + name, text)
+
+
+NOT_UTF8 = '%s is not UTF-8: convert it (and git add it if it is staged) first'
+
+
+def rename_edits(brain, module, root, name, wave):
+    """({path relative to the brain: edit(text) -> text}, {path: (working text, HEAD text or None)}, [paths not UTF-8]) of the documents
+    that exist."""
+    base = session_plan.module_dir(brain, module)
+    top = brain_lock.repo_paths(brain)[0]
+    texts, bad = {}, []
+    for d, n in [(base, x) for x in ('task.md', 'execute.md') + session_plan.TIMEFRAMES + (os.path.join('qa', 'plan-audit.md'),)] \
+            + [(brain, 'README.md')]:
+        path = os.path.join(d, n)
+        if os.path.isfile(path):
+            tracked = os.path.relpath(os.path.realpath(path), os.path.realpath(top))
+            blob = brain_lock.head_blob(top, tracked)
+            staged = subprocess.run(['git', '-C', top, 'cat-file', 'blob', ':' + tracked], capture_output=True, env=brain_lock.GIT_ENV)
+            rel = os.path.relpath(path, brain)
+            try:  # all three are written back: a byte read as U+FFFD would damage the file
+                with open(path, 'rb') as fh:
+                    fh.read().decode('utf-8')
+                if blob:
+                    blob[2].decode('utf-8')
+                if not staged.returncode:  # not in the index: nothing to read
+                    staged.stdout.decode('utf-8')
+            except UnicodeDecodeError:
+                bad.append(rel)
+            texts[rel] = (session_plan.read_keep(path), blob[2].decode('utf-8', 'replace') if blob else None)
+    audit = session_plan.plan_audit
+    seal_path, seals = os.path.relpath(os.path.join(base, 'qa', 'plan-audit.md'), brain), {}
+    exe = texts.get(os.path.relpath(os.path.join(base, 'execute.md'), brain), ('', None))
+    for text in (t.replace('\r\n', '\n') for t in exe if t and audit):
+        new = lower_doc(text, name, root, wave)
+        for w in audit.wave_map(base)[0]:
+            old, now = (audit.digest(audit.wave_blocks(t, w)) for t in (text, new))
+            if old != now:
+                seals[(w, old)] = now
+
+    def reseal(text):
+        """A seal row that was current for the old text is current for the new one: the name is the only change to the wave."""
+        a, b = text.find(audit.START), text.find(audit.END)
+        if a < 0 or b < a:
+            return text
+        rows = text[a:b].split('\n')
+        for i, line in enumerate(rows):
+            m = audit.ROW.match(line.strip())
+            if m and (m.group(1), m.group(3)) in seals:
+                head, _, tail = line.rpartition(m.group(3))
+                rows[i] = head + seals[(m.group(1), m.group(3))] + tail
+        return text[:a] + '\n'.join(rows) + text[b:]
+
+    def edit_of(rel):
+        if rel == 'README.md':
+            return lambda t: lower_readme(t, name)
+        if rel == seal_path:
+            return reseal if audit else lambda t: t
+        return lambda t: lower_doc(t, name, root, wave)
+    return {rel: edit_of(rel) for rel in texts}, texts, bad
+
+
+def rename_pending(brain, message):
+    """True when the rename commit of an interrupted run is still unpushed."""
+    return brain_lock.upstream(brain) is not None and message in gout(brain, 'log', '--format=%s', '@{u}..HEAD').split('\n')
+
+
+def rename_brain(brain, module, root, name, message):
+    """The brain edit of --rename-lower, written the way run_move writes it: under the brain lock, sync, edit the working copy, commit
+    HEAD's text plus the edit (an uncommitted draft stays out of the commit), push. 0 or the brain-lock exit code."""
+    def cycle(last):
+        rc = brain_lock.do_sync(brain)
+        if rc:
+            return rc
+        plan, _ = session_plan.build(brain, module, root)
+        edits, texts, bad = rename_edits(brain, module, os.path.expanduser(plan['root']), name, {w['id']: w for w in plan['waves']})
+        if bad:  # it arrived with this sync: stop before anything is written
+            print('error: rename-lower: ' + NOT_UTF8 % bad[0])
+            return 1
+        written = {}
+        for rel, (working, _head) in texts.items():
+            new = edits[rel](working)
+            if new != working:
+                with open(os.path.join(brain, rel), 'w', encoding='utf-8', newline='') as fh:
+                    fh.write(new)
+                written[rel] = (working, new)
+        tracked = [rel for rel, (_w, head) in texts.items() if head is not None]
+        if not tracked:
+            return 0
+        head = brain_lock.rev(brain, 'HEAD')
+        rc = brain_lock.do_commit(brain, ['-m', message], brain_lock.upstream(brain) is not None, tracked,
+                                  edit=lambda path, text: edits[path](text))
+        if rc and brain_lock.rev(brain, 'HEAD') == head:  # nothing committed: the working copies go back to what they were
+            for rel, (old, new) in written.items():
+                if session_plan.read_keep(os.path.join(brain, rel)) == new:
+                    with open(os.path.join(brain, rel), 'w', encoding='utf-8', newline='') as fh:
+                        fh.write(old)
+            if rc == brain_lock.EXIT_CONFLICT and not last:
+                return session_plan.RETRY
+        return rc
+
+    def go():
+        rc = cycle(False)
+        return cycle(True) if rc is session_plan.RETRY else rc
+    return session_plan.locked(brain, 'renaming a lane', go)
+
+
+def lane_files_stale(ctx):
+    """True when the env files or the registry entry of a lane whose folder has its final name differ from what --repair writes."""
+    vals = env_values(ctx)
+    if vals is None:
+        return False
+    for n, text in env_texts(ctx, vals).items():
+        path = os.path.join(ctx.base, n)
+        if not os.path.isfile(path) or session_plan.read(path) != text:
+            return True
+    return bool(registry_status(ctx))
+
+
+def run_rename(args, plan, workspace, brain, root):
+    """--rename-lower: folder, then brain documents, then the lane's local files through --repair. Every step is a no-op once done."""
+    def refuse(why):
+        print('error: rename-lower: %s' % why)
+        return 1
+    hf, pl = plan.get('hotfix'), plan.get('planner')
+    rows = plan['sessions'] + ([hf] if hf else [])
+    planner = bool(pl and same_name(pl['name'], args.session))
+    ses = next((s for s in rows if same_name(s['id'], args.session)), None)
+    if ses is None and not planner:
+        return refuse('unknown session %s (known: %s)' % (args.session, ', '.join([s['id'] for s in rows] + ([pl['name']] if pl else []))))
+    name = pl['name'] if planner else ses['id']
+    target = name.lower()
+    # a dev on Workspace main, or a session without repos, has no lane folder: only the brain names it
+    folder_lane = planner or (workspace.get(name) != 'main' and bool(ses['repos']))
+    tmp = '.%s.rename-lower-tmp' % target
+    entries = os.listdir(root) if folder_lane and os.path.isdir(root) else []
+    found = sorted(e for e in entries if same_name(e, target))
+    if len(found) > 1:
+        return refuse('%s holds %s: they differ by case only; move one away first' % (root, ' and '.join(found)))
+    half = tmp in entries
+    if half and found:
+        return refuse('%s holds both %s and the leftover %s: move one away first' % (root, found[0], tmp))
+    old = tmp if half else (found[0] if found else None)
+    if old:
+        path = os.path.join(root, old)
+        if os.path.islink(path) or not os.path.isdir(path) or os.path.lexists(gitdir(path)):
+            return refuse('%s is not a session folder (a link, a file or a git clone): the original repos are never renamed' % path)
+        inside = os.path.realpath(path).casefold()
+        for label, p in (('the current directory', os.getcwd()), ('--brain', brain)):
+            # the folders above the path as typed too: <lane>/<repo>/ai-brain links out of the lane
+            ups = [os.path.abspath(p), os.path.realpath(p)]
+            for u in ups:
+                if os.path.dirname(u) != u:
+                    ups.append(os.path.dirname(u))
+            if any(os.path.realpath(u).casefold() == inside for u in ups):
+                return refuse('%s is inside %s: close the lane\'s Claude session and run this from the project root, with the shared '
+                              'brain' % (label, path))
+    message = 'docs: rename session %s to lowercase' % target
+    def documents(plan):
+        """(the brain documents the rename changes, the ones it cannot read as UTF-8)"""
+        edits, texts, bad = rename_edits(brain, args.module, root, target, {w['id']: w for w in plan['waves']})
+        return [rel for rel, pair in texts.items() if any(t is not None and edits[rel](t) != t for t in pair)], bad
+    docs, bad = documents(plan)
+    if bad:
+        return refuse(NOT_UTF8 % bad[0])
+    move = old is not None and old != target
+    stale = False
+    if old == target and not planner and not docs:
+        stale = lane_files_stale(session_ctx(args, plan, ses, brain, root, apply=False))
+    push = rename_pending(brain, message)
+    if not (move or docs or stale or push):
+        say('rename-lower: nothing to rename (%s is lowercase and nothing is stale)' % target)
+        return 0
+    say('rename-lower: %s -> %s%s' % (old if move and not half else name, target, '' if args.apply else ' (plan only: add --apply)'))
+    say('  run it from the project root with the lane\'s Claude session closed')
+    if args.apply and brain_lock.upstream(brain) is not None:  # before anything moves: a brain that cannot sync stops here
+        def sync():
+            return brain_lock.do_sync(brain)
+        rc = session_plan.locked(brain, 'syncing', sync)
+        if rc:
+            say('error: rename-lower: the brain is not in sync with its upstream (see above): nothing was renamed')
+            return rc
+        up = brain_lock.upstream(brain)[2]
+        if not brain_lock.is_ancestor(brain, up, 'HEAD'):  # the sync returns 0 when a draft keeps the tree behind
+            behind = brain_lock.dirty_paths(brain) & set(gout(brain, 'diff', '--name-only', 'HEAD', up).split('\n'))
+            return refuse('the brain is behind its upstream: commit or drop the draft %sfirst; nothing was renamed'
+                          % ('in %s ' % ', '.join(sorted(behind)) if behind else ''))
+        fresh = session_plan.build(brain, args.module, args.root)[0]  # the sync may have changed the plan: read it again
+        if fresh['errors']:
+            return refuse('the plan has errors after the brain sync (run session-plan --check): %s; nothing was renamed'
+                          % '; '.join(fresh['errors']))
+        left = fresh['sessions'] + ([fresh['hotfix']] if fresh.get('hotfix') else [])
+        left = [s['id'] for s in left] + ([fresh['planner']['name']] if fresh.get('planner') else [])
+        if not any(same_name(n, name) for n in left):
+            return refuse('the brain sync removed the row of %s: nothing was renamed' % name)
+        docs, bad = documents(fresh)
+        if bad:
+            return refuse(NOT_UTF8 % bad[0])
+    will = '' if args.apply else 'would '
+    if move:
+        say('  %srename folder %s -> %s%s' % (will, os.path.join(root, old), target, ' (finishing an interrupted run)' if half else ''))
+        if args.apply:
+            if not half:
+                os.rename(os.path.join(root, old), os.path.join(root, tmp))
+            os.rename(os.path.join(root, tmp), os.path.join(root, target))
+    for rel in docs:
+        say('  %supdate %s in the brain' % (will, rel))
+    if docs or push:
+        say('  %scommit and push the brain: %s' % (will, message))
+        if args.apply:
+            rc = rename_brain(brain, args.module, args.root, target, message)
+            if rc:
+                say('rename-lower: the brain was not updated or not pushed (exit %d): run the same command again' % rc)
+                return rc
+    rc = 0
+    if not old:
+        at_main = not planner and workspace.get(name) == 'main' and bool(ses['repos']) and os.path.isdir(root)
+        kept = [e for e in os.listdir(root) if same_name(e, target) and e != target] if at_main else []
+        if kept:  # an interrupted 0.31.0 --migrate: its folder is there, the row is not own yet
+            say('  folder %s exists, but the row is still Workspace main: only the brain is renamed; finish --migrate, then run this '
+                'command again for the folder' % os.path.join(root, kept[0]))
+        else:
+            say('  no lane folder %s: the folder, lane-local files and registry steps are skipped' % ('yet' if folder_lane else 'for this lane'))
+    if old and not args.apply:
+        say('  would run --repair on the lane: %s' % ('brain clone settings and roots' if planner else
+                                                     'env files, settings%s' % (', hotfix lane registry' if ses is hf else '')))
+    elif old:
+        plan, workspace = session_plan.build(brain, args.module, args.root)
+        if planner:
+            rc = run_planner(argparse.Namespace(**dict(vars(args), mode='repair')), plan, plan['planner'], brain, root)
+        else:
+            ses = next(s for s in plan['sessions'] + ([plan['hotfix']] if plan.get('hotfix') else []) if s['id'] == target)
+            ctx = session_ctx(args, plan, ses, brain, root)
+            rc = do_repair(ctx) or int(ctx.failed)
+        if rc:
+            say('rename-lower: --repair of the lane failed: fix the line above and run the same command again')
+            return rc
+    say('rename-lower: %s%s' % ('done' if args.apply else 'nothing was written', '' if args.apply else '; add --apply'))
+    say('next:')
+    if old:
+        say('  - open Claude Code in %s and accept the trust dialog once (older conversations stay listed under the old path)'
+            % (os.path.expanduser(plan['project_root']) if planner and pl.get('folder') else os.path.join(root, target)))
+    say('  - paste a fresh prompt (`status-digest --brain %s --prompt <wave>:<phase>`): a prompt copied before the rename is stale; '
+        'claims are kept' % session_plan.tilde(brain))
+    say('  - run `prompts-regen` if the published prompts page shows the old name; the planner\'s `--refresh` brings the change to its clone')
+    return rc
+
+
+def session_ctx(args, plan, ses, brain, root, apply=None):
+    """The Ctx of a dev or hotfix session."""
+    ctx = Ctx(args.apply if apply is None else apply, root, ses['id'], ses['repos'], brain, ses.get('env'), ses.get('preview'))
+    ctx.memory_from, ctx.project_root = args.memory_from, os.path.expanduser(plan['project_root'])
+    ctx.module = args.module
+    ctx.hotfix = ses is plan.get('hotfix')
+    if ctx.hotfix and args.mode != 'remove':
+        ctx.lane = lane_env(ctx, brain, args.module)
+    return ctx
+
+
 def main(argv=None):
     ap = Parser(description='Create, inspect and remove the clone folder of a session.')
     ap.add_argument('--brain', required=True)
@@ -1892,8 +2300,9 @@ def main(argv=None):
     ap.add_argument('--memory-from', dest='memory_from')
     ap.add_argument('--apply', action='store_true')
     mode = ap.add_mutually_exclusive_group(required=True)
-    for m in ('create', 'status', 'remove', 'repair', 'refresh', 'migrate', 'return-originals'):
-        mode.add_argument('--' + m, dest='mode', action='store_const', const=m.replace('-', '_'))
+    for m in ('create', 'status', 'remove', 'repair', 'refresh', 'migrate', 'return-originals', 'rename-lower'):
+        mode.add_argument('--' + m, dest='mode', action='store_const', const=m.replace('-', '_'),
+                          help='rename one lane to lowercase (dry run; --apply writes)' if m == 'rename-lower' else None)
     args = ap.parse_args(argv)
     if not args.session and args.mode != 'return_originals':
         ap.error('the following arguments are required: --session')
@@ -1904,12 +2313,25 @@ def main(argv=None):
         sys.stdout.reconfigure(encoding='utf-8')
     plan, workspace = session_plan.build(brain, args.module, args.root)
     hf = plan.get('hotfix')  # the hotfix session: a code session outside plan['sessions'], its folder is a Dev's
+    pl = plan.get('planner')
+    if args.session:  # from here on the session is named as the Sessions table spells it
+        names = [s['id'] for s in plan['sessions'] + ([hf] if hf else [])] + ([pl['name']] if pl else [])
+        args.session = table_name(names, args.session) or args.session
     for s in plan['sessions'] + ([hf] if hf else []):
-        if s['id'] == args.session:
+        if same_name(s['id'], args.session):
             for r in s['repos']:
                 if session_plan.bare_name(r) is False:
                     print('error: session %s: Repos cell %s is not a bare folder name: refused, nothing created' % (args.session, r))
                     return 1
+    if args.mode == 'rename_lower':
+        twins = [s['id'] for s in plan['sessions'] + ([hf] if hf else [])] + ([pl['name']] if pl else [])
+        twins = [n for n in twins if same_name(n, args.session)]
+        if twins and not NEW_NAME.match(args.session.lower()):
+            print('error: rename-lower: %s is not a `<project>-<name>` name in lowercase either: nothing to rename it to' % args.session.lower())
+            return 1
+        if len(twins) > 1:
+            print('error: rename-lower: the Sessions table has %s: rows that differ by case only, delete one first' % ' and '.join(twins))
+            return 1
     if plan['errors']:
         for e in plan['errors']:
             print('error: session-plan: ' + e)
@@ -1918,15 +2340,18 @@ def main(argv=None):
         print('error: the plan is implicit (no Session column): there are no session workspaces')
         return 1
     root = os.path.expanduser(plan['root'])
-    pl = plan.get('planner')
     if args.mode == 'return_originals':
         return run_return_originals(args, plan, workspace, brain, root)
-    if pl and pl['name'] == args.session:
+    if args.mode == 'rename_lower':
+        return run_rename(args, plan, workspace, brain, root)
+    if table_name([s['id'] for s in plan['sessions'] + ([hf] if hf else [])] + ([pl['name']] if pl else []), args.session):
+        handle_name(brain, root, args.session, args.module)
+    if pl and same_name(pl['name'], args.session):
         if args.mode == 'migrate':
             print('error: %s is the planner: it owns no clones to move (--migrate moves a dev)' % args.session)
             return 1
         return run_planner(args, plan, pl, brain, root)
-    ses = next((s for s in plan['sessions'] + ([hf] if hf else []) if s['id'] == args.session), None)
+    ses = next((s for s in plan['sessions'] + ([hf] if hf else []) if same_name(s['id'], args.session)), None)
     if ses is None:
         print('error: unknown session %s (known: %s)%s' % (args.session, ', '.join(s['id'] for s in plan['sessions'] + ([hf] if hf else [])),
                                                          '' if pl else '; no planner declared (### Sessions row with Workspace planner)'))
@@ -1949,11 +2374,7 @@ def main(argv=None):
     if not os.path.isdir(root):
         print('error: projects folder not found: %s' % root)
         return 1
-    ctx = Ctx(args.apply, root, args.session, ses['repos'], brain, ses.get('env'), ses.get('preview'))
-    ctx.memory_from, ctx.project_root = args.memory_from, os.path.expanduser(plan['project_root'])
-    ctx.hotfix = ses is hf
-    if ses is hf and args.mode != 'remove':
-        ctx.lane = lane_env(ctx, brain, args.module)
+    ctx = session_ctx(args, plan, ses, brain, root)
     rc = {'create': do_create, 'status': do_status, 'remove': do_remove, 'repair': do_repair}[args.mode](ctx)
     return rc or int(ctx.failed)
 

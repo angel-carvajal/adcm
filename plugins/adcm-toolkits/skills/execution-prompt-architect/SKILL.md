@@ -230,14 +230,14 @@ of behaviour; this phrase re-plans only its PENDING waves — never ✅ or start
 
 The planner is the main session: it opens at the project root (the folder that holds the brain and the repos), sees the originals, every dev's folder and the shared brain, and clones no code. On 'abre un planner' / 'sesión planner' / 'seguir planeando' / 'open a planner' / 'planner session': one session that keeps planning while the devs
 execute (canon: `references/sessions.md` §12). It needs an explicit-sessions brain; the steps:
-1. Run from the project root. ONE `adcm-toolkits:executor` adds the row `| <Project>-Planner | — | planner | — |` (one cell per column of the table: a table with a Goal column takes `Planning` after the name) to the `### Sessions` table of `execute.md` §5
+1. Run from the project root. ONE `adcm-toolkits:executor` adds the row `| <project>-planner | — | planner | — |` (one cell per column of the table: a table with a Goal column takes `Planning` after the name) to the `### Sessions` table of `execute.md` §5
    (no environment row, no Preview, no wave), runs `session-plan --brain <docs_dir> --check` until it is clean, and then commits and pushes the row:
    `brain-lock --brain <docs_dir> commit -m "docs: planner row" --push -- execute.md` (the planner's clone of the brain is cloned from the pushed branch: without its row there,
    `--planner-prompt` exits 1, and `session-workspace --create` refuses, its dry run prints `would refuse`, until the row is upstream).
-2. Give the owner, to run with `!`, `session-workspace --brain <docs_dir> --session <Project>-Planner --create` (the dry run) and then the same with `--apply`
-   (it clones, so never an agent). It makes ONE clone, the brain's, at `<root>/<Project>-Planner/<brain>`: no code clones. The planner reads the shared brain and edits and publishes only from that clone.
+2. Give the owner, to run with `!`, `session-workspace --brain <docs_dir> --session <project>-planner --create` (the dry run) and then the same with `--apply`
+   (it clones, so never an agent). It makes ONE clone, the brain's, at `<root>/<project>-planner/<brain>`: no code clones. The planner reads the shared brain and edits and publishes only from that clone.
 3. The owner pastes the planner prompt: the Planner block of `prompts.html`, or `session-plan --brain <docs_dir> --planner-prompt` (`status-digest --prompt` from
-   the project root prints the same steps). It starts with `session-workspace --brain <docs_dir> --session <Project>-Planner --refresh` (fast-forwards the clean originals, syncs the brain clone) and reads
+   the project root prints the same steps). It starts with `session-workspace --brain <docs_dir> --session <project>-planner --refresh` (fast-forwards the clean originals, syncs the brain clone) and reads
    `status-digest --brain <docs_dir> --devs` when it needs to know what each dev is doing (`references/sessions.md` §13).
 Rules (the owner's decisions): ONE planner per project · its own clone of the brain · it adds waves and re-plans ☐ waves nobody has claimed · 🔄 and ✅
 waves are untouchable: a change that affects one becomes a NEW follow-up wave · ONE atomic publish (`session-plan --publish`) · Claude never merges. Nothing writes to the originals (guard rule O1; its limits are in `references/sessions.md` §13); a project still on 0.28 moves with `references/sessions.md` §14.
@@ -484,7 +484,7 @@ propose scope cuts or more sessions — never silently compress estimates to fit
 
 Optional: a plan for ONE developer skips it (implicit mode, nothing changes). Step 4 is already the four-question call, so this is a second,
 single AskUserQuestion. Canon: `references/sessions.md`. A session is one developer: an own folder with ALL the project's repos
-(`Repos` = all) and an own local environment, named `<Project>-Dev<N>` with devs counted from 1 (`Acme-Dev1`, `Acme-Dev2`, …); every dev, Dev1 included, works in `<root>/<Session>/`,
+(`Repos` = all) and an own local environment, named `<project>-dev<N>` with devs counted from 1 (`acme-dev1`, `acme-dev2`, …). Session names are all lowercase (`^[a-z][a-z0-9]+-[a-z][a-z0-9]+$`; `<project>` = the project name lowercased, alphanumerics only), and so are their folders; a capitalized name from 0.31.0 or earlier keeps working with a warning (`references/sessions.md` §16 renames the lane). Every dev, Dev1 included, works in `<root>/<Session>/`,
 never in the original clones, which stay on their default branch for the owner's review (`references/sessions.md` §13). The planner is the main session and works at the project root.
 1. The main session proposes N devs and splits the waves from the Step 3 dependency DAG and estimates: a wave goes to a session by
    continuity (it follows the wave it builds on) and by load (balanced `Duration (sessions)` per milestone), never by repo or by type. Only real

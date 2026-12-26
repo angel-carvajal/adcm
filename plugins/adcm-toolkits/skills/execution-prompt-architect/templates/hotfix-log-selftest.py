@@ -8,6 +8,7 @@ clone of it); the script runs as a subprocess with a fake `gh` and `glab` first 
 then `N/N passed`; exit 1 on any FAIL. --keep leaves the temp containers; --mutation is accepted and skipped.
 """
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -23,12 +24,12 @@ ID_ENV = {'GIT_AUTHOR_NAME': 'Acme Test', 'GIT_AUTHOR_EMAIL': 'test@example.inva
           'GIT_COMMITTER_NAME': 'Acme Test', 'GIT_COMMITTER_EMAIL': 'test@example.invalid'}
 ROW_KEYS = ['branch', 'by', 'date', 'finding', 'id', 'mrs', 'note', 'repos', 'state', 'wave']
 STATE_KEYS = ['closed', 'discarded', 'in_progress', 'in_review', 'pending', 'planner']
-WAVES = [('W1', 'Acme-Dev1', '—'), ('W2', 'Acme-Dev2', '—'), ('W3', 'Acme-Dev1', 'W1')]
-DEVS = [('Acme-Dev1', 'Integration', 'all', 'own', 'acme-dev1'), ('Acme-Dev2', 'Quoter engine', 'acme-api', 'own', 'acme-dev2')]
-PLANNER = ('Acme-Planner', 'Planning', '—', 'planner', '—')
-HOTFIX = ('Acme-Hotfix', '', 'all', 'hotfix', 'acme-hotfix')
-ENV_ROWS = [('Acme-Dev1', '1', '100', '1000', 'acme-dev1'), ('Acme-Dev2', '2', '200', '2000', 'acme-dev2')]
-HOTFIX_ENV = ('Acme-Hotfix', '9', '900', '9000', 'acme-hotfix')
+WAVES = [('W1', 'acme-dev1', '—'), ('W2', 'acme-dev2', '—'), ('W3', 'acme-dev1', 'W1')]
+DEVS = [('acme-dev1', 'Integration', 'all', 'own', 'acme-dev1'), ('acme-dev2', 'Quoter engine', 'acme-api', 'own', 'acme-dev2')]
+PLANNER = ('acme-planner', 'Planning', '—', 'planner', '—')
+HOTFIX = ('acme-hotfix', '', 'all', 'hotfix', 'acme-hotfix')
+ENV_ROWS = [('acme-dev1', '1', '100', '1000', 'acme-dev1'), ('acme-dev2', '2', '200', '2000', 'acme-dev2')]
+HOTFIX_ENV = ('acme-hotfix', '9', '900', '9000', 'acme-hotfix')
 
 FAKE_GLAB = """#!/bin/sh
 d=${FORGE_DIR:-/nonexistent}
@@ -82,7 +83,7 @@ def read(path):
 class C:
     """One container: projects/, ai/ai-brain (git, upstream = remote.git), other (second clone), fakebin and the forge state."""
 
-    def __init__(self, env, tag, lane=True, planner=True):
+    def __init__(self, env, tag, lane=True, planner=True, spell=str):
         self.env = env
         self.root = os.path.join(env.root, tag)
         self.projects = os.path.join(self.root, 'projects')
@@ -98,8 +99,9 @@ class C:
         write(os.path.join(self.fakebin, 'gh'), FAKE_GH)
         for n in ('glab', 'gh'):
             os.chmod(os.path.join(self.fakebin, n), 0o755)
-        sessions = DEVS + ([PLANNER] if planner else []) + ([HOTFIX] if lane else [])
-        env_rows = ENV_ROWS + ([HOTFIX_ENV] if lane else [])
+        self.spell = spell  # how the plan's tables write the session names
+        sessions = [(spell(s[0]), *s[1:]) for s in DEVS + ([PLANNER] if planner else []) + ([HOTFIX] if lane else [])]
+        env_rows = [(spell(e[0]), *e[1:]) for e in ENV_ROWS + ([HOTFIX_ENV] if lane else [])]
         self.make_brain(sessions, env_rows)
         git(self.brain, 'init', '-q', '-b', 'main')
         git(self.brain, 'add', '-A')
@@ -112,9 +114,10 @@ class C:
     def make_brain(self, sessions, env_rows):
         os.makedirs(self.brain)
         head = '| Status | Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |\n|---|---|---|---|---|---|---|---|---|\n'
-        rows = ''.join('| ☐ | **%s** | T-%s-1 | — | acme-ctx | main | %s | M1 | %s |\n' % (w, w, s, d) for w, s, d in WAVES)
+        waves = [(w, self.spell(s), d) for w, s, d in WAVES]
+        rows = ''.join('| ☐ | **%s** | T-%s-1 | — | acme-ctx | main | %s | M1 | %s |\n' % (w, w, s, d) for w, s, d in waves)
         write(os.path.join(self.brain, 'task.md'), '# Acme — Task tracker\n\n## Wave map\n\n' + head + rows + '\n## Logbook\n')
-        erows = ''.join('| **%s** | T-%s-1 | — | acme-ctx | main | %s | M1 | %s |\n' % (w, w, s, d) for w, s, d in WAVES)
+        erows = ''.join('| **%s** | T-%s-1 | — | acme-ctx | main | %s | M1 | %s |\n' % (w, w, s, d) for w, s, d in waves)
         sec5 = ('## 5. Wave map (identity)\n\n| Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |\n'
                 '|---|---|---|---|---|---|---|---|\n' + erows + '\n> **Max sessions:** 3\n')
         sec5 += '\n### Sessions\n\n| Session | Goal | Repos | Workspace | Preview |\n|---|---|---|---|---|\n' + ''.join(
@@ -127,7 +130,7 @@ class C:
 
     def cwd_of(self, who):
         if who in ('hotfix', 'dev2', 'dev1'):
-            d = os.path.join(self.projects, {'hotfix': 'Acme-Hotfix', 'dev2': 'Acme-Dev2', 'dev1': 'Acme-Dev1'}[who])
+            d = os.path.join(self.projects, {'hotfix': 'acme-hotfix', 'dev2': 'acme-dev2', 'dev1': 'acme-dev1'}[who])
             os.makedirs(d, exist_ok=True)
             return d
         return self.root if who == 'planner' else self.projects
@@ -177,7 +180,7 @@ class C:
         return [x for x in self.text().split('\n') if x.startswith('| H-')]
 
     def hotfix_clone(self, repo, url):
-        d = os.path.join(self.projects, 'Acme-Hotfix', repo)
+        d = os.path.join(self.projects, 'acme-hotfix', repo)
         os.makedirs(d, exist_ok=True)
         git(d, 'init', '-q')
         git(d, 'remote', 'add', 'origin', url)
@@ -376,8 +379,36 @@ def t_dev_session_refused(c):
     before = c.head()
     code, out, err = c.run('dev2', 'add', '--finding', 'x')
     need(code == 6, 'exit 6, got %d' % code)
-    need('Acme-Dev2 is a dev session: findings are written by the hotfix session or the planner; put it in your handoff' in err, 'message: %r' % err)
+    need('acme-dev2 is a dev session: findings are written by the hotfix session or the planner; put it in your handoff' in err, 'message: %r' % err)
     need(c.head() == before and len(c.table_lines()) == 0, 'nothing written')
+
+
+def names_in_another_case(c, table, other):
+    """The plan writes the names as `table`; the folders and --session write them as `other`."""
+    k = C(c.env, 'case', spell=table)
+    folder = {n: os.path.join(k.projects, other('acme-' + n)) for n in ('hotfix', 'dev2')}
+    for d in folder.values():
+        os.makedirs(d)
+    k.ok('hotfix', 'init', cwd=folder['hotfix'])
+    need(k.add(cwd=folder['hotfix']) == 'H-001', 'the hotfix folder in the other case')
+    k.ok('none', 'add', '--finding', 'two', session=other('acme-hotfix'))
+    k.ok('none', 'add', '--finding', 'three', session=other('acme-planner'))
+    for session in (None, other('acme-hotfix')):
+        code, _, err = k.run('dev2', 'add', '--finding', 'x', cwd=folder['dev2'], session=session)
+        need(code == 6 and '%s is a dev session' % table('acme-dev2') in err, 'dev refused, table spelling: %d %r' % (code, err))
+    code, _, err = k.run('none', 'add', '--finding', 'x', session=other('acme-dev1'))
+    need(code == 6 and '%s is a dev session' % table('acme-dev1') in err, '--session of a dev: %d %r' % (code, err))
+    need(len(k.table_lines()) == 3, 'three rows: %r' % k.table_lines())
+
+
+@case
+def t_lowercase_resolves_legacy_table_names(c):
+    names_in_another_case(c, str.title, str.lower)
+
+
+@case
+def t_legacy_spelling_resolves_lowercase_table_names(c):
+    names_in_another_case(c, str.lower, str.title)
 
 
 @case
@@ -388,7 +419,7 @@ def t_planner_may_add_not_take(c):
     need(code == 6 and 'planner' in err, 'take from the planner: %d %s' % (code, err))
     need(c.row('H-001')['state'] == 'pending', 'unchanged')
     c.ok('planner', 'init')
-    code, _, _ = c.run('hotfix', 'add', '--finding', 'y', session='Acme-Planner', cwd=c.projects)
+    code, _, _ = c.run('hotfix', 'add', '--finding', 'y', session='acme-planner', cwd=c.projects)
     need(code == 0, '--session names the planner')
 
 
@@ -649,6 +680,32 @@ def t_sync_merged_closes(c):
 
 
 @case
+def t_sync_folder_spelled_another_way(c):
+    """A hotfix folder spelled in another case than the Sessions table: sync asks the forge in the clone, under the on-disk spelling."""
+    hid = c.in_review()
+    os.rename(os.path.join(c.projects, 'acme-hotfix'), os.path.join(c.projects, 'Acme-Hotfix'))
+    c.state(87, 'merged')
+    spec = importlib.util.spec_from_file_location('hotfix_log_spelling', c.env.script)
+    hl = importlib.util.module_from_spec(spec)
+    sys.path.insert(0, os.path.dirname(os.path.abspath(c.env.script)))
+    asked, real = [], None
+    try:
+        spec.loader.exec_module(hl)
+        real, hl.sd.mr_lookup = hl.sd.mr_lookup, lambda path, *a: asked.append(path) or ('ok', (87, 'merged'))
+        got = hl.mr_state({'root': c.projects, 'hotfix': {'id': 'acme-hotfix'}}, 'acme-web', 'b', 'acme-web!87')
+    finally:
+        if real:
+            hl.sd.mr_lookup = real
+        sys.path.pop(0)
+    need(got == ('merged', None) and len(asked) == 1, 'mr_state: %r %r' % (got, asked))
+    folder = os.path.basename(os.path.dirname(asked[0]))
+    need(folder in os.listdir(c.projects) and folder == 'Acme-Hotfix', 'not the on-disk spelling: %s' % asked[0])
+    c.ok('none', 'sync', session='acme-hotfix', cwd=c.projects)
+    need('acme-hotfix' not in os.listdir(c.projects), 'a second folder appeared')  # before c.row, which makes the lane's cwd
+    need(c.row(hid)['state'] == 'closed', 'the merged row did not close: %s' % c.row(hid))
+
+
+@case
 def t_sync_partial_stays(c):
     hid = c.in_review('acme-api,acme-web', 'acme-web!87', 'acme-api#12')
     c.state(87, 'merged')
@@ -765,13 +822,13 @@ def t_hand_edit_reordered_rows_ok(c):
 @case
 def t_planner_clone_not_diverged(c):
     c.init()
-    pb = os.path.join(c.projects, 'Acme-Planner', 'ai-brain')
+    pb = os.path.join(c.projects, 'acme-planner', 'ai-brain')
     os.makedirs(os.path.dirname(pb))
     subprocess.run(['git', 'clone', '-q', c.remote, pb], check=True, capture_output=True, env=dict(os.environ, **ID_ENV))
     git(pb, 'config', 'adcm.root', c.projects)
     git(pb, 'config', 'adcm.projectRoot', c.root)
     need(c.add('hotfix side') == 'H-001', 'the remote moves ahead with a commit on hotfixes.md')
-    out = c.ok('planner', 'add', '--finding', 'planner side', session='Acme-Planner', brain=pb).strip()
+    out = c.ok('planner', 'add', '--finding', 'planner side', session='acme-planner', brain=pb).strip()
     need(out == 'H-002', 'the planner clone integrates the remote change first: %r' % out)
     c.clean(pb)
     need(git(pb, 'status', '-sb').split('\n')[0] == '## main...origin/main', 'neither ahead nor behind: %r' % git(pb, 'status', '-sb'))
@@ -934,10 +991,10 @@ def t_wave_not_forged_by_note(c):
 def t_session_flag_cannot_escape_dev_folder(c):
     c.init()
     before = c.head()
-    code, out, err = c.run('dev2', 'add', '--finding', 'x', session='Acme-Hotfix')
-    need(code == 6 and 'Acme-Dev2 is a dev session' in err, 'exit 6, dev message: %d %r' % (code, err))
+    code, out, err = c.run('dev2', 'add', '--finding', 'x', session='acme-hotfix')
+    need(code == 6 and 'acme-dev2 is a dev session' in err, 'exit 6, dev message: %d %r' % (code, err))
     need(c.head() == before and len(c.table_lines()) == 0, 'nothing written')
-    need(c.run('none', 'add', '--finding', 'from the projects root', session='Acme-Hotfix')[0] == 0, '--session still works outside a dev folder')
+    need(c.run('none', 'add', '--finding', 'from the projects root', session='acme-hotfix')[0] == 0, '--session still works outside a dev folder')
 
 
 @case
@@ -1402,7 +1459,7 @@ def t_sync_with_one_stale_row(c):
 
 
 def planner_clone(c):
-    pb = os.path.join(c.projects, 'Acme-Planner', 'ai-brain')
+    pb = os.path.join(c.projects, 'acme-planner', 'ai-brain')
     os.makedirs(os.path.dirname(pb))
     subprocess.run(['git', 'clone', '-q', c.remote, pb], check=True, capture_output=True, env=dict(os.environ, **ID_ENV))
     git(pb, 'config', 'adcm.root', c.projects)
@@ -1419,11 +1476,11 @@ def t_planner_clone_stale_row_remote_ahead(c):
     stale = good.replace('Last ID: H-000', 'Last ID: H-002').replace('\n\n## Details', '\n| H-002 | typed by hand | o | %s | — | — | — | ☐ pending | |\n\n## Details' % TODAY, 1)
     write(os.path.join(pb, LOG), stale)
     before = c.head(pb)
-    code, out, err = c.run('planner', 'add', '--finding', 'planner side', session='Acme-Planner', brain=pb)
+    code, out, err = c.run('planner', 'add', '--finding', 'planner side', session='acme-planner', brain=pb)
     need(code == 6 and 'row H-002 is not committed' in err, 'the stale row refuses the write: %d %r' % (code, err))
     need(read(os.path.join(pb, LOG)) == stale and c.head(pb) == before, 'file byte-identical, no commit')
     write(os.path.join(pb, LOG), good)
-    need(c.ok('planner', 'add', '--finding', 'planner side', session='Acme-Planner', brain=pb).strip() == 'H-002', 'after restoring, the retry integrates the remote and adds')
+    need(c.ok('planner', 'add', '--finding', 'planner side', session='acme-planner', brain=pb).strip() == 'H-002', 'after restoring, the retry integrates the remote and adds')
     c.clean(pb)
     need(git(pb, 'status', '-sb').split('\n')[0] == '## main...origin/main', 'not diverged: %r' % git(pb, 'status', '-sb'))
     need(sorted(r['id'] for r in c.listing(brain=pb)['rows']) == ['H-001', 'H-002'], 'both rows, no stale one')
@@ -1612,7 +1669,7 @@ def same_as_page(c, brain, module=None, cwd=None):
     need({k: data[k] for k in ('name', 'launch', 'prompt')} == page, 'not the page\'s bytes: %r / %r' % (data['prompt'][:200], page['prompt'][:200]))
     plain = c.ok('none', *args, brain=brain, cwd=cwd, extra=home(c))
     need(plain == 'LAUNCH: %s\n\n```text\n%s\n```\n' % (page['launch'], page['prompt']), 'plain output: %r' % plain[:300])
-    need('SESSION: Acme-Hotfix · cwd %s ' % data['cwd'] in data['prompt'] and 'BRAIN: %s\n' % data['brain'] in data['prompt'], 'cwd and brain')
+    need('SESSION: acme-hotfix · cwd %s ' % data['cwd'] in data['prompt'] and 'BRAIN: %s\n' % data['brain'] in data['prompt'], 'cwd and brain')
     return data
 
 
@@ -1621,7 +1678,7 @@ def t_prompt_equals_page(c):
     c.init()
     head = c.head()
     data = same_as_page(c, c.brain, cwd=c.root)
-    need(data['cwd'].endswith('/projects/Acme-Hotfix') and data['brain'] == '~/c/ai/ai-brain', 'resolved: %r' % data)
+    need(data['cwd'].endswith('/projects/acme-hotfix') and data['brain'] == '~/c/ai/ai-brain', 'resolved: %r' % data)
     need(data['module'] is None and data['log'] is True, 'module and log: %r' % data)
     need(data['repos'] == ['acme-api', 'acme-web'] and '(%s)' % ', '.join(data['repos']) in data['prompt'], 'repos: %r' % data['repos'])
     need(same_as_page(c, c.brain, cwd=c.cwd_of('dev1'))['prompt'] == data['prompt'], 'any cwd, a dev folder too')
@@ -1653,7 +1710,7 @@ def t_prompt_no_lane(c):
 @case
 def t_prompt_without_log(c):
     code, out, err = c.run('none', 'prompt')
-    need(code == 0 and out.startswith('LAUNCH: /model fable') and 'SESSION: Acme-Hotfix' in out, 'printed: %d %r %r' % (code, out[:200], err))
+    need(code == 0 and out.startswith('LAUNCH: /model fable') and 'SESSION: acme-hotfix' in out, 'printed: %d %r %r' % (code, out[:200], err))
     need(err == 'hotfix-log: no hotfixes.md yet (run `hotfix-log init`)\n', 'the init line: %r' % err)
     need(json.loads(c.ok('none', 'prompt', '--json'))['log'] is False, 'log false')
     need(not os.path.exists(os.path.join(c.brain, LOG)), 'nothing written')
@@ -1663,7 +1720,7 @@ def t_prompt_without_log(c):
 @case
 def t_prompt_plan_errors(c):
     path = os.path.join(c.brain, 'task.md')
-    write(path, read(path).replace('| Acme-Dev2 |', '| Acme-Hotfix |'))
+    write(path, read(path).replace('| acme-dev2 |', '| acme-hotfix |'))
     for args in (('prompt',), ('prompt', '--json')):
         code, out, err = c.run('none', *args)
         need(code == 6 and not out and 'the plan has errors (run session-plan --check)' in err and 'Traceback' not in err,

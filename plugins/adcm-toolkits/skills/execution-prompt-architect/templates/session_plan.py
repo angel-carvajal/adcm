@@ -4,6 +4,8 @@
 Reads the wave map (task.md, else execute.md section 5), the `Max sessions`, `Root`, `Env census` and
 `Env wave` lines and the Sessions, Session environment and Milestones tables of execute.md section 5, and
 the wave durations of the timeframe plan (ES/EN names, a `Duration (sessions)` or `Sessions` column, default 1).
+A session name is `<project>-<name>`, all lowercase (`acme-dev2`, default `<project>-dev<N>`; it is also its folder's name). A
+capitalised legacy name stays valid with a warning; two names that differ only by case are an error; names match any case.
 A wave map without a `Session` column is IMPLICIT mode: one session named after the project, no milestones,
 every wave waits for its deps and the previous wave. A session is one developer: a `Repos` cell `all`, empty or
 `—` means every git clone directly under the root that is not a session folder (a row with a dash in BOTH Repos
@@ -58,8 +60,8 @@ Usage:
            (brain-lock --verify): a touched wave claimed or closed upstream fails it. 3 conflict · 4 a touched wave was claimed or
            closed or handed off upstream: the row is removed by the inverse edit, the working edits stay, ONE line gives the recovery.
   --planner-prompt  print the planner's standing prompt (deterministic).
-Planner: a Sessions row with Workspace `planner` (default name <Project>-Planner): at most one, owns no wave, its name does not end
-in Dev<N>, no environment row, no Preview, never counted in Max sessions; needs explicit sessions and one dev session at least.
+Planner: a Sessions row with Workspace `planner` (default name <project>-planner): at most one, owns no wave, its name does not end
+in dev<N>, no environment row, no Preview, never counted in Max sessions; needs explicit sessions and one dev session at least.
 --json carries `planner: {name, cwd, brain, brain_repo}` (null without one; brain_repo = the planner's clone of the git repo, brain =
 the same folder, or the brain's subfolder inside the clone when the brain is a folder of its repo); `sessions`, `waves` and every per-session list stay dev-only.
 Session model (explicit plan, no dev is Workspace `main`; `is_legacy` tells): the planner is the main session, its cwd is the project root and
@@ -111,7 +113,8 @@ except ImportError:
     plan_audit = None
 
 GLYPHS = '✅🔄⛔⏸☐🔀'
-NAME_RX = re.compile(r'^[A-Z][A-Za-z0-9]+-[A-Z][A-Za-z0-9]+$')
+NAME_RX = re.compile(r'^[a-z][a-z0-9]+-[a-z][a-z0-9]+$')  # <project>-dev<N>: the session's name and its folder
+LEGACY_NAME_RX = re.compile(r'^[A-Z][A-Za-z0-9]+-[A-Z][A-Za-z0-9]+$')  # 0.31.0 names: still valid, with a warning
 # Project id and Preview land in `.session-env`, which a shell sources: a plain identifier or nothing (session_workspace uses this one).
 SAFE_ENV_VALUE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]*\Z')
 DASH = ('', '—', '–', '-', 'n/a')
@@ -417,6 +420,18 @@ def parse_env(lines):
     return [], False
 
 
+def name_ok(name):
+    """True for a session name of either spelling: lowercase, or the legacy capitalised one."""
+    return bool(NAME_RX.match(name) or LEGACY_NAME_RX.match(name))
+
+
+def table_name(ids, name):
+    """`name` as the Sessions table spells it (`ids`), whatever its case; `name` itself when no id matches."""
+    if name is None or name in ids:
+        return name
+    return next((i for i in ids if i.casefold() == name.casefold()), name)
+
+
 def clones_under(root, skip):
     """Git clones directly under the root (a `.git` dir or file), sorted, skipping session folders (any case)."""
     try:
@@ -426,6 +441,11 @@ def clones_under(root, skip):
     low = {s.lower() for s in skip}
     return sorted(n for n in names if n.lower() not in low and os.path.isdir(os.path.join(root, n))
                   and os.path.exists(os.path.join(root, n, '.git')))
+
+
+def is_clone_name(root, name):
+    """True when a git clone directly under the root is `name`, ignoring case (names are compared, so any disk answers the same)."""
+    return name.casefold() in {c.casefold() for c in clones_under(root, ())}
 
 
 def parse_milestones(lines):
@@ -620,11 +640,20 @@ def build(brain, module, root_override):
         errors.append('dependency cycle: ' + ' -> '.join(cyc))
     sec5 = section5(exec_text)
     sessions, milestones = parse_sessions(sec5), parse_milestones(sec5)
+    spelled = {}
+    for x in sessions:
+        first = spelled.setdefault(x['id'].casefold(), x['id'])
+        if first != x['id']:
+            errors.append("session names differ only by case: '%s' / '%s'" % (first, x['id']))
+        if LEGACY_NAME_RX.match(x['id']) and (explicit or x['workspace'] in ('planner', 'hotfix')):
+            warnings.append("legacy session name '%s': rename it with session-workspace --brain %s --session %s --rename-lower%s"
+                            % (x['id'], tilde(brain), x['id'], ' --module %s' % module if module else ''))
+    ids = [x['id'] for x in sessions]
     planners = [x for x in sessions if x['workspace'] == 'planner']
     hotfixes = [x for x in sessions if x['workspace'] == 'hotfix']
     sessions = [x for x in sessions if x['workspace'] not in ('planner', 'hotfix')]  # neither is a dev: every list below is dev-only
     plan['max_sessions'] = parse_max(exec_text)
-    ses_of = {w: rows[w]['session'] for w in order}
+    ses_of = {w: table_name(ids, rows[w]['session']) for w in order}
     ms_of = {w: rows[w]['milestone'] for w in order}
     malformed = {w for w in order if rows[w].get('malformed') or exec_rows.get(w, {}).get('malformed')}
     if explicit:
@@ -633,17 +662,19 @@ def build(brain, module, root_override):
                 continue
             ex = exec_rows[w]
             if ses_of[w] is None:  # a column missing in task.md is read from execute.md section 5
-                ses_of[w] = ex['session']
+                ses_of[w] = table_name(ids, ex['session'])
             if ms_of[w] is None:
                 ms_of[w] = ex['milestone']
             if not closed[w] and task_order and task_rows[w]['session'] and ex['session'] \
-                    and task_rows[w]['session'] != ex['session']:
+                    and task_rows[w]['session'].casefold() != ex['session'].casefold():
                 errors.append('wave %s: Session %s in execute.md section 5 differs from %s in task.md'
                               % (w, ex['session'], task_rows[w]['session']))
     title = wave_titles(base, order)
     for w in order:
         title[w] = title[w] or rows[w]['title']
     env_rows, env_table = parse_env(sec5)
+    for r in env_rows:
+        r['session'] = table_name(ids, r['session'])
     new_model = explicit and not is_legacy(x['workspace'] for x in sessions)
     check_planner(plan, brain, root, planners, sessions, env_rows, ses_of, order, explicit, new_model, bool(hotfixes))
     check_hotfix(plan, root, hotfixes, sessions, ses_of, order, explicit)
@@ -666,7 +697,7 @@ def build(brain, module, root_override):
                                                                            'them' if len(mains) > 1 else 'it'))
     elif sessions and not planners:
         warnings.append('no planner row in the Sessions table: the main session at the project root has no declared planner '
-                        '(add `| <Project>-Planner | Planning | — | planner | — |`)')
+                        '(add `| <project>-planner | Planning | — | planner | — |`)')
     ctx = {'order': order, 'new_model': new_model, 'deps': deps, 'glyph': glyph, 'closed': closed, 'malformed': malformed, 'title': title,
            'dur': dur, 'ses_of': ses_of, 'ms_of': ms_of, 'sessions': sessions, 'milestones': milestones, 'planner_ids': pids,
            'hotfixes': hotfixes, 'hotfix_ids': {x['id'] for x in hotfixes},
@@ -690,7 +721,7 @@ def planner_brain_paths(brain, cwd):
 
 
 def check_planner(plan, brain, root, planners, devs, env_rows, ses_of, order, explicit, new_model=False, has_hotfix=False):
-    """The `Workspace planner` row: at most one, owns no wave, a name that is no `Dev<N>`, no environment row, no Preview,
+    """The `Workspace planner` row: at most one, owns no wave, a name that is no `dev<N>`, no environment row, no Preview,
     never a dev (every dev list stays without it), explicit sessions with at least one dev. Sets plan['planner']: its `folder`
     `<root>/<Planner>` holds its brain clone; in the session model (`new_model`) its cwd is the project root and `folder` is
     a key of the block, in the 0.28 model the cwd is that folder and there is no `folder` key."""
@@ -702,13 +733,13 @@ def check_planner(plan, brain, root, planners, devs, env_rows, ses_of, order, ex
         errors.append('more than one planner session: %s' % names)
     pl = planners[0]
     n = pl['id']
-    if not NAME_RX.match(n):
-        errors.append('planner name %s does not match <Project>-<Name>, default <Project>-Planner' % n)
-    if re.search(r'Dev\d+$', n):
-        errors.append('planner name %s ends in Dev<N>: a planner is not a dev (default <Project>-Planner)' % n)
+    if not name_ok(n):
+        errors.append('planner name %s does not match <project>-<name>, default <project>-planner' % n)
+    if re.search(r'dev\d+$', n, re.I):
+        errors.append('planner name %s ends in dev<N>: a planner is not a dev (default <project>-planner)' % n)
     if n in {x['id'] for x in devs}:
         errors.append('session %s is duplicated in the Sessions table' % n)
-    if os.path.isdir(os.path.join(root, n, '.git')):
+    if is_clone_name(root, n):
         errors.append('planner name %s is already a main clone folder in %s' % (n, tilde(root)))
     for w in order:
         if ses_of.get(w) == n:
@@ -731,7 +762,7 @@ def check_planner(plan, brain, root, planners, devs, env_rows, ses_of, order, ex
 
 
 def check_hotfix(plan, root, hotfixes, devs, ses_of, order, explicit):
-    """The `Workspace hotfix` row: at most one, owns no wave, a name that is no `Dev<N>`, at least one repo, explicit sessions. Its
+    """The `Workspace hotfix` row: at most one, owns no wave, a name that is no `dev<N>`, at least one repo, explicit sessions. Its
     environment row is checked in validate_env. Sets plan['hotfix'] = {id, repos, all, preview, env}; env is filled by explicit_plan."""
     errors = plan['errors']
     if not hotfixes:
@@ -740,13 +771,13 @@ def check_hotfix(plan, root, hotfixes, devs, ses_of, order, explicit):
         errors.append('more than one hotfix session: %s' % ', '.join(x['id'] for x in hotfixes))
     h = hotfixes[0]
     n = h['id']
-    if not NAME_RX.match(n):
-        errors.append('hotfix name %s does not match <Project>-<Name>, default <Project>-Hotfix' % n)
-    if re.search(r'Dev\d+$', n):
-        errors.append('hotfix name %s ends in Dev<N>: a hotfix session is not a dev (default <Project>-Hotfix)' % n)
+    if not name_ok(n):
+        errors.append('hotfix name %s does not match <project>-<name>, default <project>-hotfix' % n)
+    if re.search(r'dev\d+$', n, re.I):
+        errors.append('hotfix name %s ends in dev<N>: a hotfix session is not a dev (default <project>-hotfix)' % n)
     if n in {x['id'] for x in devs}:
         errors.append('session %s is duplicated in the Sessions table' % n)
-    if os.path.isdir(os.path.join(root, n, '.git')):
+    if is_clone_name(root, n):
         errors.append('hotfix name %s is already a main clone folder in %s' % (n, tilde(root)))
     if not h['repos'] and not h['named_all']:
         errors.append('hotfix session %s has no repos' % n)
@@ -820,9 +851,9 @@ def validate(plan, c):
         if s['id'] in sdict:
             errors.append('session %s is duplicated in the Sessions table' % s['id'])
         sdict.setdefault(s['id'], s)
-        if not NAME_RX.match(s['id']):
-            errors.append('session name %s does not match <Project>-<Name>, default <Project>-Dev<N> '
-                          '(^[A-Z][A-Za-z0-9]+-[A-Z][A-Za-z0-9]+$)' % s['id'])
+        if not name_ok(s['id']):
+            errors.append('session name %s does not match <project>-<name>, default <project>-dev<N> (%s)'
+                          % (s['id'], NAME_RX.pattern))
         for f in folders:
             if f.lower() == s['id'].lower() and os.path.exists(os.path.join(root, f, '.git')):
                 errors.append('session name %s is already a main clone folder in %s%s'
@@ -1185,7 +1216,7 @@ def restamp(body, w, s, own, ses, repos, path_rx, warns, line3=None, rebase=None
     `<root name>/` forms); with `paths` False the body lines are left as they are, `keep` is a SESSION line to write as it is."""
     def fix(m):
         seg1, seg2 = m.group(2), m.group(3)
-        if seg1 in ses:
+        if table_name(ses, seg1) in ses:
             repo, tail = seg2, None
         elif seg1 in repos:
             repo, tail = seg1, seg2
@@ -1398,7 +1429,7 @@ def move_edit(text, sid, env):
     ci, wi = sd.col(h, r'(?:session|sesion)'), sd.col(h, r'(?:workspace|espacio)')
     for i in range(first + 2, end):
         cs = sd.cells(raw[i])
-        if ci is not None and wi is not None and max(ci, wi) < len(cs) and cell(cs[ci]) == sid and sd.norm(cs[wi]) == 'main':
+        if ci is not None and wi is not None and max(ci, wi) < len(cs) and cell(cs[ci]).casefold() == sid.casefold() and sd.norm(cs[wi]) == 'main':
             out[i] = set_cell(raw[i], wi, 'own')
     span = table_span(lines[lo:hi], ('session environment', 'entorno de sesion'))
     if env is not None and span is not None:
@@ -1408,7 +1439,7 @@ def move_edit(text, sid, env):
                 sd.col(h, r'(?:project|proyecto)')]
         vals = [sid, env['dev'], env['dev_shift'], env['stack_shift'], env['project_id']]
         rows = [(i, sd.cells(raw[i])) for i in range(first + 2, end)]
-        row = next((i for i, cs in rows if None not in cols and cols[0] < len(cs) and cell(cs[cols[0]]) == sid), None)
+        row = next((i for i, cs in rows if None not in cols and cols[0] < len(cs) and cell(cs[cols[0]]).casefold() == sid.casefold()), None)
         if None not in cols and row is None:
             cells = [''] * len(h)
             for k, v in zip(cols, vals):
@@ -1443,6 +1474,7 @@ def stamp_diff(brain, module, root_override, dev, env):
     plan, workspace = build(brain, module, root_override)
     if plan['errors'] or plan['implicit']:
         return None
+    dev = table_name(workspace, dev)
     if workspace.get(dev) == 'main':
         plan, workspace = moved_view(plan, workspace, dev, env)
     path, new, _notes = stamp(plan, workspace, brain, module, os.path.expanduser(plan['root']), dev)
@@ -1468,17 +1500,18 @@ def run_move(brain, module, root_override, dev, env, part, message):
             print('session-plan: refusing to write, the plan has errors (run --check)', file=sys.stderr)
             return 1
         root = os.path.expanduser(plan['root'])
+        sid = table_name(workspace, dev)
         if part == 'plan':
             def edit(_p, t):
-                return move_edit(t, dev, env)
+                return move_edit(t, sid, env)
         else:
-            probe = stamp(plan, workspace, brain, module, root, dev)
+            probe = stamp(plan, workspace, brain, module, root, sid)
             if probe[0] is None:
                 print('session-plan: cannot stamp: ' + probe[2][0], file=sys.stderr)
                 return 1
 
             def edit(_p, t):
-                return stamp(plan, workspace, brain, module, root, dev, t)[1]
+                return stamp(plan, workspace, brain, module, root, sid, t)[1]
         before = read_keep(path)
         new = edit(path, before)
         if new is not None:
@@ -1587,11 +1620,12 @@ def claim_session(plan, arg, new_model=False):
     original clone, the brain and the planner folder infer no dev, not even the only one."""
     ids = [x['id'] for x in plan['sessions']]
     if arg:
+        arg = table_name(ids, arg)
         return (arg, None) if arg in ids else (None, 'unknown session %s (known: %s)' % (arg, ', '.join(ids)))
     if new_model:
         cwd, proj = os.path.realpath(os.getcwd()), os.path.realpath(os.path.expanduser(plan['project_root']))
         rel = os.path.relpath(cwd, os.path.realpath(os.path.expanduser(plan['root'])))
-        if (cwd == proj or cwd.startswith(proj + os.sep)) and rel.split(os.sep)[0] not in ids:
+        if (cwd == proj or cwd.startswith(proj + os.sep)) and table_name(ids, rel.split(os.sep)[0]) not in ids:
             return None, ('the cwd is under the project root but not inside <root>/<Dev>, no dev is inferred from it: '
                           'pass --session (one of %s)' % ', '.join(ids))
     scope, _ = sd.session_scope({'ids': ids, 'root': plan['root']}, None)

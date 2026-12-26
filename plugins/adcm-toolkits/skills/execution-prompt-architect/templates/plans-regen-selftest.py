@@ -518,16 +518,16 @@ def gantt_of(ctx, name, tf):
 
 def case_gantt_lanes_by_session(ctx, t):
     hdr = "| Ola | Duración (sesiones) | Semana | Sesión | Hito | Depende de |"
-    tf = tf_tables(hdr, ["| W1 — Alpha | 2 | 1 | Acme-Base | H1 | — |",
-                         "| W2 — Beta | 1 | 2 | Acme-Quoter | H1 | W1 |",
-                         "| W3 — Gamma | 1 | 3 | Acme-Base | H2 | W2 |"])
+    tf = tf_tables(hdr, ["| W1 — Alpha | 2 | 1 | acme-base | H1 | — |",
+                         "| W2 — Beta | 1 | 2 | acme-quoter | H1 | W1 |",
+                         "| W3 — Gamma | 1 | 3 | acme-base | H2 | W2 |"])
     g = gantt_of(ctx, "g1", tf)
     bars = re.findall(r'<div class="g-bar (s\d)"[^>]*title="([^"]*)"', g)
     t.eq([b[0] for b in bars], ["s1", "s2", "s1"], "lanes follow the Session column (W1 and W3 share one)")
     t.has(bars[0][1], "2 sesiones", "Duration (sessions) still feeds the tooltip")
     t.has(bars[0][1], "H1", "the Milestone column is added to the tooltip")
-    t.has(g, "Acme-Base", "legend shows the session names")
-    t.has(g, "Acme-Quoter", "legend shows every session name")
+    t.has(g, "acme-base", "legend shows the session names")
+    t.has(g, "acme-quoter", "legend shows every session name")
     t.lacks(g, "Flujo", "legend has no generic stream label")
 
 
@@ -544,50 +544,50 @@ def case_gantt_no_session_unchanged(ctx, t):
 
 def case_gantt_session_wins_over_stream(ctx, t):
     hdr = "| Ola | Duración (sesiones) | Semana | Flujo | Sesión | Depende de |"
-    tf = tf_tables(hdr, ["| W1 — Alpha | 2 | 1 | Core | Acme-Base | — |",
-                         "| W2 — Beta | 1 | 2 | Core | Acme-Quoter | W1 |",
-                         "| W3 — Gamma | 1 | 3 | Ops | Acme-Base | W2 |"])
+    tf = tf_tables(hdr, ["| W1 — Alpha | 2 | 1 | Core | acme-base | — |",
+                         "| W2 — Beta | 1 | 2 | Core | acme-quoter | W1 |",
+                         "| W3 — Gamma | 1 | 3 | Ops | acme-base | W2 |"])
     g = gantt_of(ctx, "g3", tf)
     bars = re.findall(r'<div class="g-bar (s\d)"[^>]*title="([^"]*)"', g)
     t.eq([b[0] for b in bars], ["s1", "s2", "s1"], "with both columns the Session lanes win")
-    t.has(g, "Acme-Quoter", "legend shows session names")
+    t.has(g, "acme-quoter", "legend shows session names")
 
 
 def case_gantt_planner_is_no_lane(ctx, t):
     """A `Workspace planner` row of a Sessions table owns no wave: it never becomes a lane or a legend entry."""
     hdr = "| Ola | Duración (sesiones) | Semana | Sesión | Hito | Depende de |"
-    tf = tf_tables(hdr, ["| W1 — Alpha | 2 | 1 | Acme-Base | H1 | — |",
-                         "| W2 — Beta | 1 | 2 | Acme-Quoter | H1 | W1 |",
-                         "| W3 — Gamma | 1 | 3 | Acme-Base | H2 | W2 |"])
+    tf = tf_tables(hdr, ["| W1 — Alpha | 2 | 1 | acme-base | H1 | — |",
+                         "| W2 — Beta | 1 | 2 | acme-quoter | H1 | W1 |",
+                         "| W3 — Gamma | 1 | 3 | acme-base | H2 | W2 |"])
     tf += ("\n## 3. Sesiones\n\n| Sesión | Objetivo | Repos | Workspace | Preview |\n|---|---|---|---|---|\n"
-           "| Acme-Base | Base | acme-api | main | acme |\n| Acme-Quoter | Quoter | acme-api | own | acme-q |\n"
-           "| Acme-Planner | Planning | — | planner | — |\n")
+           "| acme-base | Base | acme-api | main | acme |\n| acme-quoter | Quoter | acme-api | own | acme-q |\n"
+           "| acme-planner | Planning | — | planner | — |\n")
     g = gantt_of(ctx, "g4", tf)
     bars = re.findall(r'<div class="g-bar (s\d)"', g)
     t.eq(bars, ["s1", "s2", "s1"], "the same two lanes as without the planner row")
     legend = g[g.index('class="g-legend"'):]
     legend = legend[:legend.index("</div>")]
-    t.lacks(legend, "Acme-Planner", "the planner is not in the legend")
-    t.has(legend, "Acme-Quoter", "the dev lanes stay")
+    t.lacks(legend, "acme-planner", "the planner is not in the legend")
+    t.has(legend, "acme-quoter", "the dev lanes stay")
 
 
 def case_hotfix_no_empty_lane(ctx, t):
     """A `Workspace hotfix` row of a Sessions table owns no wave: the timeline draws no lane and no legend entry for it."""
     hdr = "| Ola | Duración (sesiones) | Semana | Sesión | Hito | Depende de |"
-    tf = tf_tables(hdr, ["| W1 — Alpha | 2 | 1 | Acme-Base | H1 | — |",
-                         "| W2 — Beta | 1 | 2 | Acme-Quoter | H1 | W1 |",
-                         "| W3 — Gamma | 1 | 3 | Acme-Base | H2 | W2 |"])
+    tf = tf_tables(hdr, ["| W1 — Alpha | 2 | 1 | acme-base | H1 | — |",
+                         "| W2 — Beta | 1 | 2 | acme-quoter | H1 | W1 |",
+                         "| W3 — Gamma | 1 | 3 | acme-base | H2 | W2 |"])
     tf += ("\n## 3. Sesiones\n\n| Sesión | Objetivo | Repos | Workspace | Preview |\n|---|---|---|---|---|\n"
-           "| Acme-Base | Base | acme-api | own | acme |\n| Acme-Quoter | Quoter | acme-api | own | acme-q |\n"
-           "| Acme-Planner | Planning | — | planner | — |\n| Acme-Hotfix | Hotfixes | all | hotfix | acme-hotfix |\n")
+           "| acme-base | Base | acme-api | own | acme |\n| acme-quoter | Quoter | acme-api | own | acme-q |\n"
+           "| acme-planner | Planning | — | planner | — |\n| acme-hotfix | Hotfixes | all | hotfix | acme-hotfix |\n")
     g = gantt_of(ctx, "g5", tf)
     bars = re.findall(r'<div class="g-bar (s\d)"', g)
     t.eq(bars, ["s1", "s2", "s1"], "the same two lanes as without the hotfix row")
     legend = g[g.index('class="g-legend"'):]
     legend = legend[:legend.index("</div>")]
-    t.lacks(legend, "Acme-Hotfix", "the hotfix session is not in the legend")
-    t.has(legend, "Acme-Quoter", "the dev lanes stay")
-    t.lacks(ctx.read("plans.html"), "Acme-Hotfix lane", "no lane drawn for it")
+    t.lacks(legend, "acme-hotfix", "the hotfix session is not in the legend")
+    t.has(legend, "acme-quoter", "the dev lanes stay")
+    t.lacks(ctx.read("plans.html"), "acme-hotfix lane", "no lane drawn for it")
 
 
 def case_shell_v5_to_v6(ctx, t):

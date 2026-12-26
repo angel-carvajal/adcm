@@ -19,12 +19,12 @@ only through that digest.
 
 | Status | Wave | Tasks | Gate | Skills to load | Base branch | Session | Milestone | Depends on |
 |---|---|---|---|---|---|---|---|---|
-| ☐ | **W1** | T-W1-1 + T-W1-2 | — | {{project_context_skill}} | {{branch}} | Acme-Dev1 | H1 | — |
-| ☐ | **W2** | {{task_ids}} | ⚠ | {{skills}} | {{branch}} | Acme-Dev2 | H2 | W1 |
+| ☐ | **W1** | T-W1-1 + T-W1-2 | — | {{project_context_skill}} | {{branch}} | acme-dev1 | H1 | — |
+| ☐ | **W2** | {{task_ids}} | ⚠ | {{skills}} | {{branch}} | acme-dev2 | H2 | W1 |
 
 {{Sessions (optional). A plan for one developer OMITS the Session and Milestone columns (and, in
 execute.md §5, the session blocks): implicit mode, behaves as before. A session is one developer;
-name `<Project>-Dev<N>`, devs counted from 1 (also its folder name; every dev, Dev1 included, works in its own folder `<root>/<Session>/`, never in the original clones).
+name `<project>-dev<N>`, devs counted from 1 (also its folder name; every dev, Dev1 included, works in its own folder `<root>/<Session>/`, never in the original clones).
 Pending waves carry a Session and a Milestone, both immediately BEFORE `Depends on`; done waves need
 neither (H0). Milestones are H1, H2, …; H0 is the implicit start. A wave belongs to the stage whose
 milestone closes it. A session with Workspace `hotfix` (the optional hotfix lane, `references/sessions.md` §15) repairs
