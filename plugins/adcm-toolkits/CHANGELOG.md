@@ -1,5 +1,18 @@
 # Changelog — adcm-toolkits
 
+## 0.32.0 — 2026-12-28
+
+Minor bump: a `frontend-engineering` skill with code-structure rules for component frontends, a test-integrity rule in every agent that touches code, and a new comment policy. Nothing changes for a project without a component frontend, except that its agents no longer weaken a test to reach green and write fewer comments.
+
+- **Added: `frontend-engineering` skill.** Rules for the code of a component frontend (React and TypeScript first): one folder per component with its unit test and its index; the unit test next to the code it tests; logic outside components, split by kind (pure rules, state, API calls, static data, utilities), with a unit test for every pure rule; an entry file that only mounts; about 250 lines as the signal to split a file; no single index that re-exports the whole tree; a missing unit runner is reported as a gap, never installed. The repository's written convention wins, new code follows the rules, and existing code is restructured only when a wave asks for it, in a commit that only moves files.
+- **Changed: `executor-frontend` preloads two skills.** `frontend-design` and `frontend-engineering`: 12,733 B, about 4.2k tokens, inside the 6k cap on preloaded text.
+- **Added: test integrity in the agents.** `executor` and `executor-frontend` carry a `## Test integrity` section: a red test is evidence of a defect; the forbidden ways to green are listed; a test that is itself wrong is a STOP, changed only with the orchestrator's permission and reported in a `TEST-CHANGE:` line that the orchestrator copies into the audit brief and the commit message; known reds of the baseline do not grow. `auditor` reads every test the diff touches and ranks a test weakened without that permission Major at least. The rule lives in the agent bodies, so it holds under any brief.
+- **Changed: the test rule in `execution-prompt-architect`.** The existing lines are widened in place with the forbidden list and the stop rule (execute.md §1.2 and its §2 mirrors, the wave prompt's LOOP, simplifier brief and fix phase, the STOP IF lines, SKILL.md). No second rule is added.
+- **Changed: comment policy.** Comments are few and describe the code as it stands (what a function does, what a variable holds, special conditions), never its history: no change or decision narration, no plan references, no line repeated in words, no commented-out code. The rule replaces "comments explain the WHY" in place across `execution-prompt-architect` (execute.md §1.10, detailed-plan §0, the master plan, the brief FORBIDDEN lines and the simplifier brief). `executor` and `executor-frontend` carry it as a `## Comments` section, so it holds under any brief, and `auditor` reports comment noise in added lines.
+- **Added: two entries in `conventions.md.tmpl`.** Component structure and Unit test runner.
+- **Migration from 0.31.1.** Update the plugin and restart. No brain change is needed for the rule to apply; a brain rendered earlier keeps the one-line wording in its execute.md and wave prompts until they are rendered again. A code context gets the two conventions entries at its next refresh.
+- **Version constants.** The version markers read 0.32.0; `script-releases.json` regenerated.
+
 ## 0.31.1 — 2026-12-26
 
 Patch: session (lane) names and their folders are all lowercase. A project with one implicit session changes nothing.

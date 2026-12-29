@@ -13,7 +13,7 @@ comment policy, and a code-simplifier pass that closes every wave.
 > writes executor briefs, runs the DoD itself — and never implements first; Opus
 > agents (`adcm-toolkits:researcher`, `adcm-toolkits:auditor`) investigate, review regression and verify gates, and
 > `adcm-toolkits:executor` + `model: opus` implements ⚠gate waves; Sonnet executors (`adcm-toolkits:executor`,
-> `executor-frontend` on UI and frontend-code waves — when the wave loads design skills OR the task's FILES are frontend app code (components, pages, hooks/composables, client services/stores); cost: the `frontend-design` preload (~3.1k tokens)) implement NO-gate tasks from briefs (up to 4 in
+> `executor-frontend` on UI and frontend-code waves — when the wave loads design skills OR the task's FILES are frontend app code (components, pages, hooks/composables, client services/stores); cost: the `frontend-design` and `frontend-engineering` preloads (~4.2k tokens)) implement NO-gate tasks from briefs (up to 4 in
 > parallel, own worktrees); one packaged `code-simplifier` pass (model: opus) closes
 > every wave and one `adcm-toolkits:courier` per batch (normally 1; each 1 of the 20, 0 Opus quota) delivers
 > its artifacts and links; an escalation ladder Sonnet → Opus → orchestrator kicks in on

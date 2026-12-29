@@ -73,7 +73,7 @@ the brief format, the tiers and the escape hatch — lives in
 |---|---|---|---|
 | **Orchestrator** | the main session (the orchestrator; effort `high`, `/effort max` only for the planning run) | Decides design and scope — the reuse verdict included: it audits every deliverable for duplication (does this logic already exist? do two or more components need it? do two or more entities share its SHAPE (pattern family)? should it be extracted?) before a line of code exists. Audits the *deliverables* Opus returns (solution, files, considerations) against the project context. Writes the **executor brief** per task. Runs the DoD-auto itself. Checkpoint-commits and launches the wave's `code-simplifier` pass over the integrated diff, then re-runs the DoD after it. Integrates parallel executors. Last rung of the escalation ladder; tiny fixes (≤~20 lines) when a brief would cost more than the change. Every such direct fix is LOGGED in the `task.md` logbook (`orchestrator fix: <file> — <why a brief cost more>`); an unlogged orchestrator edit is a protocol violation, not a shortcut. A pure orchestrator: it never reads bulk files, never edits beyond that ≤20-line shortcut, never renders, publishes or browses (except the deterministic `mr-evidence` script, which prints paths only) — the user's phrases `sin tanto lío` (one task) and `modo directo` (until `modo orquestador`) switch that off (`references/orchestrator-rule.md`). | Implement first or audit or verify a diff in its own context: every audit goes to a fresh agent at the tier this table names, whatever the main model (an Opus auditor under an Opus main is fine); the simplify pass runs `model: opus` in a fresh context. Raise a STOP IF of its own mid-run: it adopts the verifier's minimal fix unless it cites evidence, and logs each override as `override: <reason + evidence>`. Review code line by line — it audits deliverables and runs commands. Merge an MR or push code to the default branch. Print links in progress turns. |
 | **Investigator / Auditor** | `adcm-toolkits:researcher` + `model: opus` investigates, `adcm-toolkits:auditor` (`opus`) reviews and verifies gates (quota 10 per session; 2 reserved — the ⚠gate verifier and the simplify pass) | Investigation, Scope manifests, deliverables (solution · files to touch with why · considerations · open questions · **reuse census**, read from `map/utilities.md` + `map/patterns.md` FIRST: the helper that already does this and must be consumed, or the logic or shape two or more components need with its target path and every consumer), regression review over the executor's diff, adversarial verification at gates, attack checklists. **Executor on ⚠gate waves** (`adcm-toolkits:executor` + `model: opus`) and 2nd rung of the ladder. | Implement on NO-gate waves except by escalation — the one exception is the per-wave simplify pass, which rewrites the integrated diff without changing behavior, from a brief, and never verifies itself. Decide scope. |
-| **Executor** | `adcm-toolkits:executor` (`sonnet`), or `adcm-toolkits:executor-frontend` on UI and frontend-code waves — when the wave loads design skills OR the task's FILES are frontend app code (components, pages, hooks/composables, client services/stores); cost: the `frontend-design` preload (~3.1k tokens) | Implements NO-gate tasks from an executor brief — up to 4 in parallel with disjoint files, each in its own worktree; a shared helper is never a disjoint file, so the task that extracts it closes BEFORE its consumers start and never runs beside them. Returns a diff summary per file + the DoD-slice commands it ran WITH their output + what it extracted or consumed and which consumers it rewired + open questions / STOPs — never a bare "done". Reads only the map entries its brief's `Map:` line names (plus the ONE `rg` lookup its Reuse rule allows before writing an unnamed helper), and RETURNs `RULE-OF-TWO` — every pair of same logic or shape it saw that the brief does not name (report only, never extract). Relieves Opus on audits once the Opus quota is spent. | Decide scope. Touch files outside its brief (the shared helper and its named consumers ARE in scope when the manifest lists them). Invent a shared abstraction its brief does not name — extraction is decided in planning. Write comments that narrate decisions, rationale or wave/task references. Improvise on a doubt (it stops and reports). Self-approve. Merge an MR or push code to the default branch. Return URLs (only the courier does). |
+| **Executor** | `adcm-toolkits:executor` (`sonnet`), or `adcm-toolkits:executor-frontend` on UI and frontend-code waves — when the wave loads design skills OR the task's FILES are frontend app code (components, pages, hooks/composables, client services/stores); cost: the `frontend-design` and `frontend-engineering` preloads (~4.2k tokens) | Implements NO-gate tasks from an executor brief — up to 4 in parallel with disjoint files, each in its own worktree; a shared helper is never a disjoint file, so the task that extracts it closes BEFORE its consumers start and never runs beside them. Returns a diff summary per file + the DoD-slice commands it ran WITH their output + what it extracted or consumed and which consumers it rewired + open questions / STOPs — never a bare "done". Reads only the map entries its brief's `Map:` line names (plus the ONE `rg` lookup its Reuse rule allows before writing an unnamed helper), and RETURNs `RULE-OF-TWO` — every pair of same logic or shape it saw that the brief does not name (report only, never extract). Relieves Opus on audits once the Opus quota is spent. | Decide scope. Touch files outside its brief (the shared helper and its named consumers ARE in scope when the manifest lists them). Invent a shared abstraction its brief does not name — extraction is decided in planning. Write comments that narrate decisions, rationale, changes or wave/task references. Improvise on a doubt (it stops and reports). Self-approve. Merge an MR or push code to the default branch. Return URLs (only the courier does). |
 | **Courier** | `adcm-toolkits:courier` (`sonnet` ALWAYS; one per batch, 0 Opus quota) | Runs the delivery close (`artifact-courier` skill): republishes stale registry rows, returns `MEDIA: unsent` paths and the links block. | Edit HTML or docs; publish unlisted rows. |
 | **Capture** | `adcm-toolkits:researcher` (`sonnet`; browser, no edits), on UI waves only; 1 of the 20, 0 Opus quota | The visual check: renders the touched pages in headless Chrome (≥1280 and 375), RETURNS PNG paths + findings. | Edit code, docs or HTML. Judge or approve the result. |
 
@@ -146,13 +146,13 @@ type parameter and what each member supplies — model/type + endpoint) · `DOD-
 expected result`, run before returning; an extraction adds the build/test of every
 rewired consumer and the duplication census → 1) · `STOP IF` (conditions to stop and
 report instead of improvising: an expected file is missing, a consumer contract would
-change, a test would have to be degraded, the census diverges, the logic to extract
-has a consumer the census does not name, the helper's home would cross a repo
+change, a test would have to be degraded or is itself wrong, the census diverges, the logic
+to extract has a consumer the census does not name, the helper's home would cross a repo
 boundary, or the deliverable would have to WRITE a duplicate (logic or shape) the brief does not name —
 a sighting goes to the `RULE-OF-TWO` line and the executor continues) · `FORBIDDEN` (paths
 outside the brief — the shared helper and its named consumers ARE in scope when the
 brief lists them —, dependency changes, hand-written type variants, edits to `map/`, and comments narrating decisions, rationale,
-wave/task IDs or execution-doc names) · `RETURN` (diff summary per file · commands +
+changes, wave/task IDs or execution-doc names) · `RETURN` (diff summary per file · commands +
 output · what was extracted or consumed and which consumers or members were rewired · the
 `REUSED` and `RULE-OF-TWO` lines · open questions). A poor brief produces poor code: the brief carries the investigation, the
 executor never re-derives it. The comment ban is one FORBIDDEN line; the policy itself
@@ -589,8 +589,18 @@ Legacy brains keep `### <Wave> — <title>`, one prompt per wave. Non-negotiable
    → stop and report. The simplify pass carries its own cap and consumes neither: a
    FULL DoD-auto failure after it gets ONE fix round by a NEW executor
    (`model: opus`, relay file ≤ 40 lines), and a second failure reverts to the checkpoint commit and
-   closes on the pre-simplify diff, logged. Never
-   degrade tests to pass; never mark done what is not done.
+   closes on the pre-simplify diff, logged. Never degrade tests to pass: a red test is
+   evidence of a defect until proven otherwise, and the prompt asks for working software,
+   not for a green suite. Every LOOP names the forbidden ways to green (`skip`, `only` or
+   `fixme`; a deleted or commented-out test; a removed or loosened assertion; an expected
+   value changed to match the output; a snapshot regenerated without a reason; a raised
+   timeout or retry; a special case in the code that only serves the test) and the stop
+   rule: a test that is itself wrong (the requirement changed) is a STOP IF, reported with
+   the evidence and changed only with the orchestrator's permission; the executor's RETURN
+   then carries a `TEST-CHANGE:` line (test, requirement, before and after), the
+   orchestrator copies it into the audit brief and the commit message, and the auditor
+   ranks any other weakened test Major at least. Known reds of the baseline never grow,
+   and one that turns green is reported. Never mark done what is not done.
 5. Prompts are written for **the orchestrator at high effort** (precise, dense, zero ambiguity)
    but must be executable by any model.
 6. Each prompt is self-contained AND declares its mode: its first line is `Start a clean session in EXECUTION mode — <project> ·
@@ -810,10 +820,11 @@ happen every session is not a note — it is a hook.
   two or more entities share becomes one generic base — shape → one generic base, utility
   types, least code — decided in
   planning, recorded in the task's Scope manifest, never improvised while implementing)
-  and the **comment rule** (comments explain the WHY of non-obvious logic and document
-  public APIs; they never narrate decisions, rationale, changes, wave/task IDs or
-  execution-doc names — that record lives in master-plan, the detailed-plan cards and
-  the task.md logbook, and a comment repeating it is a second record that rots). The
+  and the **comment rule** (comments are few and describe the code as it stands: what a
+  function does, what a variable holds, special conditions, public APIs; they never
+  narrate decisions, rationale, changes, wave/task IDs or execution-doc names — that
+  record lives in git, in master-plan, the detailed-plan cards and the task.md logbook,
+  and a comment repeating it is a second record that rots). The
   adversarial verification on ⚠gate waves — and the advisory review when a NO-gate wave has one —
   may flag indentation hell, leftover duplication and comment noise as maintainability
   findings. Every wave closes with ONE `code-simplifier` pass over its integrated diff

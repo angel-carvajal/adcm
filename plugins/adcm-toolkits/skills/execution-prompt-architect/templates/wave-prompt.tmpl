@@ -26,11 +26,11 @@ Rules when instantiating:
 - Tiers: executors are `adcm-toolkits:executor` (`sonnet`) on NO-gate waves and `executor` + `model: opus` on
   ⚠gate waves; `adcm-toolkits:executor-frontend` replaces `executor` on UI and frontend-code waves (the wave
   loads design skills OR the task's FILES are frontend app code: components, pages, hooks/composables, client
-  services/stores; cost: the `frontend-design` preload, ~3.1k tokens). Auditors are `adcm-toolkits:auditor`
-  with `opus` until the quota of 10 per session (reserved: the simplify pass in a, the verifier in b), then
-  `model: sonnet`. The doc-sync executor and the delivery `adcm-toolkits:courier` are `sonnet` ALWAYS.
-  `model` explicit on every call or an `adcm-toolkits:*` type — a per-call `model` overrides the type's
-  default; types fix the TOOL SET, the tier rules still set the model.
+  services/stores; cost: the `frontend-design` and `frontend-engineering` preloads (~4.2k tokens)). Auditors
+  are `adcm-toolkits:auditor` with `opus` until the quota of 10 per session (reserved: the simplify pass in a,
+  the verifier in b), then `model: sonnet`. The doc-sync executor and the delivery `adcm-toolkits:courier` are
+  `sonnet` ALWAYS. `model` explicit on every call or an `adcm-toolkits:*` type — a per-call `model` overrides
+  the type's default; types fix the TOOL SET, the tier rules still set the model.
 - The Reuse and Map lines in SCOPE are COPIED from the task's card in detailed-plan.md, never derived here; the
   executor brief repeats the comment ban in ONE line (full policy: detailed-plan §0).
 - SCOPE budget UNCHANGED: ~15 lines per task (hard cap 25 for legitimately multi-file tasks), ≤60 per wave —
@@ -128,7 +128,12 @@ executor, in its DOD-SLICE); beyond tolerance or a named file missing → STOP: 
 brief → execute (sub-agent) → verify (YOU run the DoD-slice) → fix → repeat, then ONE simplify pass → re-verify. Max 5
 rounds. The executor's 2nd failure of the SAME DoD line moves the task one tier up as a NEW agent with the attempt log
 ({{sonnet → opus → you | opus → you on ⚠gate waves}}); 3 attempts on the SAME failure without converging → stop and report
-(never degrade tests, never mark done what isn't). The simplify pass consumes no round: a FULL DoD-auto failure after it
+(never degrade tests: a red test is evidence of a defect, so first find out whether the code or the test is wrong and
+fix the logic; forbidden ways to green: `skip`/`only`/`fixme`, a deleted or commented-out test, a removed or loosened
+assertion, an expected value changed to match the output, a snapshot regenerated without a reason, a raised timeout or
+retry, a special case that only serves the test; a test that is itself wrong is a STOP IF, changed only with your
+permission, and its `TEST-CHANGE:` line goes from the RETURN into the audit brief and the commit message; baseline known
+reds never grow; never mark done what isn't). The simplify pass consumes no round: a FULL DoD-auto failure after it
 gets ONE fix round by a NEW executor (`model: opus`, relay file ≤ 40 lines, counted against the 20), a second one reverts to the checkpoint, logged. A `RULE-OF-TWO`
 line naming only files of this SCOPE → amend the briefs and extract in-wave (helper first, consumers after, serialized);
 any file outside → handoff `Reuse:` follow-up. Never improvise. The orchestrator never raises a STOP IF mid-run: it adopts the verifier's minimal fix unless it cites evidence, and logs each override as `override: <reason + evidence>`. {{Wave-specific failure policy: flaky checks, early stop.}}
@@ -180,12 +185,12 @@ executors. Pure orchestrator (`references/orchestrator-rule.md`): only ≤~20-li
 - DELIVERABLE: {{filled in session: the audited deliverable with your decisions}}
 - DESIGN DECISIONS: {{filled in session: settled and not negotiable — the reuse verdict and the helper's home}}
 - DOD-SLICE: {{Census first}} · {{command}} → {{expected}} {{· on an extraction: every rewired consumer's build/test + dup census → 1}}
-- STOP IF: {{a file missing · the census diverges · a consumer contract would change · a test would be degraded · the
+- STOP IF: {{a file missing · the census diverges · a consumer contract would change · a test would be degraded or is itself wrong · the
   deliverable would have to WRITE a duplicate the brief does not name (a sighting → `RULE-OF-TWO` line, continue) · a
   helper home crossing a repo boundary · {{task-specific}}}} — stop and report, never improvise.
 - FORBIDDEN: {{paths outside this task — the named helper and consumers ARE in scope}} · dependency upgrades · secrets ·
   unnamed shared abstractions · hand-written variants of a derivable TS type · edits to `{{docs_dir}}/map/` · comments
-  narrating decisions, rationale, wave/task IDs or execution-doc names (detailed-plan §0)
+  narrating decisions, rationale, changes, wave/task IDs or execution-doc names (detailed-plan §0)
 - {{UI task, Evidence ≠ none: `EVIDENCE: spec qa/evidence/{{Wx}}.json`}}
 - RETURN: diff summary per file · every DOD-SLICE command with output · the `REUSED` line · the `RULE-OF-TWO` line ·
   `MEDIA:` line when it captured · `EVIDENCE-SPEC:` line on UI tasks · open questions. Never a bare "done".
@@ -199,8 +204,12 @@ executors. Pure orchestrator (`references/orchestrator-rule.md`): only ≤~20-li
   types, error handling — never remove or restructure try/catch —, component/type patterns); respect `.prettierignore`.
 - DESIGN DECISIONS: the executor briefs are NOT negotiable; never inline, delete or rename a helper or a pattern-family
   base or member this wave extracted (overrides your redundant-abstraction default).
-- COMMENTS: remove narration, restatements and plan references; KEEP why-comments and public-API docstrings; add none.
-- FORBIDDEN: files outside FILES · behavior, dependency or formatting-only changes · weakening tests · `{{docs_dir}}`.
+- COMMENTS: remove decision and change narration, lines repeated in words and plan references; KEEP comments that
+  describe a function, a variable or a special condition, and public-API docstrings; add none.
+- FORBIDDEN: files outside FILES · behavior, dependency or formatting-only changes · weakening tests
+  (`skip`/`only`/`fixme`, a deleted or commented-out test, a removed or loosened assertion, a changed expected value, a
+  snapshot regenerated without a reason, a raised timeout or retry, a special case that only serves the test; a test
+  that looks wrong is reported, never edited) · `{{docs_dir}}`.
 - RETURN: diff summary per file + what you skipped and why. You do NOT run the DoD and never report a bare "done".
 
 # GUARDRAILS & PHASE CLOSE
@@ -269,7 +278,11 @@ with a `behind:` warning → go on · 1 offline → note it in the handoff, go o
    (its Open line lists the finding ids; its State line names the report). Never read the report whole — pass its path.
 2. Check out `{{branch_name}}` (`git -C {{repo}} switch {{branch_name}} && git pull --ff-only`).
 ONE round per session: fix every open finding once, then hand back to phase b ({{advisory: phase d}}). Never continue
-into a re-gate here, never weaken a test, never close a finding by editing the report.
+into a re-gate here, never weaken a test (no `skip`/`only`/`fixme`, no deleted or commented-out test, no removed or
+loosened assertion, no expected value changed to match the output, no snapshot regenerated without a reason, no raised
+timeout or retry, no special case that only serves the test; a test that is itself wrong is a STOP IF, changed only with
+your permission and reported in a `TEST-CHANGE:` line that you copy into the commit message), never close a finding by
+editing the report.
 AGENT BUDGET: max 20 in this session. {{⚠gate: ONE `adcm-toolkits:executor` + `model: opus`, serial over the findings; ladder
 opus → you | advisory: `adcm-toolkits:executor` (`sonnet`) per disjoint group of findings, ≤4 in parallel, own worktrees;
 ladder sonnet → opus → you}}. No new simplify pass: these are targeted fixes over a simplified diff. No Workflow, no auditor, no verification in this phase: adopt the gate's minimal fix for each finding unless you cite evidence against it (log `override: <reason + evidence>`), and DoD green on round 1 → `Next phase: b`, where verification lives (advisory: `Next phase: d`, its check is the scripted DoD).
@@ -278,9 +291,9 @@ ladder sonnet → opus → you}}. No new simplify pass: these are targeted fixes
 - FILES: the files the findings name, inside phase a's SCOPE ({{explicit allowed paths}}); anything else → STOP IF.
 - SKILLS: {{the wave's Skills to load}}
 - DOD-SLICE: per finding its repro command → now passes · plus the DoD-auto lines below.
-- STOP IF: a fix needs a file outside the allowed paths · a consumer contract would change · a test would be degraded ·
+- STOP IF: a fix needs a file outside the allowed paths · a consumer contract would change · a test would be degraded or is itself wrong ·
   a finding cannot be reproduced (report it, do not guess).
-- FORBIDDEN: editing the gate report · dependency changes · secrets · narrating comments · `{{docs_dir}}`.
+- FORBIDDEN: editing the gate report · dependency changes · secrets · comments narrating decisions, changes or the plan · `{{docs_dir}}`.
 - RETURN: per finding: id · root cause in one line · diff summary · repro before/after · open questions.
 DoD-auto (YOU run it in full after the fixes are integrated):
 - [ ] {{copied from phase a}}

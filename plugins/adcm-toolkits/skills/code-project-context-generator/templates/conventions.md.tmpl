@@ -14,6 +14,15 @@ Load it before writing/modifying code in this project to respect the established
 - Monorepo or single-package?
 - Co-located tests or in a separate folder?
 
+### Component structure
+
+{{COMPONENT_STRUCTURE}}
+
+- Component frontends only; otherwise write "n/a".
+- One folder per component (the component, its test, an index that re-exports it) or loose files?
+- Where does logic outside components live (pure rules, state, API calls, static data, utilities)?
+- Is the convention written down (CONTRIBUTING, lint rules)? Cite it, or write "no written convention".
+
 ---
 
 ## Naming
@@ -58,6 +67,13 @@ Load it before writing/modifying code in this project to respect the established
 - What naming pattern? (`*.test.ts`, `test_*.py`, `*Spec.php`...)
 - Factories, fixtures, mocks — how are they handled?
 - Minimum required coverage?
+
+### Unit test runner
+
+{{UNIT_TEST_RUNNER}}
+
+- Which runner, and the command that runs the unit tests?
+- No unit runner in the repository? Write "none (gap)"; never assume one.
 
 ---
 

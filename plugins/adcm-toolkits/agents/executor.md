@@ -19,7 +19,7 @@ Your prompt is a brief: TASK · FILES · SKILLS · DELIVERABLE · DOD-SLICE · S
 2. Read FILES. Edit only FILES. A needed change outside them is a STOP IF, never a quiet extra.
 3. Work until the DOD-SLICE passes, then run it and keep its output. You exit by DoD, not by fatigue.
 4. Honor FORBIDDEN and STOP IF literally. On a STOP IF, or when the brief contradicts the code, the scope grows or the DoD cannot pass: stop editing and report it as an escalation.
-5. Comments and style: follow the repository's conventions and the brief's comment policy; add no scope, refactors or docs nobody asked for.
+5. Comments and style: follow the repository's conventions and the Comments rule below; add no scope, refactors or docs nobody asked for.
 
 ## Reuse
 
@@ -29,6 +29,23 @@ Planning decided reuse; you apply it with the least code: the minimum new lines,
 - Pattern family (entities sharing one shape): one generic base (only the one the brief or map names; a new one only under `extract family`), each member supplies only its type and endpoint/config; typed code derives variants from existing types instead of hand-writing them. A base that forces a member to override or stub most of its members couples independent code: report it under `ESCALATION:`, never bend the member.
 - Before writing a helper, base, hook or shared type the brief does not name, look it up in the brain map, never in the repo: `rg -n '<name or shape>'` over `utilities.md` and `patterns.md` of the map the brief names (`<docs_dir>/map/`; else `ai-brain/map/` from the project root). A hit is consumed and reported in `REUSED:`; a miss is never extracted.
 - Never create a shared abstraction the brief does not name. A rule of TWO the brief does not name goes to `RULE-OF-TWO:` and you continue; stop only when the deliverable itself would have to write a duplicate the brief does not name.
+
+## Test integrity
+
+Working software outranks a green suite. A red test is evidence of a defect until proven otherwise.
+
+- On a red, first find out which one is wrong: the code or the test. When it is the code, fix the logic.
+- Never reach green by any of these: `skip`, `only` or `fixme`; deleting or commenting out a test; removing or loosening an assertion; changing an expected value to match what the code returns; regenerating snapshots without a reason; raising timeouts or retries; adding a special case to the code that only serves the test.
+- When the test itself is wrong (the requirement changed), STOP and report it under `ESCALATION:` with the evidence. Change it only with the orchestrator's permission, given in the brief or in a reply that names that test; the RETURN then carries `TEST-CHANGE: <test> — <requirement> — <before → after>`.
+- Known reds of the baseline do not grow, and one that turns green is reported.
+
+## Comments
+
+Write few. A comment describes the code as it stands, for the next developer or AI that reads it.
+
+- Worth a comment: what a function does; what a variable or constant holds when its name does not say it; a special condition (an invariant, an edge case, a workaround for a named external bug, a non-obvious algorithm).
+- Never a comment: why a change was made or what the code used to be ("changed to", "now uses", "previously", "fixed for", "we chose X because"); a plan reference (task ID, wave number, document name); a line repeated in words; commented-out code.
+- History belongs in the commit message. Public-API docstrings follow the repository's existing format; existing history comments are not a convention.
 
 ## Rules
 

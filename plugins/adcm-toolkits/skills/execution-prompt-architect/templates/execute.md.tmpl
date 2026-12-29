@@ -11,7 +11,7 @@ of the container's chosen set (project-structure.md rule 9); `execute.md` and
 unknown → the whole value is `_pending — owner sets it_` (no forge) and the final message's "Para ti" lists it.
 -->
 # {{project_name}} — Execution protocol ({{initiative_title}})
-> **Protocol:** adcm-toolkits 0.31.1
+> **Protocol:** adcm-toolkits 0.32.0
 > **Reviewer:** {{reviewer_handle}} ({{forge}}) · **Merge policy:** wait
 
 > **What this is.** The operating manual of the build. It defines HOW the catalog in
@@ -34,7 +34,19 @@ unknown → the whole value is `_pending — owner sets it_` (no forge) and the 
 2. **The loop ends by DoD, not by fatigue.** Each wave defines its **DoD-auto**: a
    list 100% verifiable by command. While it isn't green the loop continues:
    implement → verify → fix. Max 5 rounds; if the SAME failure doesn't converge in
-   **3 attempts** → stop, report, **never degrade tests to pass**. Then ONE simplify
+   **3 attempts** → stop, report, **never degrade tests to pass**: working software
+   outranks a green suite, and a red test is evidence of a defect until proven
+   otherwise. First find out whether the code or the test is wrong; when it is the
+   code, fix the logic. Forbidden ways to green: `skip`, `only` or `fixme`; deleting
+   or commenting out a test; removing or loosening an assertion; changing an expected
+   value to match the output; regenerating snapshots without a reason; raising
+   timeouts or retries; a special case in the code that only serves the test. A test
+   that is itself wrong (the requirement changed) is a STOP IF: the executor reports
+   it with the evidence and changes it only with the orchestrator's permission; its
+   RETURN then carries `TEST-CHANGE: <test> — <requirement> — <before → after>`, the
+   orchestrator copies that line into the audit brief and into the commit message, and
+   the auditor ranks any other weakened test Major at least. Known reds of the baseline
+   never grow, and one that turns green is reported. Then ONE simplify
    pass (§1.11) → re-verify: the FULL DoD-auto runs AGAIN after it, so the green DoD
    is always the DoD of the shipped diff.
 3. **DoD-auto ≠ DoD-human.** Actions only {{owner}} can take (dashboards, DNS,
@@ -63,7 +75,7 @@ unknown → the whole value is `_pending — owner sets it_` (no forge) and the 
    and verify (`adcm-toolkits:auditor`) (quota 10 per phase session; reserved — the
    simplify pass in phase a, the ⚠gate verifier in phase b; audits pass to `sonnet` once
    the rest is spent), and the ⚠gate executor is `adcm-toolkits:executor` + `model: opus`.
-   `sonnet` agents (`adcm-toolkits:executor`; `adcm-toolkits:executor-frontend` on UI and frontend-code waves — when the wave loads design skills OR the task's FILES are frontend app code (components, pages, hooks/composables, client services/stores); cost: the `frontend-design` preload (~3.1k tokens)) implement NO-gate tasks from briefs, ≤4 in
+   `sonnet` agents (`adcm-toolkits:executor`; `adcm-toolkits:executor-frontend` on UI and frontend-code waves — when the wave loads design skills OR the task's FILES are frontend app code (components, pages, hooks/composables, client services/stores); cost: the `frontend-design` and `frontend-engineering` preloads (~4.2k tokens)) implement NO-gate tasks from briefs, ≤4 in
    parallel with disjoint files in their own worktrees (a shared helper is not a
    disjoint file: the task that extracts it closes before its consumers start), and
    never self-approve. ONE packaged `code-simplifier:code-simplifier` pass per wave,
@@ -107,7 +119,7 @@ unknown → the whole value is `_pending — owner sets it_` (no forge) and the 
    FORBIDDEN (paths outside the brief — the named helper and its
    consumers ARE in scope —, dependency changes, no hand-written variant of a type a TS
    utility type derives, no edit to `{{docs_dir}}/map/`, and comments narrating decisions,
-   rationale or plan references, §1.10) ·
+   rationale, changes or plan references, §1.10) ·
    RETURN (diff summary per file · commands + output · what was extracted or consumed
    and which consumers were rewired, as the agent's `REUSED` line · its `RULE-OF-TWO`
    line · open questions)`. Every §7
@@ -134,18 +146,20 @@ unknown → the whole value is `_pending — owner sets it_` (no forge) and the 
    briefs and extracts in-wave (helper first, consumers after, serialized); if any file
    is outside, it goes to the logbook `Reuse:` field as a follow-up candidate and into
    the later-wave manifests at doc-sync (§2b step 3).
-10. **COMMENTS explain the WHY, never the plan.** Allowed: the why of non-obvious
-    logic (an invariant, a workaround for a named external bug, a gotcha, a
-    non-obvious algorithm), public-API docstrings in this repo's existing convention,
-    TODOs pointing at the repo's issue tracker when it has one. Not allowed: restating
-    what the code does, decision or rationale narration ("we chose X because"), change
-    narration ("added in wave 2", "moved from"), plan references (task IDs, wave
-    numbers, execution-doc names) and commented-out code. The reason: decisions already
-    live in `master-plan.md` (§1 with its rejected alternatives, §3, §4, §8), in the
-    `detailed-plan.md` cards and in the `task.md` logbook — a comment repeating them is
-    a second record that rots. One Base DoD line makes the plan-reference half
-    command-verifiable; narration vs why is a judgement call and belongs to the `opus`
-    regression review and to the simplifier, never to a fuzzy grep.
+10. **COMMENTS describe the code as it stands, never its history.** Write few. Allowed:
+    what a function does, what a variable or constant holds when its name does not say
+    it, a special condition (an invariant, an edge case, a workaround for a named
+    external bug, a non-obvious algorithm), public-API docstrings in this repo's existing
+    convention, TODOs pointing at the repo's issue tracker when it has one. Not allowed:
+    repeating a line in words, decision or rationale narration ("we chose X because"),
+    change narration ("changed to", "now uses", "previously", "fixed for", "added in wave
+    2", "moved from"), plan references (task IDs, wave numbers, execution-doc names) and
+    commented-out code. The reason: history lives in git, and decisions already live in
+    `master-plan.md` (§1 with its rejected alternatives, §3, §4, §8), in the
+    `detailed-plan.md` cards and in the `task.md` logbook — a comment repeating them is a
+    second record that rots. One Base DoD line makes the plan-reference half
+    command-verifiable; narration vs description is a judgement call and belongs to the
+    `opus` regression review and to the simplifier, never to a fuzzy grep.
 11. **SIMPLIFY — one pass per wave.** Once the regression findings are fixed, the
     orchestrator makes a checkpoint commit and runs the packaged agent
     `code-simplifier:code-simplifier` with an explicit `model: opus` over the wave's
@@ -238,12 +252,12 @@ inside the ~15, overflow stays in the card.>
 
 # LOOP
 brief → execute (sub-agent) → verify (YOU run the DoD-slice) → fix → repeat, then ONE
-simplify pass → re-verify. Max 5
-rounds; the executor's 2nd failure of the same DoD line escalates the task one tier
-up (sonnet → opus → you) with the attempt log; 3 attempts on the same failure at
-session level → stop and report (don't degrade tests, don't mark done what isn't
-done). The simplify pass consumes no round: a DoD failure after it gets ONE fix round
-to the same simplifier, then a revert to the checkpoint commit.
+simplify pass → re-verify. Max 5 rounds; the executor's 2nd failure of the same DoD line
+escalates the task one tier up (sonnet → opus → you) with the attempt log; 3 attempts on
+the same failure at session level → stop and report (don't degrade tests in any form
+§1.2 forbids, don't mark done what isn't done). The simplify pass consumes no round: a
+DoD failure after it gets ONE fix round to the same simplifier, then a revert to the
+checkpoint commit.
 
 # VISUAL CHECK (MANDATORY if the wave touches UI: .pug/.html/.scss/.css/components)
 grep + build only prove the code is THERE, not that it LOOKS right (they never catch real width,
@@ -289,7 +303,7 @@ Skills to load) · DELIVERABLE ·
 DESIGN DECISIONS (incl. the reuse verdict, *family* as a qualifier) · DOD-SLICE · STOP IF (soft: the deliverable
 would have to WRITE a duplicate (logic or shape) the brief does not name) · FORBIDDEN (the
 helper and its named consumers ARE in scope; no hand-written variant of a type a TS utility
-type derives; no edit to `{{docs_dir}}/map/`; no narrating comments) · RETURN (+ what
+type derives; no edit to `{{docs_dir}}/map/`; no comments narrating decisions, changes or the plan) · RETURN (+ what
 was extracted or consumed and which consumers were rewired — the agent's `REUSED` line —
 and its `RULE-OF-TWO` line) — one block per task, ≤40
 lines, see §1.8>
@@ -339,7 +353,7 @@ Start a clean session in EXECUTION mode — <project> · Wave <Wx> · PHASE c (g
 status-digest → read ONLY the newest handoff (phase b, `Next phase: c`); pass the report PATH to the executors, never
 read it whole. ⚠gate: ONE `executor` + `model: opus`, serial; advisory: `sonnet` executors on disjoint findings. Fix brief
 per round (TASK: findings <ids> · FILES inside phase a's SCOPE · DOD-SLICE: each finding's repro now passes + the DoD-auto
-· STOP IF · FORBIDDEN: editing the report, weakening tests · RETURN: root cause + diff per finding). YOU run the FULL
+· STOP IF · FORBIDDEN: editing the report, weakening tests in any form §1.2 forbids · RETURN: root cause + diff per finding). YOU run the FULL
 DoD-auto, commit, (REBASE line → rebase on `origin/<base>` and re-run the DoD-auto, §5 note) push, pipeline green; no second simplify pass, no Workflow, no auditor, no verification: DoD green on round 1 → `Next phase: b`, where
 verification lives (advisory: `d`). Adopt the gate's minimal fix unless you cite evidence (log `override: <reason + evidence>`). Fix touches UI and handoff `Evidence:` ≠ none → `mr-evidence run --spec qa/evidence/<Wx>.json --mode <answer> --mr <N> --note` (no re-ask). Handoff,
 `brain-lock --brain {{docs_dir}} commit -m "docs(<wx>): handoff c" --push -- handoffs/<Wx>-<nn>-c.md`, PushNotification, PHASE CLOSE.
@@ -668,8 +682,8 @@ review: list an "advisory checklist" here the same way; the reviewer's findings 
 fixed before close but don't change the delivery policy (§3).}}
 Maintainability findings are in scope for BOTH tiers, with the same license as
 indentation hell: leftover duplication (logic the manifest said to extract, or the
-same logic written twice, or the same shape written per entity instead of one generic base) and comment noise (narration of decisions, rationale or plan
-references — §1.10) are legitimate findings, reported and fixed like any other.
+same logic written twice, or the same shape written per entity instead of one generic base) and comment noise (narration of decisions, rationale, changes
+or plan references — §1.10) are legitimate findings, reported and fixed like any other.
 
 ## 7. Phase prompts (instantiated, copy-paste)
 

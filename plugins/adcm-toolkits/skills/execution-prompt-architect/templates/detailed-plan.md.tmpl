@@ -48,15 +48,17 @@ deployments: plan-detallado.md) — one set per container, consistently.
 - **Least code + the map**: the planner reads `{{docs_dir}}/map/utilities.md` and
   `map/patterns.md` before deciding the verdict (names, never copies); what a task creates
   reaches the map through `map-refresh` at the wave's close, never by hand.
-- **Comments explain the WHY, never the plan**: a comment earns its place when it
-  explains non-obvious logic (an invariant, a workaround for a named external bug, a
-  gotcha, a non-obvious algorithm), documents a public API in this repo's existing
-  convention, or is a TODO pointing at the issue tracker. Never restate what the code
-  does, narrate decisions or rationale ("we chose X because"), narrate changes ("added
-  in wave 2", "moved from"), reference the plan (task IDs, wave numbers, execution-doc
-  names) or leave commented-out code. Decisions already live in `master-plan.md`, in
-  these task cards and in the `task.md` logbook; a comment repeating them is a second
-  record that rots.
+- **Comments describe the code as it stands, never its history**: write few. A comment
+  earns its place when it tells the next reader, a developer or an AI, what a function
+  does, what a variable or constant holds when its name does not say it, or a special
+  condition (an invariant, an edge case, a workaround for a named external bug, a
+  non-obvious algorithm); a public API follows this repo's existing docstring convention,
+  and a TODO points at the issue tracker. Never repeat a line in words, narrate decisions
+  or rationale ("we chose X because"), narrate changes ("changed to", "now uses",
+  "previously", "fixed for", "added in wave 2", "moved from"), reference the plan (task
+  IDs, wave numbers, execution-doc names) or leave commented-out code. History lives in
+  git; decisions already live in `master-plan.md`, in these task cards and in the
+  `task.md` logbook, and a comment repeating them is a second record that rots.
 - **Scope manifests**: every task card carries a `Scope manifest` — the structured
   output of the analysis (files + why + impact + reuse + map + census). It DEFINES the task's
   scope — the shared helper and the consumers it names are inside it — and it is the
@@ -77,8 +79,8 @@ deployments: plan-detallado.md) — one set per container, consistently.
     ':!{{docs_dir}}' | grep -E '^[+][^+]' | grep -E '(//|#|/[*]|^[+][[:space:]]*[*]|--|<!--)'
     | grep -E '(T-W[0-9]+-[0-9]+|(^|[^A-Za-z0-9_])W[0-9]+([^A-Za-z0-9_]|$)|master-plan|detailed-plan|timeframe-plan|executive-proposal|execute\.md|task\.md)'
     | wc -l | tr -d ' '` → `0` (BSD and GNU grep; `wc -l` because `grep -c` exits 1 on a
-    clean diff; narration vs why stays a judgement call for the regression review and
-    the simplifier, never for grep)
+    clean diff; narration vs description stays a judgement call for the regression
+    review and the simplifier, never for grep)
   - [ ] No secrets in code, commits or docs
   - [ ] Conventional commit(s), atomic, referencing the task ID
 

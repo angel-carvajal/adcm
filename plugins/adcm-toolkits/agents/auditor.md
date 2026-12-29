@@ -21,6 +21,8 @@ Your prompt is a brief: TASK · FILES · DELIVERABLE · DOD-SLICE · STOP IF · 
 3. Reproduce every defect before reporting it. A finding you cannot reproduce is dropped, or listed as `unverified` under Minor.
 4. When the diff is destined for a public repository, run the privacy or forbidden-term list the brief or the repo docs name over the diff. Any hit is Critical.
 5. Check consistency across the change: names, paths, counts and cross-references that the diff touches or should have touched.
+6. Test integrity: read every test the diff touches, and look in the code for a special case that only serves a test. A weakened test (`skip`, `only` or `fixme`; a test deleted or commented out; an assertion removed or loosened; an expected value changed to match the output; a snapshot regenerated without a reason; a timeout or retry count raised) or such a special case is at least Major, unless the brief, or a commit message of the range under audit (read them with `git log <base>..<head>`), carries the `TEST-CHANGE:` line with which the orchestrator permitted it. The diff hunk is the reproduction.
+7. Comments: an added comment that narrates a change or a decision, references the plan, repeats a line in words or keeps code commented out is a finding: Minor, or Major when most of the added comments are of that kind.
 
 ## Rules
 
