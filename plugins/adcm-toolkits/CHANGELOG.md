@@ -1,5 +1,16 @@
 # Changelog — adcm-toolkits
 
+## 0.33.0 — 2026-12-28
+
+Minor bump: an `engineering` skill with general code principles, preloaded by both executors, and a short rule for how the orchestrator writes to the owner. Nothing changes in a brain or in a prompt already rendered.
+
+- **Added: `engineering` skill.** Eleven principles for writing code from a brief, in any stack: know what done is, never pick silently between two readings, prefer the simpler way; the smallest change, surgical edits, root cause before a fix; pure logic with validation at the boundary, one place per decision, no layer that only forwards; tests that assert behavior, and proof by running the real thing. The brief's decisions and the repository's written conventions win over them. Distilled from four public rule sets and rewritten for non-interactive sub-agents; the skill's README names them.
+- **Changed: both executors preload it.** `executor` preloads `engineering` (3,141 B, about 1.0k tokens); `executor-frontend` preloads `engineering`, `frontend-design` and `frontend-engineering` (15,920 B, about 5.3k tokens, inside the 6k cap on preloaded text).
+- **Added: review side.** `auditor` step 8 reports speculative code, changes the brief did not ask for, a bug fix with no reproduction or test, and tests that assert internals or cannot fail.
+- **Added: messages to the owner.** The orchestrator rule gains a section: lead with the answer or the next action, number the steps, restate the state in one line every turn, stop lists at five, give times as numbers and errors plainly, and end with one concrete next action. The fixed closing lines stay last. Adapted from the public `i-have-adhd` output rules.
+- **Migration from 0.32.0.** Update the plugin and restart. No brain change is needed.
+- **Version constants.** The version markers read 0.33.0; `script-releases.json` regenerated.
+
 ## 0.32.0 — 2026-12-28
 
 Minor bump: a `frontend-engineering` skill with code-structure rules for component frontends, a test-integrity rule in every agent that touches code, and a new comment policy. Nothing changes for a project without a component frontend, except that its agents no longer weaken a test to reach green and write fewer comments.

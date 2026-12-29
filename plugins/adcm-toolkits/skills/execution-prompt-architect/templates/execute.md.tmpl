@@ -11,7 +11,7 @@ of the container's chosen set (project-structure.md rule 9); `execute.md` and
 unknown → the whole value is `_pending — owner sets it_` (no forge) and the final message's "Para ti" lists it.
 -->
 # {{project_name}} — Execution protocol ({{initiative_title}})
-> **Protocol:** adcm-toolkits 0.32.0
+> **Protocol:** adcm-toolkits 0.33.0
 > **Reviewer:** {{reviewer_handle}} ({{forge}}) · **Merge policy:** wait
 
 > **What this is.** The operating manual of the build. It defines HOW the catalog in
@@ -75,7 +75,7 @@ unknown → the whole value is `_pending — owner sets it_` (no forge) and the 
    and verify (`adcm-toolkits:auditor`) (quota 10 per phase session; reserved — the
    simplify pass in phase a, the ⚠gate verifier in phase b; audits pass to `sonnet` once
    the rest is spent), and the ⚠gate executor is `adcm-toolkits:executor` + `model: opus`.
-   `sonnet` agents (`adcm-toolkits:executor`; `adcm-toolkits:executor-frontend` on UI and frontend-code waves — when the wave loads design skills OR the task's FILES are frontend app code (components, pages, hooks/composables, client services/stores); cost: the `frontend-design` and `frontend-engineering` preloads (~4.2k tokens)) implement NO-gate tasks from briefs, ≤4 in
+   `sonnet` agents (`adcm-toolkits:executor`; `adcm-toolkits:executor-frontend` on UI and frontend-code waves — when the wave loads design skills OR the task's FILES are frontend app code (components, pages, hooks/composables, client services/stores); cost: the `engineering`, `frontend-design` and `frontend-engineering` preloads (~5.3k tokens)) implement NO-gate tasks from briefs, ≤4 in
    parallel with disjoint files in their own worktrees (a shared helper is not a
    disjoint file: the task that extracts it closes before its consumers start), and
    never self-approve. ONE packaged `code-simplifier:code-simplifier` pass per wave,
@@ -468,6 +468,10 @@ What the sheet covers:
    never after it: the guard rejects any text after the last link. The block itself is
    the last courier RETURN's `=== LINKS ===` tail pasted verbatim as the LAST lines — no headings,
    no text inside it.
+   Every message to {{owner}} follows the "Messages to the owner" rules of the
+   orchestrator rule: the answer or the next action first, numbered steps, the state in
+   one line, lists of at most five and one concrete next action, which in a close sits
+   right above the fixed closing lines.
    **Format — links must be TAPPABLE on a phone**: each link is a plain Markdown
    bullet `- [emoji Title](url)` — NEVER inside a code fence, inline backticks, or
    4-space indentation ({{owner}} reads closes on a phone, where code-formatted

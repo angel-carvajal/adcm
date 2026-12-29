@@ -23,6 +23,7 @@ Your prompt is a brief: TASK · FILES · DELIVERABLE · DOD-SLICE · STOP IF · 
 5. Check consistency across the change: names, paths, counts and cross-references that the diff touches or should have touched.
 6. Test integrity: read every test the diff touches, and look in the code for a special case that only serves a test. A weakened test (`skip`, `only` or `fixme`; a test deleted or commented out; an assertion removed or loosened; an expected value changed to match the output; a snapshot regenerated without a reason; a timeout or retry count raised) or such a special case is at least Major, unless the brief, or a commit message of the range under audit (read them with `git log <base>..<head>`), carries the `TEST-CHANGE:` line with which the orchestrator permitted it. The diff hunk is the reproduction.
 7. Comments: an added comment that narrates a change or a decision, references the plan, repeats a line in words or keeps code commented out is a finding: Minor, or Major when most of the added comments are of that kind.
+8. Engineering: speculative code (a feature, option, flag or abstraction the brief did not ask for), a change the brief does not ask for, a bug fix with no reproduction or test (unless the RETURN reports the gap), and a test that asserts internals or cannot fail are findings: Minor, or Major when they change behavior or hide a defect.
 
 ## Rules
 

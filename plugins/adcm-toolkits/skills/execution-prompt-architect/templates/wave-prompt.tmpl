@@ -26,10 +26,10 @@ Rules when instantiating:
 - Tiers: executors are `adcm-toolkits:executor` (`sonnet`) on NO-gate waves and `executor` + `model: opus` on
   ⚠gate waves; `adcm-toolkits:executor-frontend` replaces `executor` on UI and frontend-code waves (the wave
   loads design skills OR the task's FILES are frontend app code: components, pages, hooks/composables, client
-  services/stores; cost: the `frontend-design` and `frontend-engineering` preloads (~4.2k tokens)). Auditors
-  are `adcm-toolkits:auditor` with `opus` until the quota of 10 per session (reserved: the simplify pass in a,
-  the verifier in b), then `model: sonnet`. The doc-sync executor and the delivery `adcm-toolkits:courier` are
-  `sonnet` ALWAYS. `model` explicit on every call or an `adcm-toolkits:*` type — a per-call `model` overrides
+  services/stores; cost: the `engineering`, `frontend-design` and `frontend-engineering` preloads
+  (~5.3k tokens)). Auditors are `adcm-toolkits:auditor` with `opus` until the quota of 10 per session
+  (reserved: the simplify pass in a, the verifier in b), then `model: sonnet`. The doc-sync executor and the
+  delivery `adcm-toolkits:courier` are `sonnet` ALWAYS. `model` explicit on every call or an `adcm-toolkits:*` type — a per-call `model` overrides
   the type's default; types fix the TOOL SET, the tier rules still set the model.
 - The Reuse and Map lines in SCOPE are COPIED from the task's card in detailed-plan.md, never derived here; the
   executor brief repeats the comment ban in ONE line (full policy: detailed-plan §0).

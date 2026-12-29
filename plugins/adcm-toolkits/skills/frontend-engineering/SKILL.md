@@ -13,7 +13,7 @@ description: >
 
 # Frontend engineering
 
-Rules for the code of a component frontend. The examples use React and TypeScript; in another component framework keep the rules and use its file names. Visual design belongs to the `frontend-design` skill.
+Rules for the code of a component frontend. The examples use React and TypeScript; in another component framework keep the rules and use its file names. Visual design belongs to the `frontend-design` skill, and general code principles to `engineering`.
 
 **Hard rule: the main session is a pure orchestrator.** Use these rules to write the FILES and the DoD of a brief; `executor-frontend` writes the code.
 

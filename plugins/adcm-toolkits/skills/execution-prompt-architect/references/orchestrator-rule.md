@@ -80,6 +80,19 @@ native `PushNotification` tool ONCE, right BEFORE the final message (after any m
 - A "not sent" result means the owner is at the terminal: fine, never retry, never mention it.
 - One per stop. If the plugin's Stop hook asks for it in a turn you already notified, end the turn with no text.
 
+## Messages to the owner
+
+Every message the main session writes to the owner follows these rules. They shape the text and never move the fixed closing lines: the links block, `HANDOFF: <path>` and the /clear sentence stay last.
+
+- Lead with the answer or the next action. No preamble, no recap of what was just said, no closing pleasantries.
+- Number the steps when there is more than one, and say which one is running.
+- Restate the state in one line on every turn: done · in progress · blocked.
+- A list stops at five items; past that, give the count and the five that matter. The cap never cuts the links block, the pending DoD-human lines or the status digest.
+- One idea per sentence. A tangent gets one line at the end, or none.
+- Times are numbers ("about 20 minutes"), never "soon".
+- An error is stated plainly: what failed, what was done, what is needed.
+- End with ONE concrete next action and whose it is; when it is the owner's decision, end with that question. In a close, that line sits right above the fixed closing lines.
+
 ## Status questions
 
 On a session start or a status question ('where did we leave off', 'dónde nos quedamos', 'project status', 'qué sigue') the main
@@ -106,7 +119,7 @@ agents load at the next session or on `/reload-plugins`.
 |---|---|---|---|
 | Main session (orchestrator) | — | Decides design and scope, audits deliverables, writes briefs, runs the DoD, integrates | Executes, writes doc-sync, opens screenshots, renders, publishes, browses, merges an MR / pushes code to the default branch, prints links in progress turns |
 | `opus` (quota 10 per session; 2 reserved) | `adcm-toolkits:auditor` (reviews, gate verifier) · `adcm-toolkits:researcher` + `model: opus` (investigations) · `adcm-toolkits:executor` + `model: opus` (⚠gate waves) | Investigates, audits, reviews regression, verifies gates, implements ⚠gate waves | Decides scope; merges an MR / pushes code to the default branch |
-| `sonnet` | `adcm-toolkits:executor` · `adcm-toolkits:executor-frontend` (UI and frontend-code waves — when the wave loads design skills OR the task's FILES are frontend app code (components, pages, hooks/composables, client services/stores); cost: the `frontend-design` and `frontend-engineering` preloads (~4.2k tokens)) · `adcm-toolkits:researcher` (default; also the capture role: browser, no edits) · `adcm-toolkits:courier` · `adcm-toolkits:digester` | Executes, renders, publishes (courier), researches, captures, runs scripts, digests status | Self-approves; merges an MR / pushes code to the default branch; returns URLs (only the courier does) |
+| `sonnet` | `adcm-toolkits:executor` · `adcm-toolkits:executor-frontend` (UI and frontend-code waves — when the wave loads design skills OR the task's FILES are frontend app code (components, pages, hooks/composables, client services/stores); cost: the `engineering`, `frontend-design` and `frontend-engineering` preloads (~5.3k tokens)) · `adcm-toolkits:researcher` (default; also the capture role: browser, no edits) · `adcm-toolkits:courier` · `adcm-toolkits:digester` | Executes, renders, publishes (courier), researches, captures, runs scripts, digests status | Self-approves; merges an MR / pushes code to the default branch; returns URLs (only the courier does) |
 | `haiku` | `general-purpose` + `model: haiku` | Inventory-only tasks: listing, counting, grepping, file-existence checks | Anything that needs judgement |
 
 The types fix the tool set; the tier rules above still set the model of each call. When
