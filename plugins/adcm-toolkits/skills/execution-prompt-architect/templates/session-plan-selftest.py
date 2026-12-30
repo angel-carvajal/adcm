@@ -1940,6 +1940,7 @@ def t_planner_prompt_is_deterministic_and_shaped(env):
     need('session-workspace --brain %s --session acme-planner --refresh' % brain in o1 and 'status-digest --brain' in o1
          and '--publish' in o1 and 'NEW follow-up wave' in o1, 'the named commands and rules')
     need('--root' not in o1 and '--module' not in o1 and 'Every command below' not in o1 and 'qa/plan-audit.md' in o1, 'commands take --brain only; PATHS names the seal')
+    need('courier-preflight %s --block-only --account auto --only prompts.html' % brain in o1, 'the prompts line')
     shutil.rmtree(env.root)
     os.makedirs(env.root)
     c3, _, e3 = env.run(make(env.root), '--planner-prompt')
@@ -1957,6 +1958,7 @@ def t_planner_prompt_of_a_module_brain_carries_the_module(env):
     need(code == 0, 'module planner prompt: %d %s' % (code, err))
     cmds = re.findall(r'(?:session-workspace|status-digest|session-plan|plan-audit) --brain \S+[^`\n]*', out)
     need(len(cmds) >= 5 and all('--module mod-a' in c for c in cmds), 'every command carries --module: %r' % cmds)
+    need('--only mod-a/prompts.html' in out, 'the module prompts page')
 
 
 PLANNER_SESSIONS = SESSIONS[:2] + [('acme-docs', 'Docs lane', 'acme-api', 'own', 'acme-docs'), PLANNER_ROW]

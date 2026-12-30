@@ -2,7 +2,7 @@
 """renovate_check.py - what does an existing brain lack against the current execution protocol?
 
 Reads <brain>/execute.md, task.md, artifacts.json, scripts/ and map/ and reports, block by block, whether the
-brain carries the current protocol (adcm-toolkits 0.33.0) or what a renovation has to add. Read-only,
+brain carries the current protocol (adcm-toolkits 0.34.0) or what a renovation has to add. Read-only,
 stdlib only, Python >= 3.8, deterministic (no clock, stable ordering, UTF-8 stdout). The only write is
 --copy-scripts; execute.md, task.md, the registry and any memory/CLAUDE.md note are corrected by an executor
 from this report, never by this script.
@@ -57,7 +57,8 @@ Blocks (ok | missing | partial | outdated | needed | n/a)
              `One clean session per phase` (phase-sessions), `HANDOFF: <path>` (handoff-token),
              `docsync-apply --check` (docsync-check), `plan-audit --check` (plan-audit-check),
              `**Main thread:**` (main-thread); since 0.25.0 `previous wave of its own session` (session-rule) and
-             `brain-lock commit` (brain-lock); since 0.31.1 `Session names are lowercase` (lowercase-lanes); the retired
+             `brain-lock commit` (brain-lock); since 0.31.1 `Session names are lowercase` (lowercase-lanes);
+             since 0.34.0 `The prompts line closes every session end` (prompts-line); the retired
              automatic-merge policy text inside section 3 or the section 7 prompt of a pending wave (not a ✅ one) is
              named in `lacks` (`auto-` followed by `merge`). A Reviewer
              value that is still the placeholder adds `· review: reviewer pending → owner sets @handle`
@@ -99,7 +100,7 @@ import shutil
 import sys
 import unicodedata
 
-__version__ = "0.33.0"
+__version__ = "0.34.0"
 TARGET = __version__
 
 SCRIPTS = ("status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl",
@@ -122,7 +123,8 @@ FLAGS = (("digest_line", "digest-line"), ("last_log_s4", "last-log-s4"), ("next_
          ("spend_report", "spend-report"), ("launch_line", "launch-line"), ("evidence_ask", "evidence-ask"),
          ("session_rule", "session-rule"), ("brain_lock", "brain-lock"),
          ("brain_sync", "brain-sync"), ("claim_step", "claim-step"), ("handoff_commit", "handoff-commit"),
-         ("stamp_step", "stamp-step"), ("lowercase_lanes", "lowercase-lanes"))
+         ("stamp_step", "stamp-step"), ("lowercase_lanes", "lowercase-lanes"),
+         ("prompts_line", "prompts-line"))
 PHASE_LITERALS = (("phase_sessions", "One clean session per phase"), ("handoff_token", "HANDOFF: <path>"),
                   ("docsync_check", "docsync-apply --check"), ("plan_audit_check", "plan-audit --check"),
                   ("main_thread", "**Main thread:**"), ("spend_report", "spend-report --phase"),
@@ -130,7 +132,8 @@ PHASE_LITERALS = (("phase_sessions", "One clean session per phase"), ("handoff_t
                   ("session_rule", "previous wave of its own session"), ("brain_lock", "brain-lock commit"),
                   ("brain_sync", "BRAIN SYNC first"), ("claim_step", "--claim"),
                   ("handoff_commit", 'handoff a" --push'), ("stamp_step", "--stamp"),  # the 0.28.0 blocks
-                  ("lowercase_lanes", "Session names are lowercase"))  # 0.31.1
+                  ("lowercase_lanes", "Session names are lowercase"),  # 0.31.1
+                  ("prompts_line", "The prompts line closes every session end"))  # 0.34.0
 RETIRED = "auto" + "-merge"  # the pre-0.16 policy text, built from parts so grepping for it finds only stale docs
 RETIRED_RX = re.compile(RETIRED.replace("-", "-?"), re.I)
 DOCS_ES = ("propuesta-ejecutiva.md", "plan-maestro.md", "plan-detallado.md")

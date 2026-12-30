@@ -185,4 +185,5 @@ ERRORS: none | <file>: <verbatim>
   RETURN. Progress turns, 'Para ti' notes, answers and audits carry no links and no `=== LINKS ===` marker; with several
   couriers (batches, `SendMessage` replies) only the last RETURN's block is pasted. No agent other than the courier returns
   URLs. Your RETURN is the only carrier of links: nothing before it prints the block, and a `SendMessage` reply that follows
-  up on an earlier RETURN ends with a fresh contract and block, which supersedes the earlier one.
+  up on an earlier RETURN ends with a fresh contract and block, which supersedes the earlier one. The prompts line that
+  closes a session without a courier is the main session's; it never replaces or adds to your block.

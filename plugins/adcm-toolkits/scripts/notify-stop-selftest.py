@@ -105,6 +105,11 @@ def cases(now):
     add("long_turn_fires", lambda: fires(*run(turn(400, now), now), "Claude finished in proj", "ran 7 min",
                                          'status "proactive"', "select:PushNotification"))
     add("question_needs_you", lambda: fires(*run(turn(400, now), now, last="Which one do you want?"), "Claude needs you in proj"))
+    add("prompts_line_keeps_nudge", lambda: fires(*run(turn(400, now), now, last=(
+        "Phase a done.\n\nHANDOFF: docs/handoffs/W1-01-a.md\nRun /clear.\n- [Prompts](https://example.test/artifact/2)")),
+        "Claude finished in proj", "select:PushNotification"))
+    add("question_above_prompts_line_needs_you", lambda: fires(*run(turn(400, now), now, last=(
+        "Which one do you want?\n\n- [Prompts](https://example.test/artifact/2)")), "Claude needs you in proj"))
     add("push_this_turn_silent", lambda: silent(*run(turn(400, now, ppl(100)), now)))
     add("push_before_last_prompt_fires", lambda: fires(
         *run([human(900, now), ppl(800), human(400, now), assistant(399, now)], now), "Claude finished"))

@@ -207,7 +207,8 @@ conflicting or pipeline-less (`nopipeline(!n)`) MR · no secrets in diffs, MR bo
   conflicting or pipeline-less MR (`STATUS: ok(!a,!b)`). `STATUS: unparsed` (exit 2) means glab is missing, unauthenticated or cannot
   resolve the host (an SSH-alias remote may need `GITLAB_HOST` or `-R`): a `Para ti` line.
 - The PNGs of changed routes (`diff-<slug>.png` and the after shots) go out with `SendUserFile`: sub-agents cannot (they also go to the MR when the evidence question said yes). After them, only on verdict `ship` (a `fix-first` stop already notified in §6), one `PushNotification` (`Claude finished in <folder>`; same status, load and skip rules as §6), then the final message.
-- The final message names MRs by iid (no links block: no artifacts) and carries the `Para ti` lines:
+- The final message names MRs by iid (no links block: no artifacts), carries the `Para ti` lines below and ends, also on a `fix-first` or ⛔ stop, with the prompts line of the project's brain as its LAST line:
+  `courier-preflight <docs_dir> --block-only --account auto --only prompts.html`, pasted as printed; no brain or no link → `Prompts page: not published yet`. The `Para ti` lines:
   - merge order `MR !a → !b → !c`: each merge retargets the next MR and clears its head pipeline, so the Reviewer re-runs it;
   - the never-auto decisions and the runtime decision (EOL date, candidate LTS lines);
   - pending majors and suggested `hold-major` rows;

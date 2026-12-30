@@ -1,7 +1,7 @@
 {
   "name": "adcm-toolkits",
-  "description": "Public ADCM toolkits for Claude Code: planning and execution prompts, code and business context generators, council, design direction, dependency renovation and delivery.",
-  "version": "0.33.0",
+  "description": "Public ADCM toolkits for Claude Code: planning and execution prompts, code and business context generators, council, design direction, dependency renovation, delivery, code principles, frontend code-structure rules and merge request review.",
+  "version": "0.34.0",
   "author": {
     "name": "Angel Carvajal"
   }

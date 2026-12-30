@@ -1,5 +1,20 @@
 # Changelog — adcm-toolkits
 
+## 0.34.0 — 2026-12-30
+
+Minor bump: an `mr-reviewer` skill that reviews one merge request or pull request on request, and every session end closes with the link to the prompts page. The review is new and opt-in; the prompts line reaches an existing brain through a renovation and the refreshed `artifact-guard` hook.
+
+- **Added: `mr-reviewer` skill.** It reviews one GitLab merge request or GitHub pull request when asked: a script fetches it into a pack, an Opus agent reads the code, the intent, the evidence and the repository's rules, and on risky changes a second agent tries to refute the findings. The review is static, it never merges, and it publishes comments or approves only on the owner's answer.
+- **Added: `reviewer` agent.** Opus, with Read, Grep, Glob, Bash and Write (for its findings file inside the pack); it never publishes, approves or runs the change.
+- **Added: `mr-review` launcher.** `fetch`, `findings`, `verdicts`, `report`, `post` and `approve`; `post` and `approve` change the forge only with `--write`.
+- **Changed: the prompts line closes every session end.** A session that ends without a courier links block (phases a, b and c, a phase d or e without a courier, a ⛔ stop or partial, the hotfix, planner and `dependency-renovate` sessions, a status answer) has the link to the prompts page as its last line, or `Prompts page: not published yet`. The templates, the phase, hotfix and planner prompts and the orchestrator rule say so.
+- **Changed: the `artifact-guard` Stop hook checks it.** An end with a `HANDOFF: <file>.md` line, and a status answer, must carry the prompts link; closes of phases a, b and c need no courier, even when `task.md` changed.
+- **Changed: the status answer.** `status-digest` prints a `PROMPTS <url>` line, and the answer takes two calls (`--mrs`, then `--prompt`) with the launch line and the next prompt in code fences, ready to copy.
+- **Changed: `notify-stop` ignores a lone prompts line.** It is neither a links block nor the end of the question above it.
+- **Renovate.** `renovate-check` has a new EXECUTE flag, `prompts-line` (the literal `The prompts line closes every session end`): a brain without it reads as needed. The §7 prompts are not touched.
+- **Migration from 0.33.0.** Update the plugin and restart. Copy the new `artifact-guard.py` over the installed hook and renovate each brain; the commands are in the plugin README.
+- **Version constants.** The version markers read 0.34.0; `script-releases.json` regenerated.
+
 ## 0.33.0 — 2026-12-28
 
 Minor bump: an `engineering` skill with general code principles, preloaded by both executors, and a short rule for how the orchestrator writes to the owner. Nothing changes in a brain or in a prompt already rendered.

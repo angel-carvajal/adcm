@@ -8,6 +8,7 @@ import time
 from datetime import datetime, timezone
 
 LINK_LINE = re.compile(r"^\s*(?:[-*•]\s*)?\[[^\]]+\]\(\S+\)\s*$")
+PROMPTS_TAIL = re.compile(r"^\s*(?:(?:[-*•]\s*)?\[[^\]]*prompt[^\]]*\]\(\S+\)|Prompts page: not published yet)\s*$", re.I)
 CTRL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 CLOUD = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
 DONE = {"completed", "done", "failed", "killed", "stopped", "cancelled", "canceled"}
@@ -86,8 +87,12 @@ def main():
     base = os.environ.get("CLAUDE_PROJECT_DIR") or data.get("cwd") or ""
     folder = CTRL.sub("", os.path.basename(base.rstrip("/\\")))[:60]
     final = str(data.get("last_assistant_message") or "").strip()
-    text = f"Claude needs you in {folder}" if final.endswith("?") else f"Claude finished in {folder}"
     lines = [l for l in final.split("\n") if l.strip()]
+    # A lone prompts line closes every session end: it is neither a links block nor the end of the question above it.
+    if lines and PROMPTS_TAIL.match(lines[-1]) and not (len(lines) > 1 and LINK_LINE.match(lines[-2])):
+        lines.pop()
+    asks = bool(lines) and lines[-1].rstrip().endswith("?")
+    text = f"Claude needs you in {folder}" if asks else f"Claude finished in {folder}"
     if lines and LINK_LINE.match(lines[-1]):
         out = {"terminalSequence": f"\u001b]9;{text}\u0007"}
     else:

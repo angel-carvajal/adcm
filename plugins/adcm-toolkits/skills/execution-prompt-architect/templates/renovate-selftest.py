@@ -35,7 +35,7 @@ import sys
 import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RELEASE = "0.33.0"  # what plugin.json, the template Protocol line and __version__ must all say
+RELEASE = "0.34.0"  # what plugin.json, the template Protocol line and __version__ must all say
 VERSION = RELEASE  # the checker's own __version__ (read in main) drives the fixtures
 FILES = ("status_digest.py", "status-brief.md", "plans-regen.py", "plans-html.tmpl",
          "prompts-regen.py", "prompts-html.tmpl", "courier_preflight.py", "plan_audit.py", "docsync_apply.py",
@@ -80,7 +80,8 @@ PHASE_LINES = {"phases": "One clean session per phase: a phase never continues i
                "claim_step": "CLAIM before any work: `session-plan --brain docs --claim W1 --plan <fp>`.",
                "handoff_commit": "Close: `brain-lock --brain docs commit -m \"docs(w1): handoff a\" --push -- handoffs/W1-01-a.md`.",
                "stamp_step": "Doc-sync B: `session-plan --brain docs --stamp`.",
-               "lowercase": "Session names are lowercase, and so are their folders."}
+               "lowercase": "Session names are lowercase, and so are their folders.",
+               "prompts_line": "The prompts line closes every session end: the LAST line links the prompts page."}
 LINKS_ONCE = "The courier's links block is pasted exactly once per delivery close, as the last lines of the final message."
 GUARD_TPL = "# fake template artifact-guard.py (selftest v1)\n"
 MERGE_GUARD = "# merge-guard hook (selftest)\n"
@@ -322,7 +323,7 @@ EXEC_DEFAULTS = dict(protocol=VERSION, types=TYPES, digest=True, last_log="s4", 
                      phases=True, handoff=True, docsync=True, planaudit=True, mainthread=True, spend=True, launch=True, evidence=True,
                      session_rule=True, brain_lock=True,
                      brain_sync=True, claim_step=True, handoff_commit=True, stamp_step=True,
-                     lowercase=True)
+                     lowercase=True, prompts_line=True)
 
 
 def exec_doc(waves, **o):
@@ -460,7 +461,7 @@ LEGACY_FLAGS = dict(protocol=None, types=(), digest=False, last_log=None, nxt=No
                     reviewer=False, merge_rule=False, links_once=False, map_step=False, notify=False,
                     phases=False, handoff=False, docsync=False, planaudit=False, mainthread=False, spend=False, launch=False, evidence=False,
                     session_rule=False, brain_lock=False,
-                    brain_sync=False, claim_step=False, handoff_commit=False, stamp_step=False, lowercase=False)
+                    brain_sync=False, claim_step=False, handoff_commit=False, stamp_step=False, lowercase=False, prompts_line=False)
 
 
 def legacy_08(ctx, name, under="", scripts="none"):
@@ -503,7 +504,7 @@ MARKERS_ON = {"digest_line": True, "last_log_s4": True, "next_label": True, "blo
               "spend_report": True, "launch_line": True, "evidence_ask": True,
               "session_rule": True, "brain_lock": True,
               "brain_sync": True, "claim_step": True, "handoff_commit": True, "stamp_step": True,
-              "lowercase_lanes": True}
+              "lowercase_lanes": True, "prompts_line": True}
 
 
 def markers_check(t, d, **want):
@@ -628,7 +629,7 @@ def case_legacy_011(ctx, t):
                       docsync_check=False, plan_audit_check=False, main_thread=False,
                       spend_report=False, launch_line=False, evidence_ask=False,
                       session_rule=False, brain_lock=False,
-                      brain_sync=False, claim_step=False, handoff_commit=False, stamp_step=False, lowercase_lanes=False)
+                      brain_sync=False, claim_step=False, handoff_commit=False, stamp_step=False, lowercase_lanes=False, prompts_line=False)
         t.eq(d.get("needed"), ["execute"], "needed")
 
 
@@ -759,13 +760,13 @@ def case_phase_markers(ctx, t):
              "spend_report": "spend-report", "launch_line": "launch-line", "evidence_ask": "evidence-ask",
              "session_rule": "session-rule", "brain_lock": "brain-lock",
              "brain_sync": "brain-sync", "claim_step": "claim-step", "handoff_commit": "handoff-commit",
-             "stamp_step": "stamp-step", "lowercase_lanes": "lowercase-lanes"}
+             "stamp_step": "stamp-step", "lowercase_lanes": "lowercase-lanes", "prompts_line": "prompts-line"}
     option = {"phase_sessions": "phases", "handoff_token": "handoff", "docsync_check": "docsync",
               "plan_audit_check": "planaudit", "main_thread": "mainthread",
               "spend_report": "spend", "launch_line": "launch", "evidence_ask": "evidence",
               "session_rule": "session_rule", "brain_lock": "brain_lock",
               "brain_sync": "brain_sync", "claim_step": "claim_step", "handoff_commit": "handoff_commit",
-              "stamp_step": "stamp_step", "lowercase_lanes": "lowercase"}
+              "stamp_step": "stamp_step", "lowercase_lanes": "lowercase", "prompts_line": "prompts_line"}
     for key, name in names.items():
         t.tag = f"({key} off) "
         d = both(ctx, t, fresh(ctx, "p-" + key, W3, ex={option[key]: False}), rc=1)

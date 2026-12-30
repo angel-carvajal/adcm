@@ -11,7 +11,7 @@ of the container's chosen set (project-structure.md rule 9); `execute.md` and
 unknown → the whole value is `_pending — owner sets it_` (no forge) and the final message's "Para ti" lists it.
 -->
 # {{project_name}} — Execution protocol ({{initiative_title}})
-> **Protocol:** adcm-toolkits 0.33.0
+> **Protocol:** adcm-toolkits 0.34.0
 > **Reviewer:** {{reviewer_handle}} ({{forge}}) · **Merge policy:** wait
 
 > **What this is.** The operating manual of the build. It defines HOW the catalog in
@@ -203,6 +203,7 @@ and edits over 20 lines, force the handoff at the 2nd compaction and lock the se
 call: you brief, launch, read RETURNs, run the DoD and decide; sub-agents read, edit, render, judge and publish.
 Auto-accept edits, never plan mode: the plan IS this prompt (# SCOPE); the only re-planning trigger is a diverging census.
 BRAIN SYNC first: `brain-lock --brain {{docs_dir}} sync` (exit 0, also with a `behind:` warning → go on · 1 offline → note it, go on · 3 → ⛔ stop, report its files · 75 lock timeout → retry once; in a brain with no remote the sync and the claim commit locally and exit 0).
+PROMPTS LINE (every end of this session: done, partial, fail or a ⛔ stop): the very LAST line of the final message is the link `courier-preflight {{docs_dir}} --block-only --account auto --only prompts.html` prints (§2b), below the HANDOFF and /clear lines when there are any; no link → `Prompts page: not published yet`.
 0. `plan-audit --brain {{docs_dir}} --check --wave <Wx>` (the `plan-audit --check` seal gate) must exit 0; otherwise ⛔ stop
    before any code (handoff `Result: fail`).
 0b. SESSION line (2nd line of this prompt; none → skip): `pwd` outside that session's workspace → ⛔ STOP and report; the line's `cwd`
@@ -319,9 +320,10 @@ ARE in scope when the manifest lists them. No secrets in code/commits. When the 
 green AFTER it: REBASE line → rebase on `origin/<base>` again and re-run the DoD-auto (§5 note); push, open the MR (pipeline green; UI + Evidence ≠ none: `## Evidencia` filled by `mr-evidence run`), leave it unassigned (phase d assigns it) and never merge it (§3).
 Write the handoff `{{docs_dir}}/handoffs/<Wx>-<nn>-a.md` (§4; `Next phase: b`, or `d` on a NO-gate plain wave), commit and push it
 (`brain-lock --brain {{docs_dir}} commit -m "docs(<wx>): handoff a" --push -- handoffs/<Wx>-<nn>-a.md`), send
-the unsent media by path, one `PushNotification` (§2b step 5), then end with the PHASE CLOSE lines:
+the unsent media by path, one `PushNotification` (§2b step 5), then end with the PHASE CLOSE lines (no courier; the prompts line closes):
 HANDOFF: <path>
 Run /clear and paste the §7 prompt `<Wx> · b` (or `status-digest --brain {{docs_dir}} --prompt <Wx>`).
+<PROMPTS LINE>
 ```
 
 **Phase b — gate** (⚠gate and advisory waves)
@@ -332,6 +334,7 @@ LAUNCH: /model opus · /effort high
 Start a clean session in EXECUTION mode — <project> · Wave <Wx> · PHASE b (gate)
 <MAIN-THREAD GUARD note, the same 3 lines as phase a>
 <BRAIN SYNC line, the same as phase a>
+<PROMPTS LINE paragraph, the same as phase a>
 status-digest → read ONLY the newest handoff of the wave (`Next phase: b`). Never read the diff or the plan yourself.
 Launch the reserved `adcm-toolkits:auditor` (`model: opus`; advisory: `sonnet` once the quota is spent) that never saw
 the implementation, with only the diff + the DoD-auto + the wave's §6 checklist (inlined) and `REPORT PATH:
@@ -339,7 +342,7 @@ the implementation, with only the diff + the DoD-auto + the wave's §6 checklist
 layout wins). Save
 its `REPORT:` verbatim. PASS → `Next phase: d` (a PASS skips c) · FAIL → `Next phase: c`. Handoff, then
 `brain-lock --brain {{docs_dir}} commit -m "docs(<wx>): gate + handoff b" --push -- qa/gate-<wave>.md handoffs/<Wx>-<nn>-b.md`
-(the real report path), PushNotification, then the PHASE CLOSE lines (`HANDOFF: <path>` + the /clear sentence).
+(the real report path), PushNotification, then the PHASE CLOSE lines (`HANDOFF: <path>` + the /clear sentence); no courier; the prompts line closes: LAST the PROMPTS LINE.
 ```
 
 **Phase c — gate fixes** (one round per session, then back to b; advisory: then d)
@@ -350,13 +353,14 @@ LAUNCH: /model fable · /effort high
 Start a clean session in EXECUTION mode — <project> · Wave <Wx> · PHASE c (gate fixes)
 <MAIN-THREAD GUARD note, the same 3 lines as phase a>
 <BRAIN SYNC line, the same as phase a>
+<PROMPTS LINE paragraph, the same as phase a>
 status-digest → read ONLY the newest handoff (phase b, `Next phase: c`); pass the report PATH to the executors, never
 read it whole. ⚠gate: ONE `executor` + `model: opus`, serial; advisory: `sonnet` executors on disjoint findings. Fix brief
 per round (TASK: findings <ids> · FILES inside phase a's SCOPE · DOD-SLICE: each finding's repro now passes + the DoD-auto
 · STOP IF · FORBIDDEN: editing the report, weakening tests in any form §1.2 forbids · RETURN: root cause + diff per finding). YOU run the FULL
 DoD-auto, commit, (REBASE line → rebase on `origin/<base>` and re-run the DoD-auto, §5 note) push, pipeline green; no second simplify pass, no Workflow, no auditor, no verification: DoD green on round 1 → `Next phase: b`, where
 verification lives (advisory: `d`). Adopt the gate's minimal fix unless you cite evidence (log `override: <reason + evidence>`). Fix touches UI and handoff `Evidence:` ≠ none → `mr-evidence run --spec qa/evidence/<Wx>.json --mode <answer> --mr <N> --note` (no re-ask). Handoff,
-`brain-lock --brain {{docs_dir}} commit -m "docs(<wx>): handoff c" --push -- handoffs/<Wx>-<nn>-c.md`, PushNotification, PHASE CLOSE.
+`brain-lock --brain {{docs_dir}} commit -m "docs(<wx>): handoff c" --push -- handoffs/<Wx>-<nn>-c.md`, PushNotification, PHASE CLOSE lines; no courier; the prompts line closes: LAST the PROMPTS LINE.
 ```
 
 **Phase d — doc-sync + courier close**
@@ -367,12 +371,13 @@ LAUNCH: /model opus · /effort high
 Start a clean session in EXECUTION mode — <project> · Wave <Wx> · PHASE d (doc-sync + courier close)
 <MAIN-THREAD GUARD note, the same 3 lines as phase a>
 <BRAIN SYNC line, the same as phase a>
+<PROMPTS LINE paragraph, the same as phase a>
 status-digest → read ONLY the newest handoff (`Next phase: d`). Assign the MR to the Reviewer, never merge it; never re-ask evidence (handoff `Evidence:`).
 Doc-sync phase A by ONE `sonnet` executor from `{{docs_dir}}/scripts/docsync-brief.md` (§2b){{; a sibling `sonnet`
 skill-sync executor for the context-skill delta}} → write this phase's handoff BEFORE doc-sync B and copy the stamped
 `**Main thread:**` lines of the wave's handoffs into the MAINTHREAD marker → doc-sync phase B by SendMessage (exempt from the 5-minute rule; hash +
 `DIGEST: ok`) → ONE courier per batch (§2b step 7) → media by path → PushNotification → final message: narrative, `Para
-ti` (MR !N → review and merge), the PHASE CLOSE lines, and LAST the links block of the last courier RETURN (§2b step 5).
+ti` (MR !N → review and merge), the PHASE CLOSE lines, and LAST the links block of the last courier RETURN (the courier's block closes, §2b step 5); a stop before it → LAST the PROMPTS LINE.
 ```
 
 **Phase e — production close / merge close** (EVERY wave; d always ends with `Next phase: e`)
@@ -383,13 +388,14 @@ LAUNCH: /model opus · /effort high
 Start a clean session in EXECUTION mode — <project> · Wave <Wx> · PHASE e (production close | merge close)
 <MAIN-THREAD GUARD note, the same 3 lines as phase a>
 <BRAIN SYNC line, the same as phase a>
+<PROMPTS LINE paragraph, the same as phase a>
 status-digest → read ONLY the newest handoff (phase d, `Next phase: e`). PRECONDITION: the human merged the MR (and it is
 deployed, when the wave ships), else stop. Deploying wave: doc-sync phase A (target `✅ in prod <date>`, markers SMOKE ·
 POSTPROD · MAINTHREAD) in parallel with a `sonnet` smoke agent{{ and, on ⚠gate waves, an `opus` post-prod auditor
 (`qa/gate-<wave>-postprod.md`, wave id in lowercase, saved verbatim)}} → handoff (`Next phase: none`) → doc-sync phase B
 with the marker values → courier → media → PushNotification → final message with the PHASE CLOSE lines and LAST the links
-block. Merge close (no deploy): verify the merge → handoff → the doc-sync executor flips the wave ✅ (A and B in ONE
-message: MAINTHREAD is its only marker) → courier only if a registered page changed → close with `Next phase: none`.
+block (the courier's block closes). Merge close (no deploy): verify the merge → handoff → the doc-sync executor flips the wave ✅ (A and B in ONE
+message: MAINTHREAD is its only marker) → courier only if a registered page changed (none ran → LAST the PROMPTS LINE) → close with `Next phase: none`.
 ```
 
 ## 2b. Doc-sync at close (mandatory — "append the logbook" means ALL of this)
@@ -544,6 +550,8 @@ What the sheet covers:
 
 The links block appears exactly once per delivery close — in the orchestrator's final message, after the last courier RETURN. Progress turns, 'Para ti' notes, answers and audits carry no links and no `=== LINKS ===` marker; with several couriers (batches, `SendMessage` replies) only the last RETURN's block is pasted. No agent other than the courier returns URLs.
 
+**The prompts line closes every session end.** A session that ends without a courier links block (phases a, b and c, a phase e without a courier, any ⛔ stop or partial, the hotfix and planner sessions, the answer to a status question) puts the link to the prompts page as the LAST line of its final message, after `HANDOFF: <path>` and the /clear sentence: the line that `courier-preflight {{docs_dir}} --block-only --account auto --only prompts.html` prints. It is an addition, not a second links block. Phases a, b and c: no courier; the prompts line closes (also when task.md changed). Phases d and e: the courier's block closes. No link printed → `Prompts page: not published yet`. A courier block that lacks the prompts page gets the line right under its last link. The `artifact-guard` Stop hook checks two shapes of it: an end with a `HANDOFF: <file>.md` line, and a status answer.
+
 Merge nuance (every wave, ⚠gate or not): phase d leaves the wave ⛔ "verified, pending merge by the Reviewer", never ✅.
 Phase e flips it ✅ after the human merge (and the deploy, when the wave ships) — every wave has its own e, so a wave's
 done state never waits for the next wave (the digest would show that wave as not ready).
@@ -599,7 +607,7 @@ doc-sync B commits the d and e handoffs. Every phase prompt starts with `brain-l
 **Phase close.** Every phase close runs `spend-report --phase <letter>` (no plugin: `python3 {{docs_dir}}/scripts/spend_report.py --phase <letter>`) and copies its line 1 (after `Spend: `) into the handoff's `Spend:` label. Side tasks that surface mid-phase (a memory-index warning, a stray cleanup) are queued in the handoff Notes and done at the close, never mid-run. The last lines of every phase session are the exact token `HANDOFF: <path>` and one sentence telling
 {{owner}} to run /clear and paste the §7 prompt `<Wave> · <next>` (or to run `status-digest --brain {{docs_dir}} --prompt <Wave>`; phase e names the next wave of the session).
 In phases d and e the links block of the last courier RETURN still closes the message, right after those two lines (§2b
-step 5: the `artifact-guard` Stop hook rejects text after the last link).
+step 5: the `artifact-guard` Stop hook rejects text after the last link). Every other end closes with the prompts line (§2b).
 
 **Checkpoint / resume.** Same-phase rule, for every phase: a phase that cannot finish hands off to itself. If a session
 dies or is gated mid-phase (STOP IF, the 2nd compaction, a plan-audit decision the owner has not made yet), the main

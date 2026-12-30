@@ -78,7 +78,7 @@ the brief format, the tiers, messages to the owner and the escape hatch — live
 | **Capture** | `adcm-toolkits:researcher` (`sonnet`; browser, no edits), on UI waves only; 1 of the 20, 0 Opus quota | The visual check: renders the touched pages in headless Chrome (≥1280 and 375), RETURNS PNG paths + findings. | Edit code, docs or HTML. Judge or approve the result. |
 
 Courier and Capture notes: the orchestrator never reads live artifacts, never calls the Artifact tool, never assembles the links block and pastes
-the last courier RETURN's block once, in the final message. The main session sends `MEDIA: unsent` paths by path, without opening them, and reads
+the last courier RETURN's block once, in the final message; a session end without a courier closes with the prompts line instead. The main session sends `MEDIA: unsent` paths by path, without opening them, and reads
 the capture agent's findings. When the brief's DoD includes the VISUAL CHECK, `executor-frontend` captures it itself, never both.
 
 The types fix each role's `model` and tool set, so the brief does not have to (they load at the next session or `/reload-plugins`; no plugin in this session → `Agent(subagent_type: "general-purpose", model: "<tier>")` with the same brief).
@@ -184,7 +184,7 @@ sequentially.
 
 ## Session start — where did we leave off
 
-Session start or a status question ('where did we leave off', 'dónde nos quedamos', 'project status', 'qué sigue'): ONE call, nothing else.
+Session start or a status question ('where did we leave off', 'dónde nos quedamos', 'project status', 'qué sigue'): TWO calls, nothing else. The first:
 `status-digest --brain <docs_dir> [--module modules/<mod>] --mrs` — the plugin launcher from `scripts/launchers/`, always bare (no `cd … &&`,
 no env assignment before it; same for `renovate-check`, `plans-regen`, `prompts-regen`, `plan-audit`, `docsync-apply`). Launchers are on the Bash PATH
 through the plugin's SessionStart hook; if a bare name is not found, run `${CLAUDE_PLUGIN_ROOT}/scripts/launchers/<name>`.
@@ -192,6 +192,9 @@ Without the plugin: `python3 {{skill_dir}}/templates/status_digest.py` or the br
 
 The main session answers from that output with the links it printed, says STALE when the digest prints it, offers to dig deeper and
 never investigates silently: the guard caps a status turn at 3 calls. It never reads `task.md`, `execute.md` or the plans.
+The second call, `status-digest --brain <docs_dir> [--module modules/<mod>] --prompt`, is relayed verbatim after the digest so the chat shows a copy control: the `LAUNCH:` line in its own code fence, the prompt
+body in a ```text fence (a longer fence when the body holds backtick fences). Exit 1 → its reason instead. The LAST line is the prompts line: `- [Prompts](<url>)` with the URL of the digest's `PROMPTS` line, or
+`Prompts page: not published yet`. Detail: `references/orchestrator-rule.md`, "Status questions".
 `--prompt [WAVE:PHASE]` prints the exact next phase prompt; `--entry [K]` prints the K-th newest logbook entry (≤40 lines).
 Exit `0` ok · `1` partial (the digest is enough) · `2` unparsed: ONE `Agent(subagent_type: "adcm-toolkits:digester")`
 with `templates/status-brief.md` (1 of the 20, 0 Opus quota) · `64` usage error.
@@ -550,7 +553,7 @@ a b c d e with a gate or an advisory gate. Phases (a implement + DoD · b gate �
 wave to done, courier if a registered page changed, `Next phase: none`). A gate PASS skips c; d always ends with `Next phase: e`.
 Budgets: a at most 170 lines, b to e at most 90 each. The markers `{{MAINTHREAD}}`, `{{MAP}}`, `{{SKILLSYNC}}`, `{{SMOKE}}` and `{{POSTPROD}}`
 stay literal in the prompts: the doc-sync fills them. The phase prompts point at `<docs_dir>/scripts/` for the handoff template and the two briefs.
-One clean session per phase: a phase never continues into the next, it closes with `HANDOFF: <path>` (`templates/handoff.md.tmpl`).
+One clean session per phase: a phase never continues into the next, it closes with `HANDOFF: <path>` (`templates/handoff.md.tmpl`) and the prompts line.
 Legacy brains keep `### <Wave> — <title>`, one prompt per wave. Non-negotiable rules:
 
 1. Six sections, always: `# GOAL`, `# TASKS`, `# SCOPE (manifest)`, `# LOOP`,
@@ -742,7 +745,7 @@ single source of truth for the URLs, and the courier alone writes its publish st
 when the HTML changes — and re-issues an artifact above ~600 KB as a NEW artifact,
 keeping the old URL in `previous_url` — and the delivery close ends with the links
 block it returns (execute.md §2b steps 5 and 7), once, in the final message after the last
-courier RETURN; progress turns carry no links. Then install the deterministic
+courier RETURN; progress turns carry no links, and a session end without a courier closes with the prompts line. Then install the deterministic
 guard: copy `templates/artifact-guard.py` to the owner's Claude profile (e.g. `~/.claude/hooks/artifact-guard.py`) and register
 it as a `Stop` hook in the profile's `settings.json` (`{"hooks": {"Stop": [{"matcher":
 "", "hooks": [{"type": "command", "command": "python3 ~/.claude/hooks/artifact-guard.py",
@@ -835,7 +838,7 @@ happen every session is not a note — it is a hook.
   and `modo directo` (until `modo orquestador`). Full rule, brief format, tier table: `references/orchestrator-rule.md`.
 - **Enforced by hooks, not by memory.** `main-thread-guard`: T0 tamper · R1 lock at the 3rd compaction · R1b handoff gate at the 2nd · M1 memory index lines ≤150 ·
   R6 status turn capped at 3 calls · R3 no heavy reads, images or PDFs · X1 no browser, no Artifact writes · X2 edits ≤20 lines · R2 25 Bash / 8 Read.
-  `merge-guard`: no merge commands. `artifact-guard` (Stop): links block once per close, as the last lines. Install both guards (`templates/`) as hooks.
+  `merge-guard`: no merge commands. `artifact-guard` (Stop): links block once per close, as the last lines; the prompts link at every session end. Install both guards (`templates/`) as hooks.
 - **Session state comes from one digest call** (`status-digest --brain <docs_dir> --mrs`, see Session start), never from `task.md`.
 - **Phase sessions.** One clean session per phase; each ends with `HANDOFF: <path>` and the owner runs /clear and pastes the next phase prompt. Each phase prompt has ONE launch line (`LAUNCH: /model … · /effort …`) outside its fenced block, because a pasted first line starting with `/` runs as a command; `status-digest --prompt` prints it before the block. Every phase close runs `spend-report --phase <letter>` and copies its line 1 (after `Spend: `) into the handoff's `Spend:` label, next to `DoD recipe:` and `Traps:`. Side tasks that surface mid-phase (a memory-index warning, a stray cleanup) are queued in the handoff and done at the close, never mid-run. The orchestrator never raises a STOP IF mid-run: it adopts the verifier's minimal fix unless it cites evidence, and logs each override as `override: <reason + evidence>`.
 - **Doc-sync is a sonnet executor's job**, from `templates/docsync-brief.md`, in two phases. A builds the sheet and markers and leaves `docsync-apply --sheet <scratch>/sheet.json --markers <scratch>/markers.json --root <brain_dir> --check`
@@ -850,7 +853,7 @@ happen every session is not a note — it is a hook.
   block. The main session never calls the Artifact tool, reads or edits brain HTML, or assembles the block. The brain must be reachable as
   `ai/ai-brain/` or `ai-brain/` from the code repos, or `artifact-guard` never fires.
 - **Closes are read on a phone.** Links are plain Markdown bullets `- [emoji Title](url)`, never in code fences, backticks or 4-space indentation.
-  Order: narrative with paths and hashes → media → the pending DoD-human lines → in phases d and e the PHASE CLOSE lines (`HANDOFF: <path>` + the /clear sentence), then the last courier RETURN's block as the LAST lines, once per close (phases a, b, c: the PHASE CLOSE lines are the last);
+  Order: narrative with paths and hashes → media → the pending DoD-human lines → in phases d and e the PHASE CLOSE lines (`HANDOFF: <path>` + the /clear sentence), then the last courier RETURN's block as the LAST lines, once per close (no courier block — phases a, b, c, a stop, a partial, the hotfix, planner and status endings — → the prompts line is the last: `references/orchestrator-rule.md`, "The prompts line");
   progress turns, 'Para ti' notes, answers and audits carry no links and no `=== LINKS ===` marker. No agent except the courier returns URLs.
 - **Claude never merges.** A wave ends with its MR open, pipeline green, simplify pass done and assigned to the Reviewer (`> **Reviewer:**` in execute.md);
   the merge is a DoD-human item. Rule D4: a wave starts when every wave in its `Depends on` is merged and the previous wave of its own session is merged

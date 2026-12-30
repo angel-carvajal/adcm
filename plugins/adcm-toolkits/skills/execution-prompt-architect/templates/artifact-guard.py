@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """artifact-guard — Stop hook de Claude Code (determinista, sin dependencias).
 
-Garantiza dos cosas cada vez que un turno intenta cerrar:
+Garantiza tres cosas cada vez que un turno intenta cerrar:
 
   1. FRESCURA — todo HTML registrado en un `artifacts.json` que cambió en disco durante
      la sesión tiene que estar republicado a su MISMA URL DESPUÉS del último cambio.
@@ -40,8 +40,17 @@ Garantiza dos cosas cada vez que un turno intenta cerrar:
      "Async agent launched ... agentId: X" es solo el acuse (sigue abierto: casi todos los Agent son asíncronos);
      lo cierra una `task-notification` (<tool-use-id>/<task-id>, cualquier <status>), un mensaje `peer` de ese agentId,
      o un tool_result que no sea el acuse (agente síncrono). Un RETURN sin ningún id de agente descuenta uno. Cada RETURN llega dos veces (mensaje `peer` y adjunto `queued_command`): el segundo cierra lo mismo y no descuenta nada; un id nunca visto cierra al agente más viejo cuyo acuse no dio agentId.
+     Excepción: un cierre de fase a, b o c (mensaje final con `HANDOFF: …handoffs/<Wave>-<nn>-<a|b|c>.md`) no exige
+     courier aunque haya cambiado task.md: basta la línea de prompts (punto 3). Fases d y e y cualquier otro HANDOFF, sin cambio.
      Un doc de cierre editado DESPUÉS del último RETURN que entregó (+2 s) cuenta como sin
      entregar. Solo cuenta como RETURN lo que manda un sub-agente: un prompt humano encolado no.
+  3. LINK DE PROMPTS — todo fin de sesión lleva el link de la página de prompts (fila `prompts.html` o `<módulo>/prompts.html`,
+     cualquiera de sus `url` / `url_<cuenta>`). Fin de sesión = el mensaje final trae una línea `HANDOFF: <path>` (olas a-e,
+     hotfix, planner), o el turno es una respuesta de estado: solo llamó a `status-digest` (y a `courier-preflight`). La fila
+     es la del módulo que nombra el HANDOFF o `--module` (si no, la de la raíz), y el link es la ÚLTIMA línea; nada dentro de
+     un bloque de código cuenta. Sin URL para la cuenta vale `Prompts page: not published yet`. Calla si esa fila no tiene
+     URL o lleva `in_close_block: false` (`--block-only` no la imprime). No pide un courier: basta la línea que imprime
+     `courier-preflight ... --only prompts.html`. Con bloque de courier, la línea va dentro del bloque final.
 
 Descubrimiento del registro: sube desde `cwd` buscando `ai/ai-brain/artifacts.json` o
 `ai-brain/artifacts.json`, deteniéndose en el home del usuario (nunca lo rebasa, para
@@ -79,6 +88,15 @@ LINKS_RE = re.compile(r"^\s*" + re.escape(LINKS_MARK) + r"\s*$", re.M)
 COURIER_HEAD = re.compile(r"^\s*COURIER\b", re.M)
 FLUSH_RETRY_SECS = 2.0  # ventana máxima para que el mensaje final llegue al transcript antes de dar "faltan links"
 FLUSH_RETRY_STEP = 0.4  # paso entre re-chequeos dentro de esa ventana
+HANDOFF_LINE = re.compile(r"^[ \t>*`-]*HANDOFF:[ \t*`]*[^\s*`<]\S*\.md[`*]*[ \t\r]*$", re.M)  # cierre de una sesión: un path .md cierra la línea
+PHASE_ABC = re.compile(r"handoffs/[^/\s]+-\d+-[a-c]\.md[`*]*[ \t\r]*$")  # HANDOFF de fase a/b/c: la letra la da el nombre del archivo
+FENCE = re.compile(r"^\s*(`{3,}|~{3,})(.*)$")
+NO_PROMPTS_PAGE = "Prompts page: not published yet"
+LINK_URL = re.compile(r"\]\((\S+)\)")
+RUN_PREFIX = r"(?:\s*cd\s[^;&|\n]*&&)?\s*(?:python3?\s+(?:-\w+\s+)*)?[\"']?[^\s\"'|;&]*"  # launcher a secas o `python3 <ruta>/script.py`
+STATUS_CMD = re.compile(RUN_PREFIX + r"status[-_]digest(?:\.py)?\b(?![^;&|\n]*\s(?:--version|--help|-h)\b)")
+LINK_CMD = re.compile(RUN_PREFIX + r"courier[-_]preflight(?:\.py)?\b")
+NEUTRAL_TOOLS = ("Skill", "ToolSearch")  # cargar un skill o un tool no cambia la naturaleza del turno
 RETURN_SKEW = 2  # segundos de tolerancia entre el sello del RETURN y el mtime de un doc de cierre
 
 
@@ -306,8 +324,16 @@ def foreign_note(e, agent_ids):
     return bool(ids) and not any(i in agent_ids for i in ids)
 
 
+def is_status_turn(calls):
+    """El turno solo consultó el estado: al menos un `status-digest` y ninguna otra llamada que no sea el comando del link.
+    Una fase de ola también corre `status-digest`, pero junto a `brain-lock`, agentes o ediciones."""
+    work = [(name, cmd) for name, cmd in calls if name not in NEUTRAL_TOOLS]
+    return any(STATUS_CMD.match(cmd) for _, cmd in work) and all(
+        name == "Bash" and (STATUS_CMD.match(cmd) or LINK_CMD.match(cmd)) for name, cmd in work)
+
+
 def parse_transcript(path):
-    """Devuelve un dict: session_start, turn_start, publishes, last_text, delivered, pending, ran, running, return_ts.
+    """Devuelve un dict: session_start, turn_start, publishes, last_text, delivered, pending, ran, running, return_ts, status.
     publishes: lista de (epoch, realpath, url) de tool Artifact publish (toda la sesión).
     last_text: texto del ÚLTIMO mensaje del asistente del turno actual (desde el último prompt
     humano; los bloques `text` se agrupan por message.id): es el que ve el dueño y el único que se juzga.
@@ -315,11 +341,13 @@ def parse_transcript(path):
     pending: hay más couriers lanzados (is_courier_launch) que RETURNs de courier (con bloque o con cabecera
     COURIER); ran: volvió un RETURN con cabecera COURIER pero sin bloque (corrió y falló); running: hay más
     Agent/Task lanzados este turno que RETURNs de cualquier sub-agente (alguno sigue en vuelo);
-    return_ts: sello del último RETURN que entregó el bloque (None si no hay o no trae timestamp)."""
+    return_ts: sello del último RETURN que entregó el bloque (None si no hay o no trae timestamp);
+    status: los comandos del turno si es una respuesta de estado (ver is_status_turn), si no ''."""
     session_start = turn_start = None
     publishes, agent_ids = [], set()
     delivered, ran, last_key, last_parts = [], False, None, []
     agents, couriers, n_returns, n_courier_returns, return_ts = set(), set(), 0, 0, None
+    calls = []  # (tool, comando) del turno actual
     launched = {}  # tool_use id -> epoch del lanzamiento (solo si el transcript trae timestamp)
     open_agents, anon = {}, 0  # toda la sesión: sub-agentes sin RETURN (tool_use id -> agentId) y RETURNs sin id
     seen = set()  # agentIds vistos (acusados, cerrados o adoptados): un RETURN con uno de ellos es un duplicado
@@ -339,6 +367,7 @@ def parse_transcript(path):
                     turn_start = ts
                 delivered, ran, last_key, last_parts = [], False, None, []
                 agents, couriers, n_returns, n_courier_returns, return_ts = set(), set(), 0, 0, None
+                calls = []
                 continue
             gone = closed_agents(e, open_agents) if open_agents else set()
             seen.update(v for v in open_agents.values() if v)
@@ -374,6 +403,7 @@ def parse_transcript(path):
                 if b.get("type") == "tool_use":
                     inp = b.get("input")
                     inp = inp if isinstance(inp, dict) else {}
+                    calls.append((b.get("name"), str(inp.get("command") or "")))
                     if b.get("name") == "Artifact":
                         action = inp.get("action") or "publish"
                         fp = inp.get("file_path")
@@ -396,7 +426,7 @@ def parse_transcript(path):
     return {"session_start": session_start, "turn_start": turn_start, "publishes": publishes,
             "last_text": "\n".join(last_parts), "delivered": delivered, "ran": ran and not delivered,
             "pending": len(couriers) > n_courier_returns, "running": len(agents) > n_returns,
-            "return_ts": return_ts, "inflight": max(0, sum(1 for i in open_agents if i not in launched or now - launched[i] <= AGENT_MAX_AGE) - anon)}
+            "return_ts": return_ts, "status": "\n".join(c for _, c in calls) if is_status_turn(calls) else "", "inflight": max(0, sum(1 for i in open_agents if i not in launched or now - launched[i] <= AGENT_MAX_AGE) - anon)}
 
 
 def module_root(reg_dir, rel_file, markers):
@@ -417,6 +447,58 @@ def normalize_markers(value):
     return DEFAULT_MARKERS
 
 
+def unfenced(text):
+    """El texto con cada línea de un bloque de código (marcas incluidas) cambiada por un relleno: nada de ahí cuenta."""
+    out, fence = [], ""
+    for line in text.split("\n"):
+        m = FENCE.match(line)
+        if fence:
+            if m and m.group(1).startswith(fence) and not m.group(2).strip():
+                fence = ""
+            line = "<fenced>"
+        elif m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence, line = m.group(1), "<fenced>"
+        out.append(line)
+    return "\n".join(out)
+
+
+def prompts_rows(registries, where):
+    """(registro, fila) de la página de prompts del módulo que nombra `where` (path del HANDOFF o `--module`); si no, la de la raíz."""
+    rows = [(data, a, os.path.dirname(a["file"])) for _, data in registries for a in data.get("artifacts") or []
+            if isinstance(a, dict) and isinstance(a.get("file"), str) and os.path.basename(a["file"]) == "prompts.html"
+            and a.get("in_close_block", True) is not False]
+    named = [d for _, _, d in rows if d and re.search(r"(?<![\w-])" + re.escape(d) + r"(?![\w-])", where)]
+    mod = max(named, key=len, default="")
+    return [(data, a) for data, a, d in rows if d == mod] or [(data, a) for data, a, _ in rows]
+
+
+def account_url(data, a):
+    """La URL de la fila para la cuenta de la sesión (la de `--account auto`)."""
+    active = data.get("active_account") or data.get("cuenta_activa")
+    acct = data.get("last_session_account") or active
+    if not acct or acct == active:
+        return a.get("url")
+    return a.get(f"url_{acct}") or a.get(f"url_cuenta_{acct}") or a.get("url")
+
+
+def prompts_missing(msg, rows, courier):
+    """Sin bloque de courier el link de prompts es la última línea; con bloque, va en la corrida final de links."""
+    urls = {u for _, a in rows for u in urls_of(a)}
+    if not urls:
+        return False
+    lines = [l.strip() for l in unfenced(msg).split("\n") if l.strip()]
+    end = len(lines)
+    while courier and end and not LINK_LINE.match(lines[end - 1]):
+        end -= 1  # lo que siga al bloque del courier lo juzga el chequeo de formato
+    start = end
+    while start and LINK_LINE.match(lines[start - 1]) and (courier or start == end):
+        start -= 1
+    if any(u in urls for l in lines[start:end] for u in LINK_URL.findall(l)):
+        return False
+    fallback = bool(lines) and lines[-1].strip("`* ") == NO_PROMPTS_PAGE
+    return not (fallback and not any(account_url(data, a) for data, a in rows))
+
+
 def check(hook_input):
     cwd = hook_input.get("cwd") or os.getcwd()
     transcript = hook_input.get("transcript_path")
@@ -433,6 +515,14 @@ def check(hook_input):
     if t["inflight"]:
         return [], None, True  # v8: mientras algún sub-agente de la sesión no haya devuelto su RETURN, silencio total (exit 0)
 
+    # El texto final puede no haber llegado al transcript: el harness también lo manda en la entrada del hook.
+    hook_msg = str(hook_input.get("last_assistant_message") or "")
+    ends = [m.group(0) for text in (last_text, hook_msg) for m in HANDOFF_LINE.finditer(unfenced(text))]
+    ends += [t["status"]] if t["status"] else []
+    prompts = prompts_rows(registries, "\n".join(ends)) if ends else []
+    msg = hook_msg if hook_msg.strip() else last_text
+    closes = [m.group(0) for m in HANDOFF_LINE.finditer(unfenced(msg))]
+    phase_abc = bool(closes) and all(PHASE_ABC.search(c) for c in closes)  # cierre de fase a/b/c: sin courier
     now = time.time()
     stale = []
     union, all_missing = [], []  # módulos que cierran en este turno: links requeridos y faltantes
@@ -525,20 +615,26 @@ def check(hook_input):
                 all_missing.append((mod, missing))
 
     # Un sub-agente en vuelo (courier u otro) despertará un stop nuevo con su RETURN: ahí se vuelve a revisar.
-    if marker_mods and not pending and not running:
+    if marker_mods and not pending and not running and not phase_abc:
         if not delivered and not ran:
-            return stale, {"no_courier": marker_mods}, pending
+            return stale, {"no_courier": marker_mods, "no_prompts": prompts_missing(msg, prompts, bool(union))}, pending
         if after_mods:
-            return stale, {"no_courier": after_mods, "after_return": True}, pending
+            return stale, {"no_courier": after_mods, "after_return": True, "no_prompts": prompts_missing(msg, prompts, bool(union))}, pending
+    no_prompts = prompts_missing(msg, prompts, bool(union))
     links = None
     if union:
         # Un solo mensaje, un solo bloque: se evalúa la unión de todos los módulos que
         # cierran, así dos módulos en el mismo turno no se estorban entre sí.
+        # La línea de prompts puede ir bajo el último link del courier: es parte del bloque, no texto suelto tras él.
+        tail = last_text.rstrip().rsplit("\n", 1)[-1]
+        union += [a for _, a in prompts if any(u in tail for u in urls_of(a)) and all(a.get("url") != x["url"] for x in union)]
         probs = []
         if not all_missing:
             probs = links_format_problems(last_text, union) + local_link_problems(last_text)
         if all_missing or probs:
             links = {"union": union, "missing": all_missing, "probs": probs}
+    if no_prompts:
+        links = dict(links or {"missing": [], "probs": []}, no_prompts=True, phase_abc=phase_abc)
     return stale, links, pending
 
 
@@ -629,12 +725,12 @@ def main():
     try:
         stale, links, pending = check(hook_input)
         # v7: el mensaje final puede no estar aún en el transcript; solo el resultado "faltan links" reintenta.
-        if not stale and not pending and links and "no_courier" not in links and links["missing"]:  # MUTATION-KEY: retry_removed
+        if not stale and not pending and links and "no_courier" not in links and (links["missing"] or links.get("no_prompts")):  # MUTATION-KEY: retry_removed
             deadline = time.time() + FLUSH_RETRY_SECS
             while time.time() < deadline:
                 time.sleep(FLUSH_RETRY_STEP)
                 stale, links, pending = check(hook_input)
-                if stale or pending or not links or "no_courier" in links or not links["missing"]:
+                if stale or pending or not links or "no_courier" in links or not (links["missing"] or links.get("no_prompts")):
                     break
         if not stale and not links:
             return 0
@@ -660,7 +756,7 @@ def main():
                 "(regen + republish); no pegues links a mano."
                 + (" (docs cambiaron después del RETURN del courier)" if links.get("after_return") else "")
             )
-        elif links:
+        elif links and (links["probs"] or links["missing"]):
             if links["probs"]:
                 lines.append("El BLOQUE DE LINKS existe pero NO cumple formato/posición:")
                 for pr in links["probs"]:
@@ -676,7 +772,16 @@ def main():
                     "no clickeable)."
                 )
             lines.append("Pega el bloque del último RETURN del courier, tal cual, como últimas líneas.")
-        lines.append("Corrige lo anterior (delega en el courier; el bloque de links es el de su RETURN) y vuelve a cerrar.")
+        if links and links.get("no_prompts"):
+            lines.append(
+                "Falta el LINK DE PROMPTS: todo fin de sesión lo lleva como última línea. Corre "
+                "`courier-preflight <docs_dir> --block-only --account auto --only prompts.html` (brain de módulo: "
+                "`--only modules/<m>/prompts.html`; sin Bash disponible, la URL de la línea PROMPTS del digest) y repite el mensaje final con esa línea, tal cual, al final "
+                "(tras HANDOFF y la frase de /clear"
+                + ("" if links.get("phase_abc") else "; con bloque del courier, justo bajo su último link") + ")."
+            )
+        if stale or "no_courier" in links or links["missing"] or links["probs"]:
+            lines.append("Corrige lo anterior (delega en el courier; el bloque de links es el de su RETURN) y vuelve a cerrar.")
         reason = "\n".join(lines).replace(LINKS_MARK, "LINKS")  # el guard nunca imprime el marcador: no se dispara solo
 
         if hook_input.get("stop_hook_active"):

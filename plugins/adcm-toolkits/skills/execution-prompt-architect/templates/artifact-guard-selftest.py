@@ -49,6 +49,7 @@ ART_MOD = {"file": "modules/m/plans.html", "url": URL_MOD, "title": "Module Plan
 # A row that also lives on another claude.ai account: `url` is the canonical link, `url_alt` the other account's.
 URL_ALT = "https://claude.ai/code/artifact/00000000-other-account"
 ART_ALT = dict(ART_ROOT, url_alt=URL_ALT)
+ART_PROMPTS = {"file": "prompts.html", "url": "https://claude.ai/code/artifact/00000000-prompts", "title": "Prompts", "favicon": "📋"}
 
 
 def iso(epoch):
@@ -294,8 +295,9 @@ def build(now, case):
             human(now - 600, "first request"),
             say(now - 550, "working on it"),
             human(now - 300, "now close the wave"),
-            assistant(now - 250, [{"type": "tool_use", "id": "toolu_bash_1", "name": "Bash", "input": {"command": "true"}}]),
         ]
+        for i, cmd in enumerate(case.get("bash", ["true"]), 1):  # Bash calls of the current turn
+            entries.append(assistant(now - 250, [{"type": "tool_use", "id": f"toolu_bash_{i}", "name": "Bash", "input": {"command": cmd}}]))
         for text in case.get("progress", []):  # earlier assistant messages of the current turn
             entries.append(say(now - 200, text))
         for rel, ts in case.get("publishes", []):
@@ -425,6 +427,13 @@ def make_cases(now):
     delega = lambda rc, out: expect_block_without(rc, out, ["delega"], BANNED)
     # (a) docs touched, links pasted by hand, no courier at all -> "delega", no guard-built links.
     no_courier = dict(mtimes=task_touched, text=closing_text)
+    # Session ends: a HANDOFF line, or a turn whose only calls are status-digest.
+    handoff = "Phase a done.\n\nHANDOFF: docs/handoffs/W1-01-a.md\nRun /clear and paste the prompt `W1 · b`."
+    with_prompts = [ART_ROOT, ART_PROMPTS]
+    status = ["status-digest --brain docs --mrs", "status-digest --brain docs --prompt"]
+    no_link = lambda rc, out: expect_block_without(rc, out, ["LINK DE PROMPTS", "--only prompts.html"], BANNED + ("sin courier",))
+    phase_close = lambda x: handoff.replace("W1-01-a.md", f"W1-01-{x}.md")
+    only_line = lambda rc, out: expect_block_without(rc, out, ["LINK DE PROMPTS"], BANNED + ("sin courier", "delega", "del courier", "adcm-toolkits:courier"))
     return [
         # (name, case spec, checker, extra args for the checker)
         ("stale_no_evidence",
@@ -721,6 +730,46 @@ def make_cases(now):
           (dict(mtimes=fresh_file, agents=[("adcm-toolkits:executor", True), ("general-purpose", True, "foreground")],
                 prev_agents=[("adcm-toolkits:executor", True)], text=closing_text),
            lambda rc, out: expect_block(rc, out, "DESACTUALIZADOS", "plans.html"))]),
+        ("session_end_without_prompts_link_blocks",
+         dict(arts=with_prompts, text=handoff), no_link,
+         [(dict(arts=with_prompts, text="You are at W1.", bash=status), no_link),
+          (dict(arts=[ART_ROOT, dict({k: v for k, v in ART_PROMPTS.items() if k != "url"}, url_alt=URL_ALT)], text=handoff), no_link),
+          (dict(arts=[ART_MOD, ART_PROMPTS], text=handoff + "\n\n" + block(ART_MOD), courier=("handback", [ART_MOD])), no_link),
+          (dict(arts=with_prompts, text=handoff, active=True), lambda rc, out: expect_notice(rc, out, ["LINK DE PROMPTS"], BANNED))]),
+        ("session_end_with_prompts_link_silent",
+         dict(arts=with_prompts, text=handoff + "\n" + link(ART_PROMPTS)), expect_silent,
+         [(dict(arts=with_prompts, text="You are at W1.\n\n" + link(ART_PROMPTS), bash=status), expect_silent),
+          (dict(arts=[ART_MOD, ART_PROMPTS], text=handoff + "\n\n" + block(ART_MOD, ART_PROMPTS), courier=("handback", [ART_MOD])), expect_silent)]),
+        ("prompts_link_not_demanded",
+         dict(text=handoff), expect_silent,  # no prompts row
+         [(dict(arts=[ART_ROOT, dict(ART_PROMPTS, url="")], text=handoff), expect_silent),
+          (dict(arts=[ART_ROOT, dict(ART_PROMPTS, in_close_block=False)], text=handoff), expect_silent),
+          (dict(arts=with_prompts, text="Still working."), expect_silent),
+          (dict(arts=with_prompts, text="Still working.", bash=["brain-lock --brain docs sync", status[0]]), expect_silent),
+          (dict(arts=with_prompts, text=handoff, agents=[("adcm-toolkits:executor", False)]), expect_silent)]),
+        ("prompts_link_not_last_blocks",
+         dict(arts=with_prompts, text=handoff + "\n" + link(ART_PROMPTS) + "\nbye"), no_link,
+         [(dict(arts=with_prompts, text=link(ART_PROMPTS) + "\n" + handoff), no_link),
+          (dict(arts=with_prompts, text=handoff + "\n```\n" + link(ART_PROMPTS) + "\n```"), no_link)]),
+        ("handoff_inside_fence_or_without_path_silent",
+         dict(arts=with_prompts, text="The close ends like this:\n```text\n" + handoff + "\n```\nShall I change it?"), expect_silent,
+         [(dict(arts=with_prompts, text="HANDOFF: none"), expect_silent),
+          (dict(arts=with_prompts, text="Read these:\n- HANDOFF: docs/a.md is stale"), expect_silent)]),
+        ("not_published_sentence_only_without_account_url",
+         dict(arts=[ART_ROOT, dict({k: v for k, v in ART_PROMPTS.items() if k != "url"}, url_alt=URL_ALT)],
+              text=handoff + "\nPrompts page: not published yet"), expect_silent,
+         [(dict(arts=with_prompts, text=handoff + "\nPrompts page: not published yet"), no_link)]),
+        ("phase_abc_close_needs_no_courier",
+         dict(arts=with_prompts, mtimes=task_touched, text=phase_close("a") + "\n" + link(ART_PROMPTS)), expect_silent,
+         [(dict(arts=with_prompts, mtimes=task_touched, text=phase_close(x) + "\n" + link(ART_PROMPTS)), expect_silent) for x in "bc"]),
+        ("phase_abc_close_without_line_asks_only_for_it",
+         dict(arts=with_prompts, mtimes=task_touched, text=phase_close("a")), only_line,
+         [(dict(arts=with_prompts, mtimes=task_touched, text=phase_close(x)), only_line) for x in "bc"]),
+        ("phase_d_close_still_needs_courier",
+         dict(arts=with_prompts, mtimes=task_touched, text=phase_close("d") + "\n" + link(ART_PROMPTS)), delega,
+         [(dict(arts=with_prompts, mtimes=task_touched, text=phase_close("e") + "\n" + link(ART_PROMPTS)), delega)]),
+        ("handoff_without_phase_letter_still_needs_courier",
+         dict(arts=with_prompts, mtimes=task_touched, text="HANDOFF: docs/handoffs/hotfix-01.md\n" + link(ART_PROMPTS)), delega, None),
         ("fail_open",
          dict(bad_registry=True, bad_transcript=True),
          expect_silent, None),

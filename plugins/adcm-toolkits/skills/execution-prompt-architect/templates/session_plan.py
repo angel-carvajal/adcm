@@ -1811,7 +1811,7 @@ The planner of {name}'s project: ONE planner keeps planning while the devs execu
 5. CHECK → STAMP → AUDIT → SEAL: `session-plan --brain {brain}{mod} --check` clean → `--stamp` → the plan auditor (its report is qa/plan-audit.md) → `plan-audit --brain {brain}{mod} --seal`.
 6. PUBLISH: `session-plan --brain {brain}{mod} --publish -m "<what changed>" -- <PATHS>` (one atomic push; it appends a row to plan-changes.md). PATHS = EVERY file you changed or created under the brain folder, relative to it, including `qa/plan-audit.md` (the seal) and the ones the plan auditor or the researchers wrote: a changed or untracked file left out refuses the publish; so does an audit that is not sealed and current. Exit 0 → done · 3 conflict or 4 a wave was claimed meanwhile → the one line it prints gives the recovery (save the diff, `brain-lock sync --discard -- <paths>`, re-apply every hunk except the named waves, then step 5 again) · 7 a wave you touched is not ☐: stop touching it, make a follow-up wave.
 7. CLOSE: the courier delivers the plan changes (`adcm-toolkits:courier`); paste its links once, at the end.
-8. HANDOFF: write it, end with `HANDOFF: <path>` and the owner runs /clear."""
+8. HANDOFF: write it, end with `HANDOFF: <path>` and the owner runs /clear. The courier's links stay last, below it. Every end without a courier (a ⛔ stop, nothing published) has as its very LAST line the link to the prompts page, as `courier-preflight {main} --block-only --account auto --only {page}` prints it; it prints no link → `Prompts page: not published yet`."""
 
 PLANNER_PROMPT = """SESSION: {name} · cwd {cwd} · waits —
 BRAIN: {brain}
@@ -1824,14 +1824,15 @@ The planner of {name}'s project: the main session, at the project root, ONE plan
 5. CHECK → STAMP → AUDIT → SEAL: `session-plan --brain {brain}{mod} --check` clean → `--stamp` → the plan auditor (its report is qa/plan-audit.md) → `plan-audit --brain {brain}{mod} --seal`.
 6. PUBLISH: `session-plan --brain {brain}{mod} --publish -m "<what changed>" -- <PATHS>` (one atomic push; it appends a row to plan-changes.md). PATHS = EVERY file you changed or created under the brain folder, relative to it, including `qa/plan-audit.md` (the seal) and the ones the plan auditor or the researchers wrote: a changed or untracked file left out refuses the publish; so does an audit that is not sealed and current. Exit 0 → done · 3 conflict or 4 a wave was claimed meanwhile → the one line it prints gives the recovery (save the diff, `brain-lock sync --discard -- <paths>`, re-apply every hunk except the named waves, then step 5 again) · 7 a wave you touched is not ☐: stop touching it, make a follow-up wave.
 7. CLOSE: the courier delivers the plan changes (`adcm-toolkits:courier`); paste its links once, at the end.
-8. HANDOFF: write it, end with `HANDOFF: <path>` and the owner runs /clear."""
+8. HANDOFF: write it, end with `HANDOFF: <path>` and the owner runs /clear. The courier's links stay last, below it. Every end without a courier (a ⛔ stop, nothing published) has as its very LAST line the link to the prompts page, as `courier-preflight {main} --block-only --account auto --only {page}` prints it; it prints no link → `Prompts page: not published yet`."""
 
 
 def planner_prompt(plan, brain, module=None):
     pl = plan['planner']
     tmpl = PLANNER_PROMPT if pl.get('folder') else PLANNER_PROMPT_LEGACY  # `folder` is the session model's key
     return LAUNCH + '\n\n```text\n' + tmpl.format(name=pl['name'], cwd=pl['cwd'], folder=pl.get('folder'), brain=pl['brain'],
-                                                  main=tilde(brain), mod=' --module ' + shlex.quote(module) if module else '') + '\n```'
+                                                  main=tilde(brain), mod=' --module ' + shlex.quote(module) if module else '',
+                                                  page=shlex.quote(os.path.normpath(os.path.join(module or '', 'prompts.html')))) + '\n```'
 
 
 def prompts_naming(exec_text, plan, needles):

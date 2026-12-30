@@ -2,12 +2,13 @@
 
 _Moved from `agents/README.md` in 0.20.0: every `.md` inside `agents/` loads as an agent._
 
-Six sub-agent types that fix the default model and the tool set of a delegation, so the brief no longer has to. Address them as `adcm-toolkits:<name>`, for example `Agent(subagent_type: "adcm-toolkits:auditor")`. The prompt you pass is the brief (TASK · FILES · SKILLS · DELIVERABLE · DOD-SLICE · STOP IF · FORBIDDEN · RETURN).
+Seven sub-agent types that fix the default model and the tool set of a delegation, so the brief no longer has to. Address them as `adcm-toolkits:<name>`, for example `Agent(subagent_type: "adcm-toolkits:auditor")`. The prompt you pass is the brief (TASK · FILES · SKILLS · DELIVERABLE · DOD-SLICE · STOP IF · FORBIDDEN · RETURN).
 
 | name | model | tools | preload | use when |
 |---|---|---|---|---|
 | `courier` | sonnet | all except Edit, Write, NotebookEdit, Agent | `artifact-courier` | delivery close: republish, seal registry, links block |
 | `auditor` | opus | Read, Grep, Glob, Bash | none | regression review or gate check; verdict ship or fix-first, full report under `REPORT:` when the brief names a path; never edits |
+| `reviewer` | opus | Read, Grep, Glob, Bash, Write | none | review of one merge request or pull request from an `mr-review` pack, or the verification of its findings; effort high, 60 turns; Write is for its findings or verdicts file inside the pack only |
 | `executor` | sonnet | all | `engineering` | implement one scoped brief and prove its DoD |
 | `executor-frontend` | sonnet | all | `engineering`, `frontend-design`, `frontend-engineering` | `executor-frontend` on UI and frontend-code waves — when the wave loads design skills OR the task's FILES are frontend app code (components, pages, hooks/composables, client services/stores); cost: the `engineering`, `frontend-design` and `frontend-engineering` preloads (~5.3k tokens); uses the `.design/` pack when present |
 | `researcher` | sonnet | all except Edit, Write, NotebookEdit | none | sourced investigation or browsing; pass `model: opus` per call for a deeper pass |

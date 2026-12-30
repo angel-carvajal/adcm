@@ -6,7 +6,7 @@ under its own heading `### {{Wx}} · <phase> — <title>` followed by ONE ```tex
 Which phases a wave gets: ⚠gate or advisory → a b c d e; NO-gate plain → a d e. EVERY wave has e: the production
 close when it deploys, else the mini merge close; d always ends with `Next phase: e`, e with `none`. A gate PASS skips c;
 c always goes back to b (advisory gate: c → d, no re-gate). Every prompt is SELF-CONTAINED: it opens with the §7 first line and the 3-line MAIN-THREAD
-GUARD note, carries only what its phase needs and ends with the PHASE CLOSE lines; a phase never continues
+GUARD note, carries only what its phase needs and ends with the PHASE CLOSE lines and the PROMPTS LINE; a phase never continues
 into the next one in the same session. The line right under each PHASE marker is that phase's launch line: a pasted first line
 starting with `/` runs as a command, so model and effort go OUTSIDE the fence. The generator copies it between the `### ` heading
 and the ```text fence; `status-digest --prompt` prints it before the block. Never put the deep-reasoning keyword or
@@ -50,6 +50,8 @@ Rules when instantiating:
   `SESSION_STACK_SHIFT`, `SESSION_PROJECT_ID`), never the fixed values of the original clones. With a `REBASE:` line (two or more
   sessions), phase a carries step 3b and the rebase before the MR, and phase c the rebase before its push; without it, drop them.
   The `PLAN: <Wave> · <fp>` line (4th, or after ENV/REBASE) is the prompt's fingerprint: phase a's CLAIM step passes it to `session-plan --claim`; copy it, never edit it. Phase d's doc-sync closes a wave that is already 🔄 (the CLAIM flipped it at phase a).
+- PROMPTS LINE (all phases; canon: orchestrator-rule.md "The prompts line"): keep the paragraph and the closing `<PROMPTS LINE>` marker in every phase prompt. On a module brain
+  its command takes the folder that holds `artifacts.json` and `--only modules/<m>/prompts.html`.
 - Write for the orchestrator at high effort: dense, precise, zero ambiguity, no filler. Must still run on any model.
 - Generate in the user's language; keep ALL section names in English (incl. VISUAL CHECK, PHASE CLOSE).
 -->
@@ -62,7 +64,7 @@ call: you brief, launch, read RETURNs, run the DoD and decide; sub-agents read, 
 Auto-accept edits (e.g. `claude --permission-mode acceptEdits`), never plan mode: the plan IS this prompt (# SCOPE); the
 only re-planning trigger is a diverging census. This prompt is self-contained: never read execute.md or task.md whole.
 BRAIN SYNC first: `brain-lock --brain {{docs_dir}} sync` (no plugin: `python3 {{docs_dir}}/scripts/brain_lock.py --brain {{docs_dir}} sync`): exit 0, also
-with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0.
+with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0. PROMPTS LINE (every end of this session, ⛔ stop and partial included): the LAST line of the final message is what `courier-preflight {{docs_dir}} --block-only --account auto --only prompts.html` prints (no plugin: `python3 {{docs_dir}}/scripts/courier_preflight.py {{docs_dir}} …`), after HANDOFF and /clear; Bash denied → `- [Prompts](<URL of the digest's PROMPTS line>)`; no link → `Prompts page: not published yet`.
 0. `plan-audit --brain {{docs_dir}} --check --wave {{Wx}}` (no plugin: `python3 {{docs_dir}}/scripts/plan_audit.py …`) must
    exit 0 before any code. Exit 2 = this wave's plan changed since the seal; exit 1 = missing, FAIL or unsealed. Remedy
    inline: ONE `adcm-toolkits:auditor` runs `{{docs_dir}}/scripts/plan-audit-brief.md` in scoped mode on {{Wx}} (no report
@@ -82,7 +84,7 @@ meanwhile, 5 stale prompt, 6 not yours / not ready / not pending, 75 lock) → �
    squash or a deleted branch). Not merged → ⛔ stop, leave the DoD-human `MR !N reviewed and merged`, never merge it yourself.
 3. `status-digest --brain {{docs_dir}}` (no plugin: `python3 {{docs_dir}}/scripts/status_digest.py --brain {{docs_dir}}`): deps
    ✅, no foreign `[PARTIAL]` (another wave's; the wave's own never blocks) and no open phase of a wave of THIS session (its PHASE line; without a SESSION line, of any wave). Exit 2 → one `adcm-toolkits:digester`
-   with `{{docs_dir}}/scripts/status-brief.md`; no Agent tool → stop and report.
+   with `{{docs_dir}}/scripts/status-brief.md`; no Agent tool → stop and report. Every stop after the CLAIM writes the partial handoff and ends with its `HANDOFF:` line and the prompts line.
 3a. {{UI waves only:}} after step 3 passes and before any executor, AskUserQuestion once: MR evidence `screenshots | video | both | none`
    (rule: `references/orchestrator-rule.md` "MR evidence"; warn that a dev server on a prod DB cannot be detected). Record `Evidence: <answer>`
    for the handoff; ≠ none → each executor-frontend brief gets the EVIDENCE line. Never re-ask in phases b-e.
@@ -161,7 +163,7 @@ every audit goes to a fresh agent at the tier named here, whatever your model (a
 — ≤4 in parallel, EXCLUSIVE disjoint files, own worktrees; a shared helper is NOT a disjoint file, so its task closes
 before its consumers start. ONE `code-simplifier:code-simplifier` pass, `model: opus`, 1 of the 20 and 1 of the quota. The gate verifier is NOT here (phase b, a fresh session). No
 plugin → `Agent(subagent_type: "general-purpose", model: "<tier>")`, same brief. SendMessage adds 0 to the agent counter but re-reads the agent's whole context: resume only the same task with < 5 min idle; otherwise a NEW executor with a relay file of ≤ 40 lines, counted against the 20 (exempt: courier retry and doc-sync phase B); the 21st agent is a
-protocol violation — stop and ask. Workflows, if used: ≤20 agent() calls, `isolation: 'worktree'` on parallel
+protocol violation — stop and ask (a stop after the CLAIM: partial handoff, then its `HANDOFF:` line and the prompts line). Workflows, if used: ≤20 agent() calls, `isolation: 'worktree'` on parallel
 executors. Pure orchestrator (`references/orchestrator-rule.md`): only ≤~20-line logged fixes and verbatim RETURN saves;
 `sin tanto lío` (that task) / `modo directo` (until `modo orquestador`) switch it off.
 {{ALWAYS spell out the cycle with real IDs and scopes, e.g.:
@@ -225,10 +227,10 @@ A session that cannot finish (STOP IF, the 2nd compaction) writes it anyway with
 Commit and push it: `brain-lock --brain {{docs_dir}} commit -m "docs({{wx}}): handoff a" --push -- handoffs/{{Wx}}-<nn>-a.md` (exit 3 →
 report the files in the final message; the handoff stays on disk for the next phase).
 Before the final message: send the media (unsent paths only, by path), then one `PushNotification` (`status: "proactive"`;
-`ToolSearch` `select:PushNotification`; absent → skip, never retry): `Claude finished in <folder>`, or `Claude needs you in
-<folder>` on a STOP. Final message: narrative (paths, hashes, MR), then as its LAST two lines:
+`ToolSearch` `select:PushNotification`; absent → skip, never retry): `Claude finished in <folder>`, or `Claude needs you in <folder>` on a STOP. Final message (no courier; the prompts line closes): narrative (paths, hashes, MR), then as its LAST lines:
 HANDOFF: {{docs_dir}}/handoffs/{{Wx}}-<nn>-a.md
 Run /clear and paste the §7 prompt `{{Wx}} · {{b | d}}` (or `status-digest --brain {{docs_dir}} --prompt {{Wx}}`).
+<PROMPTS LINE>
 
 <!-- PHASE b — heading `### {{Wx}} · b — Gate`; only on ⚠gate and advisory waves -->
 LAUNCH: /model opus · /effort high
@@ -237,7 +239,7 @@ MAIN-THREAD GUARD — hooks cap this session at 25 Bash and 8 Read calls, deny h
 and edits over 20 lines, force the handoff at the 2nd compaction and lock the session at the 3rd. Delegate from the FIRST
 call: you brief, launch, read RETURNs and decide; the auditor reads the diff, never you.
 BRAIN SYNC first: `brain-lock --brain {{docs_dir}} sync` (no plugin: `python3 {{docs_dir}}/scripts/brain_lock.py --brain {{docs_dir}} sync`): exit 0, also
-with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0.
+with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0. PROMPTS LINE (every end of this session, ⛔ stop and partial included): the LAST line of the final message is what `courier-preflight {{docs_dir}} --block-only --account auto --only prompts.html` prints (no plugin: `python3 {{docs_dir}}/scripts/courier_preflight.py {{docs_dir}} …`), after HANDOFF and /clear; Bash denied → `- [Prompts](<URL of the digest's PROMPTS line>)`; no link → `Prompts page: not published yet`.
 1. `status-digest --brain {{docs_dir}}`: its PHASE line names the newest handoff of {{Wx}}; read ONLY that file. It must say
    `Next phase: b` (phase a done, or a phase c round done); otherwise ⛔ stop and report. Round r = previous gate rounds + 1.
 2. Never read the diff, the plan, task.md or execute.md yourself: everything the auditor needs is below.
@@ -261,10 +263,10 @@ Verdict: PASS with no open finding → `Next phase: d` (a PASS skips c) · FAIL 
 PHASE CLOSE: run `spend-report --phase b` (no plugin: `python3 {{docs_dir}}/scripts/spend_report.py --phase b`), then write `{{docs_dir}}/handoffs/{{Wx}}-<nn>-b.md` from `{{docs_dir}}/scripts/handoff.md.tmpl` (line 1 of the spend report → `Spend:`; fill `DoD recipe:` and `Traps:`) — Result `done`
 (PASS) or `fail` (FAIL), State = report path + the GATE line, Open = the finding ids, the agent line ending `gate report:
 <path>`. Commit and push the report and the handoff: `brain-lock --brain {{docs_dir}} commit -m "docs({{wx}}): gate r<r> + handoff b"
---push -- <the report path, relative> handoffs/{{Wx}}-<nn>-b.md`. Then one `PushNotification` (`status: "proactive"`; absent → skip): `Claude finished in <folder>` on PASS,
-`Claude needs you in <folder>` on FAIL. Final message: the GATE line and the report path, then as its LAST two lines:
+--push -- <the report path, relative> handoffs/{{Wx}}-<nn>-b.md`. Then one `PushNotification` (`status: "proactive"`; absent → skip): `Claude finished in <folder>` on PASS, `Claude needs you in <folder>` on FAIL. Final message (no courier; the prompts line closes): the GATE line and the report path, then as its LAST lines:
 HANDOFF: {{docs_dir}}/handoffs/{{Wx}}-<nn>-b.md
 Run /clear and paste the §7 prompt `{{Wx}} · {{d | c}}` (or `status-digest --brain {{docs_dir}} --prompt {{Wx}}`).
+<PROMPTS LINE>
 
 <!-- PHASE c — heading `### {{Wx}} · c — Gate fixes`; only on ⚠gate and advisory waves -->
 LAUNCH: /model fable · /effort high
@@ -273,7 +275,7 @@ MAIN-THREAD GUARD — hooks cap this session at 25 Bash and 8 Read calls, deny h
 and edits over 20 lines, force the handoff at the 2nd compaction and lock the session at the 3rd. Delegate from the FIRST
 call: you brief, launch, read RETURNs, run the DoD and decide; executors read the report and fix.
 BRAIN SYNC first: `brain-lock --brain {{docs_dir}} sync` (no plugin: `python3 {{docs_dir}}/scripts/brain_lock.py --brain {{docs_dir}} sync`): exit 0, also
-with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0.
+with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0. PROMPTS LINE (every end of this session, ⛔ stop and partial included): the LAST line of the final message is what `courier-preflight {{docs_dir}} --block-only --account auto --only prompts.html` prints (no plugin: `python3 {{docs_dir}}/scripts/courier_preflight.py {{docs_dir}} …`), after HANDOFF and /clear; Bash denied → `- [Prompts](<URL of the digest's PROMPTS line>)`; no link → `Prompts page: not published yet`.
 1. `status-digest --brain {{docs_dir}}`: the newest handoff of {{Wx}} must be phase b with `Next phase: c`; read ONLY it
    (its Open line lists the finding ids; its State line names the report). Never read the report whole — pass its path.
 2. Check out `{{branch_name}}` (`git -C {{repo}} switch {{branch_name}} && git pull --ff-only`).
@@ -303,10 +305,10 @@ under Open; a finding the executor disputes → Open with its reason, for the ne
 PHASE CLOSE: run `spend-report --phase c` (no plugin: `python3 {{docs_dir}}/scripts/spend_report.py --phase c`), then write `{{docs_dir}}/handoffs/{{Wx}}-<nn>-c.md` from `{{docs_dir}}/scripts/handoff.md.tmpl` (line 1 of the spend report → `Spend:`; fill `DoD recipe:` and `Traps:`) — Result, `Next phase:
 {{b | d (advisory)}}`, State = fix commit sha + DoD green, Open, the agent and escalation lines; commit and push it with
 `brain-lock --brain {{docs_dir}} commit -m "docs({{wx}}): handoff c" --push -- handoffs/{{Wx}}-<nn>-c.md`. Then one `PushNotification`
-(`status: "proactive"`; absent → skip): `Claude finished in <folder>`, or `Claude needs you in <folder>` on a partial.
-Final message: findings fixed / open, commit hash, then as its LAST two lines:
+(`status: "proactive"`; absent → skip): `Claude finished in <folder>`, or `Claude needs you in <folder>` on a partial. Final message (no courier; the prompts line closes): findings fixed / open, commit hash, then as its LAST lines:
 HANDOFF: {{docs_dir}}/handoffs/{{Wx}}-<nn>-c.md
 Run /clear and paste the §7 prompt `{{Wx}} · {{b | d}}` (or `status-digest --brain {{docs_dir}} --prompt {{Wx}}`).
+<PROMPTS LINE>
 
 <!-- PHASE d — heading `### {{Wx}} · d — Doc-sync + delivery close` -->
 LAUNCH: /model opus · /effort high
@@ -315,7 +317,7 @@ MAIN-THREAD GUARD — hooks cap this session at 25 Bash and 8 Read calls, deny h
 and edits over 20 lines, force the handoff at the 2nd compaction and lock the session at the 3rd. Delegate from the FIRST
 call: you brief, launch, read RETURNs and decide; you never write or edit a doc, a sheet or HTML.
 BRAIN SYNC first: `brain-lock --brain {{docs_dir}} sync` (no plugin: `python3 {{docs_dir}}/scripts/brain_lock.py --brain {{docs_dir}} sync`): exit 0, also
-with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0.
+with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0. PROMPTS LINE (every end of this session, ⛔ stop and partial included): the LAST line of the final message is what `courier-preflight {{docs_dir}} --block-only --account auto --only prompts.html` prints (no plugin: `python3 {{docs_dir}}/scripts/courier_preflight.py {{docs_dir}} …`), after HANDOFF and /clear; Bash denied → `- [Prompts](<URL of the digest's PROMPTS line>)`; no link → `Prompts page: not published yet`. A courier block ends the message instead; one without the prompts page gets this line under its last link.
 1. `status-digest --brain {{docs_dir}}`: the newest handoff of {{Wx}} must say `Next phase: d` (phase b PASS, phase a on a
    NO-gate plain wave, or phase c on an advisory wave); read ONLY it; list the wave's handoffs with `ls {{docs_dir}}/handoffs/{{Wx}}-*`.
 2. Assign the MR to `{{reviewer_handle}}` (`glab mr update <N> --assignee {{reviewer_handle}}` | `gh pr edit <N> --add-reviewer
@@ -362,11 +364,11 @@ retry; never from a sub-agent): `Claude needs you in <folder>` (the MR waits for
 <preview> · tailnet (abajo)`}}; then the two PHASE CLOSE lines:
 HANDOFF: {{docs_dir}}/handoffs/{{Wx}}-<nn>-d.md
 After the Reviewer merges{{ and the deploy}}, run /clear and paste the §7 prompt `{{Wx}} · e` (or `status-digest --brain {{docs_dir}} --prompt {{Wx}}`).
-— and LAST, everything after `=== LINKS ===` of the LAST courier RETURN, verbatim: `localhost` first, the LAN IP after
+— and LAST (the courier's block closes), everything after `=== LINKS ===` of the LAST courier RETURN, verbatim: `localhost` first, the LAN IP after
 it (never one without the other), the `🌐 … · tailnet` line when present, then the canonical artifacts. Every link is a
 plain Markdown bullet `- [emoji Title](url)`, never in a code fence, backticks or indentation; no text inside or after the
 block (the `artifact-guard` Stop hook rejects text after the last link and a close whose courier block is missing). The
-links block appears exactly once per delivery close; progress turns and 'Para ti' notes carry no links.
+links block appears exactly once per delivery close; progress turns and 'Para ti' notes carry no links. A stop before the courier RETURN → no block: <PROMPTS LINE> last.
 
 <!-- PHASE e — heading `### {{Wx}} · e — {{Production close | Merge close}}`; EVERY wave has it -->
 LAUNCH: /model opus · /effort high
@@ -375,10 +377,10 @@ MAIN-THREAD GUARD — hooks cap this session at 25 Bash and 8 Read calls, deny h
 and edits over 20 lines, force the handoff at the 2nd compaction and lock the session at the 3rd. Delegate from the FIRST
 call: you brief, launch, read RETURNs and decide; sub-agents smoke, verify, write the docs and publish.
 BRAIN SYNC first: `brain-lock --brain {{docs_dir}} sync` (no plugin: `python3 {{docs_dir}}/scripts/brain_lock.py --brain {{docs_dir}} sync`): exit 0, also
-with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0.
+with a `behind:` warning → go on · 1 offline → note it in the handoff, go on · 3 → ⛔ stop and report the files it lists · 75 lock timeout → retry once. In a brain with no remote the sync and the claim commit locally and exit 0. PROMPTS LINE (every end of this session, ⛔ stop and partial included): the LAST line of the final message is what `courier-preflight {{docs_dir}} --block-only --account auto --only prompts.html` prints (no plugin: `python3 {{docs_dir}}/scripts/courier_preflight.py {{docs_dir}} …`), after HANDOFF and /clear; Bash denied → `- [Prompts](<URL of the digest's PROMPTS line>)`; no link → `Prompts page: not published yet`. A courier block ends the message instead; one without the prompts page gets this line under its last link.
 1. `status-digest --brain {{docs_dir}}`: the newest handoff of {{Wx}} must be phase d with `Next phase: e`; read ONLY it.
 2. PRECONDITION: the human merged the MR (`glab mr view <N> --output json` → `merged` | `gh pr view <N> --json state` →
-   `MERGED`){{ and it is deployed ({{deploy check: command or URL → expected}})}}. Not yet → ⛔ stop and report; no handoff,
+   `MERGED`){{ and it is deployed ({{deploy check: command or URL → expected}})}}. Not yet → ⛔ stop and report (PROMPTS LINE last); no handoff,
    nothing written. Claude never merges.
 AGENT BUDGET: max 20 in this session (normally 2–4): the doc-sync executor{{, the smoke agent, the post-prod auditor}},
 one courier per batch when needed.
@@ -416,4 +418,4 @@ PHASE CLOSE, in this order: (1) narrative — {{smoke, post-prod verdict,}} docs
 on a FAIL or an open DoD-human; (4) the FINAL message — `Para ti` with the DoD-human lines still open, then:
 HANDOFF: {{docs_dir}}/handoffs/{{Wx}}-<nn>-e.md
 The wave is closed: run /clear and paste the §7 prompt of the next wave of this session `{{next Wx}} · a` (or `status-digest --brain {{docs_dir}} --prompt {{next Wx}}`); none left in the session → the session is done, say so.
-— and LAST (when a courier ran), everything after `=== LINKS ===` of the LAST courier RETURN, verbatim (rules as in phase d).
+— and LAST (the courier's block closes), everything after `=== LINKS ===` of the LAST courier RETURN, verbatim (rules as in phase d); no courier ran → <PROMPTS LINE>.

@@ -12,7 +12,7 @@ Usage
                    [--entry [K]] [--mrs] [--prompt [WAVE:PHASE]] [--session NAME] [--no-git] [--courier PATH] [--version]
   status_digest.py --brain DOCS_DIR --devs [--module REL] [--width 160] [--json] [--no-git]
   --module REL   read <brain>/REL/task.md and pass `--module REL` to the preflight (no `..`)
-  --width N      N >= 60; the DIGEST line is never cut
+  --width N      N >= 60; the DIGEST and PROMPTS lines are never cut
   --entry [K]    the K-th most recent logbook entry (default 1): <= 40 lines, the last one is
                  `ENTRY K/N @La-b · <status>`; K beyond N is a usage error
   --mrs          add `MRS:` (open MRs/PRs via glab, else gh; 8 s timeout, <= 5 lines); a missing CLI or
@@ -89,10 +89,11 @@ Layout (fixed order; a line is left out when its data does not exist)
   RESUME <first bullet of "Punto de retomada">
   MRS: n open (glab|gh) + <= 4 lines  |  MRS: unavailable (<why>)        (only with --mrs)
   ARTIFACTS <preflight --summary line> | no registry | preflight not found | preflight error (exit n)
+  PROMPTS <url>   the prompts page (`prompts.html`, or `<module>/prompts.html`) under the session's account; only when its registry row has a url; never cut
   DIGEST: ok | partial(<header,waves,logbook>) | unparsed (<reason>)          (always last)
 Over --lines the digest sheds, in order: prev, RESUME, pending > 3, blocked > 1, in-progress > 1,
 the MRS items, the heading line of LAST LOG, then everything except the never-cut lines: STATUS, git,
-WAVES, LAST LOG, PHASE, PLAN-AUDIT, STALE, PENDING-HUMAN, MRS:, ARTIFACTS and DIGEST (printed even when --lines is smaller).
+WAVES, LAST LOG, PHASE, PLAN-AUDIT, STALE, PENDING-HUMAN, MRS:, ARTIFACTS, PROMPTS and DIGEST (printed even when --lines is smaller).
 """
 import argparse
 import glob
@@ -105,7 +106,7 @@ import time
 import unicodedata
 from concurrent.futures import ThreadPoolExecutor, wait
 
-__version__ = "0.33.0"
+__version__ = "0.34.0"
 
 KNOWN = "✅⛔⏸🔄☐🔀🔬"  # keep in sync with plans-regen.py GL ('✅⛔⏸🔄☐'), which this set extends
 GLYPH_ORDER = KNOWN[0] + KNOWN[3] + KNOWN[1:3] + KNOWN[4:]  # display order: done, doing, blocked, paused, ...
@@ -144,7 +145,7 @@ EMPTY_WORDS = frozenset("none ninguno ninguna nada n/a na nothing right now for 
 NOT_A_WAVE = re.compile(r"(?:sub)?totals?|suma|legend|leyenda", re.I)
 PLACEHOLDER = re.compile(r"\{[^{}\n]+\}|<[^>\n]*>")  # {{x}}, {x} and <x> template placeholders
 HR = re.compile(r"\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
-MUST = re.compile(r"(?:PLANNER|STATUS|git|WAVES|NEXT|LAST LOG|PHASE|PLAN-AUDIT|STALE|PENDING-HUMAN|MRS:|ARTIFACTS|DIGEST:|Hotfix:|HOTFIX|ALERT hotfixes|ALERT session plan)")
+MUST = re.compile(r"(?:PLANNER|STATUS|git|WAVES|NEXT|LAST LOG|PHASE|PLAN-AUDIT|STALE|PENDING-HUMAN|MRS:|ARTIFACTS|PROMPTS|DIGEST:|Hotfix:|HOTFIX|ALERT hotfixes|ALERT session plan)")
 MAIN_TRIPLE = re.compile(r"(?:\b([a-e])\s+)?(\d+)\s*Bash\s*·\s*(\d+)\s*(?:Read|Lect\w*)\s*·\s*(\d+)\s*compact\w*", re.I)
 HAND_NAME = re.compile(r"^(.+)-(\d{2,})-([a-e])\.md$")
 PROTOCOL = re.compile(r">\s*\*\*Protocol:\*\*\s*adcm-toolkits\s+(\d+)\.(\d+)(?:\.(\d+))?")
@@ -688,19 +689,35 @@ def installed_courier():
     return max(found)[1] if found else None
 
 
-def artifacts_info(brain, module, courier_arg):
-    def res(state, code, line):
-        return {'state': state, 'exit': code, 'line': line}
-
-    if not any(os.path.isfile(os.path.join(brain, *r.split('/'))) for r in REGISTRY_CANDIDATES):
-        return res('no-registry', None, 'no registry')
+def find_courier(brain, courier_arg):
+    """Path of the courier_preflight.py to run, or None."""
     here = os.path.dirname(os.path.abspath(__file__))
     if courier_arg:
         cands = [os.path.abspath(os.path.expanduser(courier_arg))]
     else:
         cands = [os.path.normpath(os.path.join(here, '..', '..', 'artifact-courier', 'scripts', 'courier_preflight.py')),
                  os.path.join(brain, 'scripts', 'courier_preflight.py')]
-    courier = next((p for p in cands if os.path.isfile(p)), None) or (None if courier_arg else installed_courier())
+    return next((p for p in cands if os.path.isfile(p)), None) or (None if courier_arg else installed_courier())
+
+
+def prompts_url(brain, module, courier_arg):
+    """URL of the published prompts page under the session's account, or None (no row, no url, no preflight)."""
+    courier = find_courier(brain, courier_arg)
+    if courier is None:
+        return None
+    page = os.path.normpath(os.path.join(module or '', 'prompts.html'))
+    rc, out, _ = run([sys.executable, courier, brain, '--block-only', '--account', 'auto', '--only', page], timeout=15)
+    m = re.search(r'\]\((https?://[^)\s]+)\)\s*$', out) if rc == 0 else None
+    return m.group(1) if m else None
+
+
+def artifacts_info(brain, module, courier_arg):
+    def res(state, code, line):
+        return {'state': state, 'exit': code, 'line': line}
+
+    if not any(os.path.isfile(os.path.join(brain, *r.split('/'))) for r in REGISTRY_CANDIDATES):
+        return res('no-registry', None, 'no registry')
+    courier = find_courier(brain, courier_arg)
     if courier is None:
         return res('not-found', None, 'preflight not found (pass --courier)')
     rc, out, _ = run([sys.executable, courier, brain, '--summary'] + (['--module', module] if module else []),
@@ -1456,6 +1473,8 @@ def build(R, width, trim):
         out.append('RESUME ' + clip(R['resume'], 140))
     out += mrs_lines(R, trim)
     out.append('ARTIFACTS ' + R['artifacts']['line'])
+    if R.get('prompts_url'):
+        out.append('PROMPTS ' + R['prompts_url'])
     out.append('DIGEST: ' + ('ok' if R['status'] == 'ok' else 'partial(%s)' % ','.join(R['missing'])))
     return out
 
@@ -1471,7 +1490,7 @@ def render(R, width, cap):
         room = cap - sum(1 for x in out if MUST.match(x))
         optional = [i for i, x in enumerate(out) if not MUST.match(x)][:max(room, 0)]
         out = [x for i, x in enumerate(out) if MUST.match(x) or i in optional]
-    return [x if x.startswith('DIGEST:') else clip(x, width) for x in out]
+    return [x if x.startswith(('DIGEST:', 'PROMPTS ')) else clip(x, width) for x in out]
 
 
 # ---------------------------------------------------------------- devs panel (--devs)
@@ -1993,6 +2012,9 @@ def run_digest(args):
     if args.mrs:
         R['mrs'] = mrs_info(brain)
     R['artifacts'] = artifacts_info(brain, module, args.courier)
+    url = prompts_url(brain, module, args.courier) if R['artifacts']['state'] == 'ok' else None
+    if url:
+        R['prompts_url'] = url
     return emit(args, R, render(R, args.width, args.lines), 0 if R['status'] == 'ok' else 1)
 
 

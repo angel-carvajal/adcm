@@ -54,7 +54,7 @@ the fix.
 6. **Gate** (1 Opus auditor, `templates/auditor-brief.md`): `ship` or `fix-first`. Findings go back by `SendMessage`; a fix on wave N
    is merged up the stack; one re-audit at most; still `fix-first` after it → `PushNotification` `Claude needs you in <folder>` (with `status: "proactive"`; deferred: `ToolSearch` `select:PushNotification`; absent → skip; never retry).
 7. **Handover**: `glab mr update <iid> --ready` per MR in merge order, the PNGs of changed routes with `SendUserFile`, then, only on verdict `ship`, one `PushNotification` (`Claude finished in <folder>`, `status: "proactive"`), then the final message with the `Para ti`
-   lines. MRs are named by iid; there is no links block.
+   lines. MRs are named by iid; there is no links block: every end of the run, a stop included, closes with the prompts line as its LAST line (`references/flow.md` §7).
 
 Modes: **dry run** (`dry run`, `sin push`): phases 0-6 with no push and no MR, branches stay local · **open run** (MRs labelled
 `dependencies` are still open): stop and ask the Reviewer to merge or close them first.

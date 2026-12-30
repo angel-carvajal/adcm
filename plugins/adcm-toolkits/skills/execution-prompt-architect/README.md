@@ -108,7 +108,7 @@ analysis is faster, cheaper and far more precise.
 After the wave prompts are written and before anything is rendered or executed, an `adcm-toolkits:auditor` hunts contradictions
 across the plan documents and the §7 prompts (Step 6b); the owner decides each one, `plan-audit --seal` freezes the result and `plan-audit --check` gates Step 7. Session
 discipline (tool caps, no heavy reads, edit cap, handoff gate, merge and artifact rules) is enforced by the plugin's
-hooks, not by prose: the list lives in `references/orchestrator-rule.md`. Status questions cost one call: `status-digest --mrs`.
+hooks, not by prose: the list lives in `references/orchestrator-rule.md`. Status questions cost two calls: `status-digest --mrs`, then `status-digest --prompt`.
 
 ## Recommended models
 

@@ -96,7 +96,8 @@ HEAD = "⛔ main-thread-guard [{}]: "
 HANDOFF_NEEDS = ("el handoff (≥ 300 caracteres) debe tener estado, pendientes, agentes vivos, siguiente paso y prompt "
                  "de reanudación")
 DELEGATE = "delega en adcm-toolkits:executor o adcm-toolkits:researcher con un brief ≤ 40 líneas"
-STATUS_NOTE = ("Pregunta de estado: 1 llamada — `status-digest --brain <docs_dir> --mrs`; responde con sus links; "
+STATUS_NOTE = ("Pregunta de estado: `status-digest --brain <docs_dir> --mrs` y después `status-digest --brain <docs_dir> --prompt`, copiado "
+               "tal cual (LAUNCH en su propio bloque de código, el prompt en otro); la última línea es el link de su línea PROMPTS; "
                "si imprime STALE dilo y ofrece profundizar; nunca investigues en silencio.")
 MODE_TEXT = {
     "sticky": "[adcm-guard] modo directo ACTIVO hasta `modo orquestador`: R2, R3, R6, X1 y X2 apagadas; T0, R1, R1b y M1 siguen.",

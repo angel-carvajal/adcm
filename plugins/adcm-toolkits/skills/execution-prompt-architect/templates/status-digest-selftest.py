@@ -1383,6 +1383,30 @@ def wave_prompt_phases():
     return {m.group(1): (m.group(2), m.group(3).rstrip("\n")) for m in rx.finditer(wp)}
 
 
+def case_prompts_line(ctx, t):
+    url = "https://claude.ai/code/artifact/00000000-0000-4000-8000-000000000001"
+    row = {"file": "prompts.html", "title": "Prompts", "favicon": "P"}
+    plain = ctx.brain("prl0", simple(), {"artifacts.json": json.dumps({"artifacts": [row]})})
+    t.ok(not [x for x in both(ctx, t, plain, "--no-git")["text"] if x.startswith("PROMPTS")], "a row without url prints no PROMPTS line")
+    b = ctx.brain("prl1", simple(), {"artifacts.json": json.dumps({"active_account": "home", "artifacts": [dict(row, url=url)]})})
+    d = both(ctx, t, b, "--no-git")
+    t.eq(d["text"][-2], "PROMPTS " + url, "PROMPTS line right above DIGEST")
+    t.eq(d.get("prompts_url"), url, "JSON prompts_url")
+    t.ok("PROMPTS " + url in ctx.run(b, "--no-git", "--width", "60", "--lines", "1").out.splitlines(), "never shed, never cut")
+    b = ctx.brain("prl2", simple(), {"artifacts.json": json.dumps({"active_account": "home", "last_session_account": "work",
+                                                                   "artifacts": [dict(row, url=url, url_work=url + "-w")]})})
+    t.eq(both(ctx, t, b, "--no-git")["text"][-2], "PROMPTS " + url + "-w", "the session account's url")
+
+
+def case_prompts_line_in_phase_prompts(ctx, t):
+    cmd = "--block-only --account auto --only prompts.html"
+    for k, (_, body) in wave_prompt_phases().items():
+        t.ok(body.count("PROMPTS LINE (every end of this session") == 1 and cmd in body, f"{k}: carries the PROMPTS LINE paragraph")
+        t.ok("PROMPTS LINE" in body.split("HANDOFF: {{docs_dir}}", 1)[1], f"{k}: closes with it")
+    with open(os.path.join(HERE, "hotfix-prompt.tmpl"), encoding="utf-8") as fh:
+        t.ok(cmd in fh.read(), "hotfix-prompt.tmpl carries it")
+
+
 def case_prompt_launch(ctx, t):
     parts = ["# Acme — Execution protocol\n\n> **Protocol:** adcm-toolkits 0.21.0", "## 7 · Wave prompts"]
     for ph in "ab":
@@ -3487,6 +3511,8 @@ CASES = [
     ("prompt_named", case_prompt_named),
     ("prompt_legacy", case_prompt_legacy),
     ("prompt_missing", case_prompt_missing),
+    ("prompts_line", case_prompts_line),
+    ("prompts_line_in_phase_prompts", case_prompts_line_in_phase_prompts),
     ("prompt_launch", case_prompt_launch),
     ("prompt_real_launch_and_keywords", case_prompt_real_launch_and_keywords),
     ("spend_and_labels", case_spend_and_labels),
