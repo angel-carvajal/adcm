@@ -22,6 +22,8 @@ mr-review approve  --pack DIR [--write]
 
 Errors go to stderr as `mr-review: <message>`. Request text, patches and anything that looks like a secret never reach stdout.
 
+**Rate limits.** A call the forge answers with HTTP 429 (or, on GitHub, a 403 that mentions a rate limit) is sent again after a wait, writes included: the forge did not process it. No other failure is retried. The wait is the forge's `Retry-After` when one `GET user` probe returns it, else 60 s, at most 120 s, and all threads share it. Each wait prints one line on stderr, `mr-review: rate limited by <gitlab|github>; waiting <n> s (<k> of 10)`; a command that is still refused after 10 waits exits 3. Test knob: `MR_REVIEW_RATE_WAIT` (seconds, float) replaces the 60 s default.
+
 ## `fetch`
 
 | Argument | Effect |
@@ -45,11 +47,13 @@ FETCH: ok
 
 or `FETCH: skipped <reason>` (exit 1): `closed`, `merged`, `already reviewed at <sha>`, or no open request for the branch. Only a marker written by the logged-in user counts.
 
+`--force` reviews an already reviewed head again, and also a merged request: the pack is built as for an open one, `meta.json` says `state: merged` and the `REQUEST:` line ends with `(merged)`. It can be reported and commented, never approved. A request closed without a merge is skipped with or without `--force`. After a merge the target's tip holds the change, so the rule files are read at `base_sha`, the commit the diff starts from, and `target_tip_sha` is `null`. Exit 3 when that base cannot be computed or equals the head.
+
 - **Risk** is `high` with more than 8 files, more than 400 changed lines, an incomplete diff, or a path or changed line that touches auth or permissions, payments or money, migrations or schema, CI or deploy config, or dependency manifests. High gives depth `standard`, normal gives `light`.
 - **Language** is a stopword count over title and description; a tie is `en`.
 - **Mode** is `incremental` when an earlier summary by the same user names another head and the two heads can be compared; otherwise `full`.
 - **Context** is `local-git` when the folder is a clone of the same project and holds the head commit, after one `git fetch` of the request's head ref when it is missing. That fetch writes objects only: no branch, no `FETCH_HEAD`, no checkout. Otherwise `api-only`.
-- A head that moves or a target branch that changes during the fetch ends it with exit 3.
+- A head that moves, a target branch that changes, or a merge or close during the fetch ends it with exit 3.
 
 ## `findings`
 
@@ -113,6 +117,7 @@ APPROVABLE: yes|no (<reason>)
 
 | Reason | When |
 |---|---|
+| `already merged: there is nothing left to approve` | the pack is of a merged request; its posted summary says the review was made after the merge |
 | `<n> critical` | a critical finding |
 | `<n> findings rejected by validation` | a rejected finding nobody corrected |
 | `partial review: <the PARTIAL text>` | a diff or the file list is truncated |
@@ -188,7 +193,7 @@ It posts no comment. GitLab gets the reviewed `sha`, GitHub the `commit_id`, so 
 | `head/<path>` | text of each changed file at head, up to 400 KB each and 150 files. `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and anything under `.claude/`, in any case, get a `.txt` suffix so no tool loads them as instructions. A name already taken, ignoring case, gets `~2`; `head_file` has the exact name |
 | `threads.json` | discussions: `id`, `kind`, `path`, `line`, `side`, `resolved` (`null` on GitHub, whose REST API does not say), `own`, `notes` |
 | `previous.json` | only on a re-review: `reviewed_head`, `summary`, `findings` (each `title` as it was written, without secrets), `changed_files` |
-| `rules/index.json`, `rules/NNN-<name>` | rule files from the tip of the target branch, never from the head: `CLAUDE.md`, `AGENTS.md`, `REVIEW.md`, `CONTRIBUTING.md` in the root and the folders above changed files, `.claude/rules/*.md`, then `--rules`. Each entry has `path`, `file`, `scope`, `origin`, `truncated` (cut at 200 KB), `sanitised` |
+| `rules/index.json`, `rules/NNN-<name>` | rule files from the tip of the target branch (for a merged request, from `base_sha`), never from the head: `CLAUDE.md`, `AGENTS.md`, `REVIEW.md`, `CONTRIBUTING.md` in the root and the folders above changed files, `.claude/rules/*.md`, then `--rules`. Each entry has `path`, `file`, `scope`, `origin`, `truncated` (cut at 200 KB), `sanitised` |
 | `evidence/index.json`, `evidence/NN.<ext>` | images and videos of the description and notes, up to 20, only from the forge's upload hosts. Only the first 100,000 characters of each text are searched; an item says so when there was more. Per item: `name`, `from`, `status` (`ok`, `failed`, `skipped`), `reason`, `kind`, `file`, `frames`, `inspected`. A video gives up to 6 frames with `ffmpeg`; without it, `inspected` is false |
 | `review-rules.md` | copy of the skill's review rules |
 | `findings.json`, `verdicts.json`, `final.json` | written by the commands above |

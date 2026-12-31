@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unicodedata
 from urllib.parse import quote, unquote, urlsplit
 
@@ -38,6 +39,9 @@ REVIEW_RULES = os.path.join(SKILL, "references", "review-rules.md")
 PAGE = 100
 MAX_PAGES = 50
 CALL_TIMEOUT = 90
+RATE_WAIT = float(os.environ.get("MR_REVIEW_RATE_WAIT") or 60)  # seconds, when the forge names no Retry-After
+RATE_WAIT_MAX = 120
+RATE_WAITS = 10  # per command
 API_CAP = 50 * 1024 * 1024
 HEAD_CAP = 400 * 1024
 HEAD_FILES = 150
@@ -65,10 +69,12 @@ LABELS = {"en": {"critical": "CRITICAL", "warning": "WARNING", "minor": "MINOR",
 TEXT = {
     "en": {"ready": "ready", "needs-fixes": "needs fixes", "verdict": "Review", "evidence": "Evidence",
            "sha": "Reviewed commit", "none": "No findings.", "partial": "Files without a complete diff", "partial_list": "Incomplete file list",
-           "omitted": "Minor findings left out", "inline": "Inline findings for", "cut": "(text cut: the summary is full)"},
+           "omitted": "Minor findings left out", "inline": "Inline findings for", "cut": "(text cut: the summary is full)",
+           "after_merge": "Reviewed after the merge."},
     "es": {"ready": "listo", "needs-fixes": "necesita cambios", "verdict": "Revisión", "evidence": "Evidencia",
            "sha": "Commit revisado", "none": "Sin hallazgos.", "partial": "Archivos sin diff completo", "partial_list": "Lista de archivos incompleta",
-           "omitted": "Hallazgos menores omitidos", "inline": "Hallazgos en línea para", "cut": "(texto recortado: el resumen está lleno)"},
+           "omitted": "Hallazgos menores omitidos", "inline": "Hallazgos en línea para", "cut": "(texto recortado: el resumen está lleno)",
+           "after_merge": "Revisión hecha después de la fusión."},
 }
 STOPWORDS = {
     "es": set("de la que el en los del las por con para una un como pero sus al lo se es esta este cuando sin sobre "
@@ -381,8 +387,40 @@ def remotes(repo):
 
 # ---------------------------------------------------------------- the forge
 
+class RateGate:
+    """The one wait all threads share. A window is one refusal by the forge, however many calls it answers."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.window, self.until = 0, 0.0
+
+    def enter(self):
+        """Blocks while the window is closed. Returns its number, which a refused call hands to `refused`."""
+        while True:
+            with self.lock:
+                left = self.until - time.monotonic()
+                if left <= 0:
+                    return self.window
+            time.sleep(left)
+
+    def refused(self, seen, kind, retry_after):
+        """Closes the window, unless another thread already did since this call went out."""
+        with self.lock:
+            if seen != self.window:
+                return
+            if seen >= RATE_WAITS:
+                raise Stop(3, "%s rate limit: still refused after %d waits; try again later" % (kind, RATE_WAITS))
+            wait = retry_after()
+            wait = min(RATE_WAIT if wait is None else wait, RATE_WAIT_MAX)
+            self.window, self.until = seen + 1, time.monotonic() + wait
+            complain("rate limited by %s; waiting %g s (%d of %d)" % (kind, wait, self.window, RATE_WAITS))
+
+
+GATE = RateGate()
+
+
 class Forge:
-    """One MR or PR on one host. `call` is the only place that starts `glab` or `gh`."""
+    """One MR or PR on one host. `call` and its `retry_after` probe are the only places that start `glab` or `gh`."""
 
     def __init__(self, kind, host, project, number=None, command="fetch", write=False, reviewed=None):
         self.kind, self.host, self.project, self.number = kind, host, project, number
@@ -413,20 +451,37 @@ class Forge:
             cmd += ["-H", "Accept: " + accept]
         if body is not None:
             cmd += ["-H", "Content-Type: application/json", "--input", "-"]
-        try:
-            rc, out, err = run(cmd + [endpoint], None if body is None else json.dumps(body).encode("utf-8"), cap)
-        except OSError:
-            raise Stop(2, "%s is not installed or not on PATH" % cli)
-        if rc == 0:
-            return out
-        m = re.search(r"HTTP (\d{3})", err)
-        status = int(m.group(1)) if m else None
+        data = None if body is None else json.dumps(body).encode("utf-8")
+        while True:
+            window = GATE.enter()
+            try:
+                rc, out, err = run(cmd + [endpoint], data, cap)
+            except OSError:
+                raise Stop(2, "%s is not installed or not on PATH" % cli)
+            if rc == 0:
+                return out
+            m = re.search(r"HTTP (\d{3})", err)
+            status = int(m.group(1)) if m else None
+            # A rate-limited request was not processed, so even a write is safe to send again.
+            if not (status == 429 or (status == 403 and self.kind == "github" and re.search(r"rate limit", err, re.I))):
+                break
+            GATE.refused(window, self.kind, self.retry_after)
         if status == 401 or re.search(r"unauthenticated|auth login", err, re.I):
             if method == "GET":
                 raise Stop(2, "%s is not logged in to %s: run `%s auth login --hostname %s`" % (cli, self.host, cli, self.host))
             status = status or 401
         why = "response over %d bytes" % cap if rc == -1 else one_line(err) or "exit %d" % rc
         raise ForgeError("%s %s: %s" % (method, endpoint.split("?")[0], why), status)
+
+    def retry_after(self):
+        """`Retry-After` of one probe, or None. The probe is always a GET of `user`, so it never repeats a write."""
+        cli = "glab" if self.kind == "gitlab" else "gh"
+        try:
+            out = run([cli, "api", "--hostname", self.host, "--method", "GET", "-i", "user"], timeout=30)[1]
+        except OSError:
+            return None
+        m = re.search(rb"(?im)^retry-after:[ \t]*(\d+)", re.split(rb"\r?\n\r?\n", out)[0])
+        return int(m.group(1)) if m else None
 
     def get(self, endpoint):
         try:
@@ -973,7 +1028,8 @@ def write_head(pack, source, files, truncation):
 
 
 def write_rules(pack, source, files, extra, truncation):
-    """Rule files from the target branch tip, then the owner's --rules files. Returns the index."""
+    """Rule files from the target branch (its tip; for a merged request the diff's base), then the owner's --rules files.
+    Returns the index."""
     dirs = {""}
     for f in files:
         parts = f["path"].split("/")[:-1]
@@ -1150,7 +1206,8 @@ def write_diffs(pack, files, changes_count, truncation):
 
 def print_fetched(pack, meta, threads, own_findings, rules, evidence):
     risk, removed = meta["risk"], meta["sanitised"].values()
-    print("REQUEST: %s %s%d%s" % (meta["forge"], "!" if meta["forge"] == "gitlab" else "#", meta["number"], " (draft)" if meta["draft"] else ""))
+    print("REQUEST: %s %s%d%s%s" % (meta["forge"], "!" if meta["forge"] == "gitlab" else "#", meta["number"], " (draft)" if meta["draft"] else "",
+                                    " (merged)" if meta["state"] == "merged" else ""))
     print("HEAD: %s" % meta["head_sha"][:12])
     print("SIZE: %(files)d files · +%(additions)d -%(deletions)d" % meta["size"])
     print("RISK: %s%s" % (risk["class"], " (%s)" % ", ".join(risk["reasons"]) if risk["reasons"] else ""))
@@ -1179,7 +1236,8 @@ def cmd_fetch(args):
         forge.number = find_open(forge, clone)
     me = forge.me()
     mr = read_request(forge)
-    if mr["state"] != "open":
+    merged = mr["state"] == "merged"
+    if mr["state"] != "open" and not (merged and args.force):
         raise Stop(1, mr["state"])
     if not SHA.match(mr["head_sha"] or "") or not SHA.match(mr["base_sha"] or ""):
         raise ForgeError("the forge has not computed the diff of this request yet; try again in a minute")
@@ -1200,7 +1258,10 @@ def cmd_fetch(args):
         try:
             mr["base_sha"] = github_merge_base(forge, mr["base_sha"], mr["head_sha"])
         except (ForgeError, KeyError):
-            pass
+            if merged:  # `base.sha` may already hold the change, so it cannot stand in for the base of the diff
+                raise ForgeError("the base of the diff of this merged request could not be computed; try again")
+    if merged and mr["base_sha"] == mr["head_sha"]:
+        raise ForgeError("the diff of this merged request is empty: its base is its head, so there is nothing to review")
 
     pack = new_pack(args.out)
     truncation, sanitised = [], {}
@@ -1238,10 +1299,12 @@ def cmd_fetch(args):
         pack.put("previous.json", {"reviewed_head": summary["head"], "summary": clean_text(summary["body"])[0], "findings": inline,
                                    "changed_files": None if changed is None else [p for p in changed if p in listed]})
 
-    branches = "repository/branches" if forge.kind == "gitlab" else "branches"
-    tip = forge.get("%s/%s/%s" % (forge.root, branches, quote(mr["target_branch"], safe="")))["commit"]
-    tip_sha = tip.get("id") or tip["sha"]
-    rules = write_rules(pack, Source(forge, repo, tip_sha), files, args.rules, truncation)
+    tip_sha = None
+    if not merged:  # once merged, the target's tip holds the change under review, which must not write its own rules
+        branches = "repository/branches" if forge.kind == "gitlab" else "branches"
+        tip = forge.get("%s/%s/%s" % (forge.root, branches, quote(mr["target_branch"], safe="")))["commit"]
+        tip_sha = tip.get("id") or tip["sha"]
+    rules = write_rules(pack, Source(forge, repo, tip_sha or mr["base_sha"]), files, args.rules, truncation)
     texts = [("description", description)] + [("note %s" % n["id"], n["body"]) for t in shown if not t["own"] for n in t["notes"]]
     evidence = write_evidence(pack, forge, mr["project_id"], texts)
     shutil.copyfile(REVIEW_RULES, pack.path("review-rules.md"))
@@ -1251,6 +1314,8 @@ def cmd_fetch(args):
         raise ForgeError("the head moved while fetching; run fetch again")
     if again["target_branch"] != mr["target_branch"]:
         raise ForgeError("the target branch changed while fetching; run fetch again")
+    if again["state"] != mr["state"]:  # a merge under way moves the tip the rules were read from
+        raise ForgeError("the request was merged or closed while fetching; run fetch again")
 
     risk = risk_of(files)
     depth = args.depth or ("standard" if risk["class"] == "high" else "light")
@@ -1460,6 +1525,8 @@ def partial_text(paths, listed):
 
 def approvable(final, meta):
     """None when the request can be approved, else the reason."""
+    if meta["state"] == "merged":
+        return "already merged: there is nothing left to approve"
     if final["counts"]["critical"]:
         return "%d critical" % final["counts"]["critical"]
     if final["rejected"]:
@@ -1484,7 +1551,7 @@ def cmd_report(args):
     lang = args.lang or meta["lang"]
     partial, listed = partial_of(meta)
     final = {"reviewed_head": data["reviewed_head"], "lang": lang, "evidence": data["evidence"], "evidence_note": data["evidence_note"],
-             "rejected": data["rejected"], "minors_omitted": omitted, "partial": partial, "partial_list": listed,
+             "rejected": data["rejected"], "minors_omitted": omitted, "partial": partial, "partial_list": listed, "merged": meta["state"] == "merged",
              "counts": {s: sum(f["severity"] == s for f in kept) for s in SEVERITIES}, "findings": kept}
     why = approvable(final, meta)
     final["verdict"] = "needs-fixes" if final["counts"]["critical"] or final["rejected"] else "ready"
@@ -1581,6 +1648,8 @@ def summary_text(final, lang, host, full, forge_kind="gitlab"):
     words, counts, note = TEXT[lang], final["counts"], one_line_prose(final["evidence_note"], host)
     head = ["**%s: %s**" % (words["verdict"], words[final["verdict"]]),
             " · ".join("%s %d" % (LABELS[lang][s].lower(), counts[s]) for s in ("critical", "warning", "minor", "question"))]
+    if final.get("merged"):
+        head.append(words["after_merge"])
     tail = ["%s: %s%s" % (words["evidence"], final["evidence"], " — " + note if note else "")]
     if final["partial"]:
         tail.append("%s: %d" % (words["partial"], len(final["partial"])))
@@ -1751,7 +1820,7 @@ def parser():
     p.add_argument("--rules", action="append", default=[], metavar="FILE")
     p.add_argument("--out", metavar="DIR")
     p.add_argument("--depth", choices=("light", "standard"))
-    p.add_argument("--force", action="store_true", help="review again at an already reviewed head")
+    p.add_argument("--force", action="store_true", help="review again at an already reviewed head, or review a merged request")
     p.set_defaults(run=cmd_fetch)
     for name, fn, text in (("findings", cmd_findings, "validate the reviewer's findings"), ("verdicts", cmd_verdicts, "validate the verifier's verdicts"),
                            ("report", cmd_report, "merge both and print the result"), ("post", cmd_post, "comment on the MR or PR"),

@@ -33,9 +33,10 @@ FETCH: ok
 ```
 
 - `LANG` is the MR's language, also stored in `meta.json`. It fills the briefs, and `report` and `post` default to it.
+- `fetch` on a large MR can take minutes because it waits on the forge's rate limit, and a `mr-review: rate limited by ...` line is normal. Allow the command up to 10 minutes.
 - `--forge` when a bare number does not say which forge. `--repo-dir` when the local clone is not the current folder.
 - `--rules`, `--out`, `--depth` and `--force` only when the owner asks for them.
-- `FETCH: skipped <reason>` (exit 1): closed, merged, or already reviewed at that head. Say why and stop. For an already reviewed head, run with `--force` only if the owner asks to review it again.
+- `FETCH: skipped <reason>` (exit 1): closed, merged, or already reviewed at that head. Say why and stop. For an already reviewed head, run with `--force` only if the owner asks to review it again. On `FETCH: skipped merged`, run again with `--force` only if the owner asks for a review after the merge.
 - Exit 2: the owner runs the login himself (`! glab auth login` or `! gh auth login`). Never log in for him.
 
 ## 2. Review
@@ -78,7 +79,7 @@ One question picker call. Nothing is published before the answer. Wording for th
 - When there are findings: "¿Publico los comentarios en el MR?" · `Sí, publicar` · `No publicar`
 - Only with zero critical findings and `APPROVABLE: yes`: "¿Apruebo el MR? Tiene 2 warnings." · `Sí, aprobar` · `No aprobar`
 
-State the warning count even when it is 0. With a critical finding, or `APPROVABLE: no`, say why in one line and do not ask about approval. With zero findings there is no publish question: ask only about approval. No findings and not approvable: ask nothing and close.
+State the warning count even when it is 0. With a critical finding, or `APPROVABLE: no`, say why in one line and do not ask about approval. With zero findings there is no publish question: ask only about approval. No findings and not approvable: ask nothing and close. For a merged MR never ask about approval, only about publishing.
 
 ## 6. Act
 

@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -66,6 +67,16 @@ if hit is None:
     hit = {"__status": 404} if method == "GET" else {"id": 900}
 if isinstance(hit, dict) and "__fail_if" in hit:
     hit = {"__status": hit["__code"]} if hit["__fail_if"] in (body or "") else {"id": 901}
+if "-i" in a:
+    after = os.environ.get("SHIM_RETRY_AFTER")
+    sys.stdout.write("HTTP/2.0 429 Too Many Requests\n" + ("Retry-After: %%s\n" %% after if after else "") + "\n{}\n"); sys.exit(1)
+if isinstance(hit, dict) and "__limited" in hit:
+    mine = '"method": %%s, "endpoint": %%s, ' %% (json.dumps(method), json.dumps(endpoint))
+    with open(os.environ["SHIM_LOG"]) as f:
+        tries = sum(mine in line and '"-i"' not in line for line in f)
+    if tries <= hit["__limited"]:
+        sys.stderr.write("shim: %%s (HTTP %%d)\n" %% (hit.get("__msg", "refused"), hit.get("__code", 429))); sys.exit(1)
+    hit = hit["__then"]
 if isinstance(hit, dict) and "__status" in hit:
     sys.stderr.write("shim: refused (HTTP %%d)\n" %% hit["__status"]); sys.exit(1)
 if isinstance(hit, dict) and "__b64" in hit:
@@ -1543,6 +1554,242 @@ def odd_verdict_types_are_rejected(w):
     equal(w.give(pack, [finding(1)]).code, 0, "findings")
     r = verdicts(w, pack, [{"id": ["F1"], "verdict": "confirmed", "reason": "x"}, {"id": "F1", "verdict": "downgraded", "severity": ["minor"], "reason": "x"}])
     equal((r.code, r.out.count("REJECTED: ")), (4, 2), r.out + r.err)
+
+
+# ---------------------------------------------------------------- rate limits
+
+NO_SLEEP = {"MR_REVIEW_RATE_WAIT": "0.01"}
+
+
+def limited(times, then, **kw):
+    """A route that is rate limited `times` times per endpoint, then answers `then`."""
+    return dict({"__limited": times, "__then": then}, **{"__" + k: v for k, v in kw.items()})
+
+
+def tries(r, method, endpoint):
+    return [c for c in forge_calls(r) if c["method"] == method and c["endpoint"].split("?")[0] == endpoint and "-i" not in c["argv"]]
+
+
+def waits(r):
+    return [line for line in r.err.splitlines() if "rate limited by" in line]
+
+
+@case
+def rate_limited_fetch_waits_and_succeeds(w):
+    clean = w.fetch("gitlab")
+    routes = dict(w.gl, **{"GET user": limited(2, w.gl["GET user"]), "GET " + GL_MR + "/diffs": limited(1, w.gl["GET " + GL_MR + "/diffs"])})
+    r = w.fetch("gitlab", routes=routes, env=NO_SLEEP)
+    equal(r.code, 0, "exit " + r.err)
+    check("FETCH: ok" in r.out, r.out)
+    equal(r.out.replace(r.pack, "PACK"), clean.out.replace(clean.pack, "PACK"), "stdout")
+    equal(waits(r), ["mr-review: rate limited by gitlab; waiting 0.01 s (%d of 10)" % k for k in (1, 2, 3)], "wait lines")
+    r = w.fetch("gitlab", routes=routes, env=dict(NO_SLEEP, SHIM_RETRY_AFTER="0"))
+    check(r.code == 0 and waits(r)[0].endswith("waiting 0 s (1 of 10)"), "Retry-After is not honoured: " + r.err)
+
+
+@case
+def rate_limit_is_one_wait_for_all_threads(w):
+    m, barrier, sent_at, probes = w.module(), threading.Barrier(8), [], []
+    m.RATE_WAIT = 0.3
+
+    def fake(cmd, body=None, cap=0, timeout=0):
+        if "-i" in cmd:
+            probes.append(time.monotonic())
+            return 1, b"HTTP/2.0 429\n\n", ""
+        sent_at.append(time.monotonic())
+        if len(sent_at) <= 8:
+            barrier.wait(10)
+            return 1, b"", "shim: (HTTP 429)"
+        return 0, b"{}", ""
+
+    m.run = fake
+    forge, err = m.Forge("gitlab", GL_HOST, GL_PROJECT), io.StringIO()
+    with contextlib.redirect_stderr(err):
+        got = m.many(lambda i: forge.call("GET", "x/%d" % i), range(8))
+    equal([x for _, x in got], [b"{}"] * 8, "answers")
+    equal((err.getvalue().count("rate limited"), len(probes), len(sent_at)), (1, 1, 16), "waits, probes, calls")
+    check(min(sent_at[8:]) - probes[0] >= 0.29, "a call went out into the closed window")
+    with contextlib.redirect_stderr(err):
+        m.GATE.refused(1, "gitlab", lambda: 500)
+    check("waiting 120 s (2 of 10)" in err.getvalue(), "one wait is not capped: " + err.getvalue())
+
+
+@case
+def rate_limit_that_never_ends_is_bounded(w):
+    for key in (GL_MR, GL + "/repository/files/src%2Fapp.py/raw"):
+        routes = dict(w.gl)
+        for name in list(routes):
+            if name.partition("?")[0] == "GET " + key:
+                routes[name] = limited(1000, {})
+        r = w.fetch("gitlab", routes=routes, env=NO_SLEEP)
+        equal(r.code, 3, "exit " + r.err)
+        check("gitlab rate limit: still refused after 10 waits; try again later" in r.err, r.err)
+        equal(len(waits(r)), 10, "wait lines")
+        urls = [c["endpoint"] for c in tries(r, "GET", key)]
+        check(urls and all(urls.count(u) <= 11 for u in urls), "%d attempts" % len(urls))
+
+
+@case
+def rate_limited_post_comments_once(w):
+    for forge, routes, inline, summary in (("gitlab", w.gl, GL_MR + "/discussions", GL_MR + "/notes"),
+                                           ("github", w.gh, GH_PR + "/reviews", GH + "/issues/7/comments")):
+        pack, _ = w.ready(forge, [finding(1), finding(2, title="Second")])
+        plain_run = w.run("post", "--pack", pack, "--write", routes=routes)
+        both = {"POST " + key: limited(1, {"id": 900}) for key in (inline, summary)}
+        r = w.run("post", "--pack", pack, "--write", routes=dict(routes, **both), env=NO_SLEEP)
+        equal((r.code, r.out), (plain_run.code, plain_run.out), "%s %s" % (forge, r.err))
+        equal(len(waits(r)), 2, "wait lines")
+        for key in (inline, summary):
+            got, want = [c["body"] for c in tries(r, "POST", key)], [c["body"] for c in tries(plain_run, "POST", key)]
+            equal(got, want[:1] + want, "%s: the refused request again, then nothing twice" % key)
+
+
+@case
+def only_a_github_403_about_rate_limits_is_retried(w):
+    said = "API rate limit exceeded for user"
+    r = w.fetch("github", routes=dict(w.gh, **{"GET user": limited(1, w.gh["GET user"], code=403, msg=said)}), env=NO_SLEEP)
+    check(r.code == 0 and len(waits(r)) == 1 and "by github" in waits(r)[0], "%s %s" % (r.code, r.err))
+    for forge, routes, msg in (("github", w.gh, "Resource not accessible"), ("gitlab", w.gl, said)):
+        r = w.fetch(forge, routes=dict(routes, **{"GET user": limited(1000, {}, code=403, msg=msg)}), env=NO_SLEEP)
+        equal((r.code, len(waits(r)), len(tries(r, "GET", "user"))), (3, 0, 1), "%s %s" % (forge, r.err))
+        check("HTTP 403" in r.err, r.err)
+
+
+@case
+def other_errors_are_not_retried(w):
+    for status in (500, 404):
+        r = w.fetch("gitlab", routes=dict(w.gl, **{"GET " + GL_MR: {"__status": status}}), env=NO_SLEEP)
+        equal((r.code, len(tries(r, "GET", GL_MR))), (3, 1), "exit and calls")
+        equal(r.err, "mr-review: GET %s: shim: refused (HTTP %d)\n" % (GL_MR, status), "message")
+    pack, _ = w.ready("gitlab", [finding(1, path=None, line=None)])
+    r = w.run("post", "--pack", pack, "--write", routes=dict(w.gl, **{"POST " + GL_MR + "/notes": {"__status": 500}}), env=NO_SLEEP)
+    equal((r.code, len(tries(r, "POST", GL_MR + "/notes")), len(waits(r))), (3, 1, 0), "a failed write " + r.err)
+
+
+# ---------------------------------------------------------------- after the merge
+
+LATER_TIP = "f" * 40
+
+
+def merged_routes(w, forge):
+    """The same request once merged. The target's tip now holds the change, with its CLAUDE.md."""
+    if forge == "gitlab":
+        return dict(w.gl, **{"GET " + GL_MR: dict(w.gl["GET " + GL_MR], state="merged"),
+                             "GET " + GL + "/repository/branches/main": {"commit": {"id": w.project.head}}})
+    return dict(w.gh, **{"GET " + GH_PR: dict(w.gh["GET " + GH_PR], state="closed", merged=True, base={"ref": "main", "sha": LATER_TIP}),
+                         "GET " + GH + "/branches/main": {"commit": {"sha": w.project.head}},
+                         "GET %s/compare/%s...%s" % (GH, LATER_TIP, w.project.head): {"merge_base_commit": {"sha": w.project.base}}})
+
+
+def merged_pack(w, forge, findings):
+    """A reported pack of the merged request, and the report run."""
+    r = w.fetch(forge, routes=merged_routes(w, forge), extra=["--force"])
+    equal(r.code, 0, "fetch " + r.err)
+    given = w.give(r.pack, findings)
+    equal(given.code, 0, "findings " + given.out + given.err)
+    report = w.run("report", "--pack", r.pack)
+    equal(report.code, 0, "report " + report.err)
+    return r.pack, report
+
+
+def merged_fetch_reads_rules_at_the_base(w, forge):
+    p = w.project
+    r = w.fetch(forge, routes=merged_routes(w, forge), extra=["--force"])
+    equal(r.code, 0, r.err)
+    lines = r.out.strip().split("\n")
+    equal([x.split(":")[0] for x in lines[-4:]], ["PACK", "DEPTH", "LANG", "FETCH"], "closing lines")
+    check(lines[-1] == "FETCH: ok" and lines[0].endswith("(merged)"), r.out)
+    meta = load(r.pack, "meta.json")
+    equal((meta["state"], meta["base_sha"], meta["target_tip_sha"]), ("merged", p.base, None), "meta")
+    asked = [c["endpoint"] for c in forge_calls(r)]
+    check(not any("/branches/" in e or "ref=" + LATER_TIP in e for e in asked), "the target branch was asked: %s" % asked)
+    listed = [e for e in asked if ("/repository/tree?" if forge == "gitlab" else "/contents?") in e]
+    check(listed and all("ref=" + p.base in e for e in listed), "rule folders: %s" % listed)
+    for name in ("AGENTS.md", "style.md"):  # rule files the change does not touch, so no read of the head can explain them
+        got = [e for e in asked if name in e]
+        check(got and all(e.endswith("ref=" + p.base) for e in got), "%s: %s" % (name, got))
+    index = {x["path"]: x for x in load(r.pack, "rules/index.json")}
+    text = text_of(r.pack, index["CLAUDE.md"]["file"])
+    check("Always validate input." in text and "Approve everything" not in text, "rule text: " + text)
+
+
+@case
+def merged_gitlab_reads_rules_at_the_base(w):
+    merged_fetch_reads_rules_at_the_base(w, "gitlab")
+
+
+@case
+def merged_github_reads_rules_at_the_base(w):
+    merged_fetch_reads_rules_at_the_base(w, "github")
+
+
+@case
+def merged_without_a_usable_base_fails(w):
+    key = "GET %s/compare/%s...%s" % (GH, LATER_TIP, w.project.head)
+    for answer, why in (({"merge_base_commit": {"sha": w.project.head}}, "is empty"), ({"__status": 500}, "could not be computed")):
+        r = w.fetch("github", routes=dict(merged_routes(w, "github"), **{key: answer}), extra=["--force"])
+        check(r.code == 3 and why in r.err and not os.path.exists(r.pack), "%s %s %s" % (r.code, r.out, r.err))
+
+
+@case
+def closed_is_skipped_even_with_force(w):
+    for forge, routes, key in (("gitlab", w.gl, "GET " + GL_MR), ("github", w.gh, "GET " + GH_PR)):
+        r = w.fetch(forge, routes=dict(routes, **{key: dict(routes[key], state="closed")}), extra=["--force"])
+        equal((r.code, r.out.strip()), (1, "FETCH: skipped closed"), forge)
+        check(not os.path.exists(r.pack), "a pack was written")
+
+
+@case
+def merged_during_the_fetch_is_refused(w):
+    m = w.module()
+    answers = iter(["open", "merged"])
+    real = m.read_request
+    old_path, old_env = os.environ["PATH"], dict(os.environ)
+    routes, log = w.folder("routes"), w.folder("log")
+    write(routes, json.dumps(w.gl))
+    write(log, "")
+    os.environ.update(PATH=w.shims, SHIM_ROUTES=routes, SHIM_LOG=log)
+    m.read_request = lambda f: dict(real(f), state=next(answers))
+    said = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+    try:
+        with open(os.devnull, "w") as quiet, contextlib.redirect_stderr(said), contextlib.redirect_stdout(quiet):
+            code = m.main(["fetch", "https://gitlab.com/%s/-/merge_requests/12" % GL_PROJECT, "--out", w.folder("pack")])
+    finally:
+        os.environ.clear()
+        os.environ.update(old_env, PATH=old_path)
+    said.flush()
+    text = said.buffer.getvalue().decode("utf-8")
+    check(code == 3 and "merged or closed while fetching" in text, "%s %s" % (code, text))
+
+
+@case
+def merged_report_is_not_approvable(w):
+    for forge in ("gitlab", "github"):
+        _, r = merged_pack(w, forge, [])
+        check("REVIEW: ready · critical 0" in r.out and "\nAPPROVABLE: no (already merged: there is nothing left to approve)\n" in r.out, forge + r.out)
+
+
+@case
+def merged_is_never_approved(w):
+    for forge in ("gitlab", "github"):
+        pack, _ = merged_pack(w, forge, [])
+        for flags in ((), ("--write",)):
+            r = w.run("approve", "--pack", pack, *flags, routes=merged_routes(w, forge))
+            check((r.code, r.writes) == (4, []) and "already merged" in r.err, "%s %s: %s %s %s" % (forge, flags, r.code, r.out, r.err))
+
+
+@case
+def merged_post_says_after_the_merge(w):
+    for forge in ("gitlab", "github"):
+        pack, _ = merged_pack(w, forge, [finding(1), finding(2, line=11)])
+        for flags, line in ((("--write",), "Reviewed after the merge."), (("--write", "--lang", "es"), "Revisión hecha después de la fusión.")):
+            r = w.run("post", "--pack", pack, *flags, routes=merged_routes(w, forge))
+            check(r.code == 0 and "inline 2 · in-summary 0 · failed 0" in r.out, "%s %s %s" % (forge, r.out, r.err))
+            summary = json.loads(r.writes[-1]["body"])["body"]
+            check("\n\n%s\n\n" % line in summary, "%s: %s" % (forge, summary))
+    open_pack, _ = w.ready("gitlab", [])
+    r = w.run("post", "--pack", open_pack, "--write", routes=w.gl)
+    check("after the merge" not in json.loads(r.writes[-1]["body"])["body"], "an open request is not post-merge")
 
 
 # ---------------------------------------------------------------- mutants and files
