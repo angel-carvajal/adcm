@@ -52,6 +52,10 @@ Garantiza tres cosas cada vez que un turno intenta cerrar:
      URL o lleva `in_close_block: false` (`--block-only` no la imprime). No pide un courier: basta la línea que imprime
      `courier-preflight ... --only prompts.html`. Con bloque de courier, la línea va dentro del bloque final.
 
+Cuando el hook `session-links` del plugin corre en la sesión (dejó su latido `alive-<session_id>` en su carpeta de datos),
+y el latido es de los últimos 10 s,
+los links de cierre son solo suyos: el guard no exige nada de los puntos 2 y 3. Courier y frescura no cambian.
+
 Descubrimiento del registro: sube desde `cwd` buscando `ai/ai-brain/artifacts.json` o
 `ai-brain/artifacts.json`, deteniéndose en el home del usuario (nunca lo rebasa, para
 que un registro ajeno no capture proyectos no relacionados). Sin registro → no-op
@@ -72,6 +76,7 @@ Instalación (user settings, event Stop):
 
 Fuente canónica: plugin adcm-toolkits → skills/execution-prompt-architect/templates/artifact-guard.py
 """
+import glob
 import hashlib
 import json
 import os
@@ -98,6 +103,9 @@ STATUS_CMD = re.compile(RUN_PREFIX + r"status[-_]digest(?:\.py)?\b(?![^;&|\n]*\s
 LINK_CMD = re.compile(RUN_PREFIX + r"courier[-_]preflight(?:\.py)?\b")
 NEUTRAL_TOOLS = ("Skill", "ToolSearch")  # cargar un skill o un tool no cambia la naturaleza del turno
 RETURN_SKEW = 2  # segundos de tolerancia entre el sello del RETURN y el mtime de un doc de cierre
+OWNER_WAIT_SECS = 1.5  # espera máxima del latido de session-links: los dos hooks de Stop corren a la vez
+OWNER_WAIT_STEP = 0.1
+OWNER_FRESH_SECS = 10  # un latido más viejo es de un hook que dejó de correr
 
 
 def real(path):
@@ -351,7 +359,7 @@ def parse_transcript(path):
     launched = {}  # tool_use id -> epoch del lanzamiento (solo si el transcript trae timestamp)
     open_agents, anon = {}, 0  # toda la sesión: sub-agentes sin RETURN (tool_use id -> agentId) y RETURNs sin id
     seen = set()  # agentIds vistos (acusados, cerrados o adoptados): un RETURN con uno de ellos es un duplicado
-    with open(path, encoding="utf-8") as fh:
+    with open(path, encoding="utf-8", errors="replace") as fh:
         for n, line in enumerate(fh):
             try:
                 e = json.loads(line)
@@ -715,6 +723,23 @@ def safe_rel(path):
         return path
 
 
+def links_owner_alive(session_id):
+    """True si `session-links` acaba de dejar su latido en esta sesión. Solo instalado como `<config>/hooks/artifact-guard.py`."""
+    hooks = os.path.dirname(os.path.abspath(__file__))
+    data = os.path.join(os.path.dirname(hooks), "plugins", "data")
+    if os.path.basename(hooks) != "hooks" or not glob.glob(os.path.join(glob.escape(data), "adcm-toolkits-*")):
+        return False
+    sid = re.sub(r"[^\w.-]", "_", str(session_id or "session"))
+    pattern = os.path.join(glob.escape(data), "adcm-toolkits-*", "session-links", "alive-" + sid)
+    deadline = time.time() + OWNER_WAIT_SECS
+    # -1: the file system clock may run a hair ahead; a heartbeat dated further in the future proves nothing.
+    while not any(-1 <= time.time() - os.path.getmtime(p) <= OWNER_FRESH_SECS for p in glob.glob(pattern)):
+        if time.time() >= deadline:
+            return False
+        time.sleep(OWNER_WAIT_STEP)
+    return True
+
+
 def main():
     try:
         hook_input = json.load(sys.stdin)
@@ -724,6 +749,9 @@ def main():
         hook_input = {}
     try:
         stale, links, pending = check(hook_input)
+        # Los links de cierre son de session-links cuando está vivo: aquí solo quedan courier y frescura.
+        if links and not pending and links_owner_alive(hook_input.get("session_id")):
+            links = dict(links, no_prompts=False) if "no_courier" in links else None
         # v7: el mensaje final puede no estar aún en el transcript; solo el resultado "faltan links" reintenta.
         if not stale and not pending and links and "no_courier" not in links and (links["missing"] or links.get("no_prompts")):  # MUTATION-KEY: retry_removed
             deadline = time.time() + FLUSH_RETRY_SECS

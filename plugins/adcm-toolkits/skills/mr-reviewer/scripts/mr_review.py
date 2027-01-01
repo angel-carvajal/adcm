@@ -3,11 +3,12 @@
 
 Fetches one GitLab merge request or GitHub pull request into a local pack, validates the findings and verdicts an
 agent wrote about it, prints a report and, only with --write, posts comments or approves. Stdlib only, Python 3.8+.
-Every forge call goes through `glab api` or `gh api` with the CLI's own login; this script never reads a token.
+Every forge call goes through `glab api` or `gh api` with the CLI's own login; this script never reads a token. It takes
+token variables out of the CLI's environment when the host is not theirs.
 
 Usage
   mr-review fetch [TARGET] [--forge gitlab|github] [--repo-dir D] [--rules FILE]... [--out DIR]
-                  [--depth light|standard] [--force]
+                  [--depth light|standard] [--force] [--trust-host]
   mr-review findings --pack DIR --from FILE
   mr-review verdicts --pack DIR --from FILE
   mr-review report   --pack DIR [--lang es|en] [--json]
@@ -42,11 +43,14 @@ CALL_TIMEOUT = 90
 RATE_WAIT = float(os.environ.get("MR_REVIEW_RATE_WAIT") or 60)  # seconds, when the forge names no Retry-After
 RATE_WAIT_MAX = 120
 RATE_WAITS = 10  # per command
+RATE_TOTAL = 600  # seconds of waiting per command
 API_CAP = 50 * 1024 * 1024
 HEAD_CAP = 400 * 1024
 HEAD_FILES = 150
+LFS_POINTER = b"version https://git-lfs.github.com/spec/"
 RULE_CAP = 200 * 1024
-RULE_DIRS = 40
+RULE_DIRS = 200  # folders listed for rule files; one call each without a local clone
+LIST_CAP = 1000  # GitHub lists no more entries of one folder
 EVIDENCE_ITEMS = 20
 FRAMES = 6
 MINORS = 5
@@ -70,11 +74,19 @@ TEXT = {
     "en": {"ready": "ready", "needs-fixes": "needs fixes", "verdict": "Review", "evidence": "Evidence",
            "sha": "Reviewed commit", "none": "No findings.", "partial": "Files without a complete diff", "partial_list": "Incomplete file list",
            "omitted": "Minor findings left out", "inline": "Inline findings for", "cut": "(text cut: the summary is full)",
-           "after_merge": "Reviewed after the merge."},
+           "after_merge": "Reviewed after the merge.", "binaries": "Binary files not reviewed",
+           "no_diff": "%d files without a complete diff", "binary": "%d binary files not reviewed (%s)", "cut_list": "incomplete file list (%s)",
+           "is_merged": "already merged: there is nothing left to approve", "criticals": "%d critical",
+           "rejected": "%d findings rejected by validation", "partial_review": "partial review: %s",
+           "own_request": "GitHub does not accept an approval from the author"},
     "es": {"ready": "listo", "needs-fixes": "necesita cambios", "verdict": "Revisión", "evidence": "Evidencia",
            "sha": "Commit revisado", "none": "Sin hallazgos.", "partial": "Archivos sin diff completo", "partial_list": "Lista de archivos incompleta",
            "omitted": "Hallazgos menores omitidos", "inline": "Hallazgos en línea para", "cut": "(texto recortado: el resumen está lleno)",
-           "after_merge": "Revisión hecha después de la fusión."},
+           "after_merge": "Revisión hecha después de la fusión.", "binaries": "Archivos binarios sin revisar",
+           "no_diff": "%d archivos sin diff completo", "binary": "%d archivos binarios sin revisar (%s)",
+           "cut_list": "lista de archivos incompleta (%s)", "is_merged": "ya está fusionado: no queda nada que aprobar",
+           "criticals": "hallazgos críticos: %d", "rejected": "hallazgos rechazados por la validación: %d",
+           "partial_review": "revisión parcial: %s", "own_request": "GitHub no acepta la aprobación del autor"},
 }
 STOPWORDS = {
     "es": set("de la que el en los del las por con para una un como pero sus al lo se es esta este cuando sin sobre "
@@ -96,6 +108,17 @@ SECRETS = re.compile(
 GITHUB_UPLOAD = (r"https://(?:%s/user-attachments/assets/[0-9a-fA-F-]{36}|%s/[\w.-]+/[\w.-]+/assets/\d+/[0-9a-fA-F-]{36}"
                  r"|(?:private-)?user-images\.githubusercontent\.com/[\w./-]+(?:\?jwt=[\w.-]+)?)")
 MEDIA_EXT = re.compile(r"\.(png|jpe?g|gif|webp|mp4|mov|webm|m4v|mkv)$", re.I)
+# Extensions a binary may carry for each kind `sniff` recognises.
+MEDIA_NAMES = {"png": ("png",), "jpg": ("jpg", "jpeg"), "gif": ("gif",), "webp": ("webp",), "mp4": ("mp4", "m4v", "mov"),
+               "mov": ("mov", "mp4"), "webm": ("webm", "mkv")}
+SOURCE_EXT = re.compile(r"\.(py|pyw|[cm]?[jt]sx?|rb|go|rs|java|kts?|scala|swift|dart|c|cc|cpp|h|hpp|cs|m|mm|php|pl|pm|lua|r|exs?|erl|cljs?|vue|svelte"
+                        r"|html?|css|scss|less|sh|bash|zsh|fish|ps1|bat|cmd|sql|tf|gradle|ya?ml|toml|json|xml|ini|cfg|env)$", re.I)
+
+# Hosts every user means by name, and the token variables `glab` and `gh` read for a host that may be another one.
+DEFAULT_HOSTS = ("gitlab.com", "github.com")
+GITLAB_TOKENS = ("GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN")
+GHE_TOKENS = ("GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+GH_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN")
 
 RISK_PATHS = (
     ("auth or permissions", r"(?<![a-z])(o?auth[nz2]?|authenticat\w*|authori[sz]\w*|permission\w*|polic(y|ies)|rbac|acl|session\w*|login|passwords?|credentials?)(?![a-z])"),
@@ -312,6 +335,23 @@ def forge_of(host, override=None):
     return override or ("github" if "github" in host.lower() else "gitlab")
 
 
+def has_session(forge_kind, host):
+    """True when `glab` or `gh` holds its own login for this host."""
+    try:
+        return run(["glab" if forge_kind == "gitlab" else "gh", "auth", "status", "--hostname", host], timeout=30)[0] == 0
+    except OSError:
+        return False
+
+
+def known_host(forge_kind, host, repo):
+    """How this host is known without being told: "default", "remote" or "session", else None."""
+    if host in DEFAULT_HOSTS:
+        return "default"
+    if repo and any(r and r[0] == host for r in remotes(repo).values()):
+        return "remote"
+    return "session" if has_session(forge_kind, host) else None
+
+
 def parse_target(text):
     """{"host", "project", "number"} of a URL, {"number"} of !N, #N or N, {} of nothing. Raises usage errors."""
     if not text:
@@ -330,10 +370,37 @@ def parse_target(text):
 
 # ---------------------------------------------------------------- processes
 
+def host_in(value):
+    """The host of a value such as `GITLAB_HOST`, which may be a URL."""
+    value = (value or "").strip()
+    return (urlsplit(value).netloc if "://" in value else value.split("/")[0]).lower()
+
+
+def foreign_tokens(cmd):
+    """Token variables a `glab` or `gh` process must not inherit: those of a host other than the one it calls.
+    A login check gets none, so only a stored session counts.
+    `ffmpeg` parses untrusted media and gets none either."""
+    if cmd[0] not in ("glab", "gh", "ffmpeg"):
+        return ()
+    if cmd[0] == "ffmpeg" or cmd[1] == "auth":
+        return GITLAB_TOKENS + GHE_TOKENS + GH_TOKENS + (("CI_JOB_TOKEN",) if cmd[0] == "ffmpeg" else ())
+    host = cmd[cmd.index("--hostname") + 1].lower()
+    gitlab = host_in(os.environ.get("GITLAB_HOST") or os.environ.get("GITLAB_URI") or os.environ.get("GL_HOST")) or "gitlab.com"
+    enterprise = host_in(os.environ.get("GH_HOST"))
+    drop = () if host == gitlab else GITLAB_TOKENS
+    if host != enterprise or host == "github.com":
+        drop += GHE_TOKENS
+    if host not in ("github.com", enterprise):
+        drop += GH_TOKENS
+    return drop
+
+
 def run(cmd, body=None, cap=API_CAP, timeout=CALL_TIMEOUT):
     """(exit code, stdout bytes, stderr text). Output over `cap` or a run over `timeout` ends the process group.
     The process has no terminal, so nothing it starts can stop to ask for a password."""
     env = dict(os.environ, NO_COLOR="1", GH_PROMPT_DISABLED="1", GIT_TERMINAL_PROMPT="0", GIT_OPTIONAL_LOCKS="0")
+    for name in foreign_tokens(cmd):
+        env.pop(name, None)
     with tempfile.TemporaryFile() as err:
         proc = subprocess.Popen(cmd, stdin=subprocess.PIPE if body is not None else subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=err, env=env, start_new_session=True)
@@ -392,7 +459,7 @@ class RateGate:
 
     def __init__(self):
         self.lock = threading.Lock()
-        self.window, self.until = 0, 0.0
+        self.window, self.until, self.waited = 0, 0.0, 0.0
 
     def enter(self):
         """Blocks while the window is closed. Returns its number, which a refused call hands to `refused`."""
@@ -412,6 +479,10 @@ class RateGate:
                 raise Stop(3, "%s rate limit: still refused after %d waits; try again later" % (kind, RATE_WAITS))
             wait = retry_after()
             wait = min(RATE_WAIT if wait is None else wait, RATE_WAIT_MAX)
+            if self.waited + wait > RATE_TOTAL:
+                raise Stop(3, "%s rate limit: still refused after %g s of waiting, and %g s more would pass the limit of %d minutes; "
+                              "try again later" % (kind, self.waited, wait, RATE_TOTAL // 60))
+            self.waited += wait
             self.window, self.until = seen + 1, time.monotonic() + wait
             complain("rate limited by %s; waiting %g s (%d of %d)" % (kind, wait, self.window, RATE_WAITS))
 
@@ -692,6 +763,8 @@ def risk_of(files):
         reasons.append("%d changed lines" % changed)
     if any(f["truncated"] for f in files):
         reasons.append("incomplete diff")
+    if any(f.get("binary") and f["status"] != "deleted" and SOURCE_EXT.search(f["path"]) for f in files):
+        reasons.append("binary source file")
 
     def words(text):
         return re.sub(r"[_\s]+", " ", re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", text)).lower()
@@ -741,9 +814,20 @@ def resolve(args):
             raise Stop(64, "no URL given and no usable `origin` remote here: pass the URL or --repo-dir")
         target["host"], target["project"] = origin
     forge = Forge(forge_of(target["host"], args.forge), target["host"], target["project"], target.get("number"))
+    how = known_host(forge.kind, forge.host, repo)
+    if how is None and not args.trust_host:
+        raise Stop(4, "refused: %s is not gitlab.com, github.com, a git remote of this repository or a host %s is logged in to; "
+                      "add --trust-host if you do mean to call it" % (shown_host(forge.host), "glab" if forge.kind == "gitlab" else "gh"))
+    # Kept in the pack for `post` and `approve`, which may run where neither the remote nor the flag is at hand.
+    forge.trusted_host = forge.host if how in ("remote", None) else None
     same = (forge.host, forge.project.lower())
     remote = next((n for n in sorted(known, key=lambda n: n != "origin") if known[n] and (known[n][0], known[n][1].lower()) == same), None)
     return forge, repo, remote
+
+
+def shown_host(host):
+    """A host as an error names it: one with invisible or non-ASCII characters never passes for the plain one."""
+    return one_line(host) if host.isascii() and host.isprintable() else one_line(ascii(host))
 
 
 def read_request(forge):
@@ -995,8 +1079,10 @@ def head_name(path):
     return "head/" + path + (".txt" if ".claude" in parts or parts[-1] in ("claude.md", "claude.local.md", "agents.md", "gemini.md") else "")
 
 
-def write_head(pack, source, files, truncation):
-    wanted = [f for f in files if f["status"] != "deleted" and not f["binary"]]
+def write_head(pack, source, files, truncation, base=None):
+    live = [f for f in files if f["status"] != "deleted"]
+    wanted = [f for f in live if not f["binary"]]
+    flagged = [f for f in live if f["binary"]]  # by the forge
     for f in wanted[HEAD_FILES:]:
         truncation.append({"path": f["path"], "what": "head file", "why": "over %d files" % HEAD_FILES})
     used = set()
@@ -1014,7 +1100,7 @@ def write_head(pack, source, files, truncation):
         why, name = None, free_name(f["path"])
         if got is None or isinstance(got, ForgeError):
             why = "not readable"
-        elif b"\0" in got[0]:
+        elif opaque(got[0]):
             f["binary"] = True
         else:
             try:
@@ -1025,6 +1111,60 @@ def write_head(pack, source, files, truncation):
                 why = "path cannot be stored"
         if why:
             truncation.append({"path": f["path"], "what": "head file", "why": why})
+        if f["binary"]:
+            add_binary(f, got[0], truncation)
+        elif got and not isinstance(got, ForgeError):
+            mark_unshown(f, got[0])
+        elif why == "not readable" and unseen(f):
+            add_binary(f, None, truncation)
+
+    # Binaries the forge named, and files over the cap with no diff line, which may be binaries it did not name.
+    for f, got in many(lambda f: source.read(f["path"], HEAD_CAP), flagged + [f for f in wanted[HEAD_FILES:]
+                                                                          if unseen(f) and (f["status"] != "renamed" or source.forge.kind == "github")]):
+        data, cut = (None, False) if got is None or isinstance(got, ForgeError) else got
+        # GitHub gives no patch and no changes for an empty file and for a change of mode alone, as it does for a binary.
+        if f["binary"] and data is not None and not cut and ((not data and f["status"] == "added") or unchanged(base, f, data)):
+            f["binary"] = False
+        elif f["binary"] or data is None or opaque(data):
+            f["binary"] = f["binary"] or data is not None
+            add_binary(f, data, truncation)
+        else:
+            mark_unshown(f, data)
+
+
+def unseen(f):
+    """True for an added, modified or renamed file of which the diff shows nothing."""
+    return f["status"] in ("added", "modified", "renamed") and not f.get("lines")
+
+
+def opaque(data):
+    """True for bytes that are not the text under review: a NUL byte, or a Git LFS pointer to a file kept elsewhere."""
+    return b"\0" in data or data.startswith(LFS_POINTER)
+
+
+def unchanged(base, f, data):
+    """True for a modified file that holds these bytes at the base too."""
+    if not base or f["status"] != "modified":
+        return False
+    try:
+        got = base.read(f["old_path"], HEAD_CAP)
+    except ForgeError:
+        return False
+    return got == (data, False)
+
+
+def mark_unshown(f, data):
+    """An added file with content and an empty diff was not shown, whatever the forge says."""
+    if f["status"] == "added" and data and not f.get("lines"):
+        f["truncated"] = True
+
+
+def add_binary(f, data, truncation):
+    """Records a file nobody could read as text. Only media whose first bytes and extension agree are harmless."""
+    media = sniff(data) if data else None
+    harmless = bool(media) and os.path.splitext(f["path"])[1][1:].lower() in MEDIA_NAMES[media[1]]
+    truncation.append({"path": f["path"], "what": "binary", "why": "image or video" if harmless else "not verified as an image or video",
+                       "harmless": harmless})
 
 
 def write_rules(pack, source, files, extra, truncation):
@@ -1034,19 +1174,32 @@ def write_rules(pack, source, files, extra, truncation):
     for f in files:
         parts = f["path"].split("/")[:-1]
         dirs.update("/".join(parts[:i]) for i in range(1, len(parts) + 1))
-    dirs = sorted(dirs, key=lambda d: (d.count("/") + bool(d), d))
-    if len(dirs) > RULE_DIRS:
-        truncation.append({"path": None, "what": "rule folders", "why": "%d folders not searched" % (len(dirs) - RULE_DIRS)})
-    found = []
-    for folder, names in many(source.listdir, dirs[:RULE_DIRS]):
-        if isinstance(names, ForgeError):
-            truncation.append({"path": folder or ".", "what": "rule folder", "why": "not readable"})
-            continue
-        prefix = folder + "/" if folder else ""
-        found += [(prefix + n, folder or ".", names[n]) for n in RULE_NAMES if n in names]
-        if not folder and ".claude" in names:
-            rules = source.listdir(".claude/rules")
-            found += [(".claude/rules/" + n, ".", rules[n]) for n in sorted(rules) if n.endswith(".md")]
+    depth = lambda d: d.count("/") + bool(d)
+    found, listed, searched, skipped = [], {}, 0, 0
+    for level in sorted({depth(d) for d in dirs}):
+        # A folder its parent's listing does not name is new in this change: the target branch has no rules there.
+        here = []
+        for d in sorted(d for d in dirs if depth(d) == level):
+            parent, _, name = d.rpartition("/")
+            names = listed.get(parent)
+            if not d or names is None or name in names or len(names) >= LIST_CAP:
+                here.append(d)
+            else:
+                listed[d] = {}
+        room = max(0, RULE_DIRS - searched)
+        searched, skipped = searched + len(here[:room]), skipped + len(here[room:])
+        for folder, names in many(source.listdir, here[:room]):
+            if isinstance(names, ForgeError):
+                truncation.append({"path": folder or ".", "what": "rule folder", "why": "not readable"})
+                continue
+            listed[folder] = names
+            prefix = folder + "/" if folder else ""
+            found += [(prefix + n, folder or ".", names[n]) for n in RULE_NAMES if n in names]
+            if not folder and ".claude" in names:
+                rules = source.listdir(".claude/rules")
+                found += [(".claude/rules/" + n, ".", rules[n]) for n in sorted(rules) if n.endswith(".md")]
+    if skipped:
+        truncation.append({"path": None, "what": "rule folders", "why": "%d folders not searched" % skipped})
     index = []
 
     def add(path, scope, origin, data, cut):
@@ -1266,7 +1419,7 @@ def cmd_fetch(args):
     pack = new_pack(args.out)
     truncation, sanitised = [], {}
     files = read_files(forge, mr, repo)
-    write_head(pack, Source(forge, repo, mr["head_sha"]), files, truncation)
+    write_head(pack, Source(forge, repo, mr["head_sha"]), files, truncation, Source(forge, repo, mr["base_sha"]))
     write_diffs(pack, files, mr["changes_count"], truncation)
 
     def clean(label, text):
@@ -1327,7 +1480,7 @@ def cmd_fetch(args):
             "start_sha": mr["start_sha"], "head_sha": mr["head_sha"], "target_tip_sha": tip_sha,
             "labels": mr["labels"], "checks": mr["checks"], "size": size, "risk": risk, "depth": depth, "mode": mode,
             "since_sha": since, "context": "local-git" if repo else "api-only", "repo_dir": repo,
-            "truncation": truncation, "sanitised": sanitised}
+            "truncation": truncation, "sanitised": sanitised, "trusted_host": forge.trusted_host}
     pack.put("meta.json", meta)
     pack.put("README.md", README % (
         "Wider context: the commit is in a local clone (`repo_dir`, `head_sha` in `meta.json`). Read it with\n"
@@ -1512,30 +1665,36 @@ def merge(findings, verdicts):
 
 
 def partial_of(meta):
-    """(paths without a complete diff, what the forge said of a cut file list or None)."""
+    """(paths without a complete diff, {binary path: harmless}, what the forge said of a cut file list or None)."""
     return (sorted({t["path"] for t in meta["truncation"] if t["what"] == "diff"}),
+            {t["path"]: t.get("harmless", False) for t in meta["truncation"] if t["what"] == "binary"},
             next((t["why"] for t in meta["truncation"] if t["what"] == "file list"), None))
 
 
-def partial_text(paths, listed):
+def partial_text(paths, binaries, listed, lang="en"):
     """What the review did not see, or "" when it saw the whole change."""
-    return " · ".join((["%d files without a complete diff" % len(paths)] if paths else []) +
-                      (["incomplete file list (%s)" % listed] if listed else []))
+    words, names = TEXT[lang], sorted(binaries)
+    some = ", ".join(one_line(p) for p in names[:3]) + (", …" if len(names) > 3 else "")
+    return " · ".join(([words["no_diff"] % len(paths)] if paths else []) +
+                      ([words["binary"] % (len(names), some)] if names else []) +
+                      ([words["cut_list"] % listed] if listed else []))
 
 
-def approvable(final, meta):
-    """None when the request can be approved, else the reason."""
+def approvable(final, meta, lang="en"):
+    """None when the request can be approved, else the reason. A binary counts unless it is verified media."""
+    words = TEXT[lang]
     if meta["state"] == "merged":
-        return "already merged: there is nothing left to approve"
+        return words["is_merged"]
     if final["counts"]["critical"]:
-        return "%d critical" % final["counts"]["critical"]
+        return words["criticals"] % final["counts"]["critical"]
     if final["rejected"]:
-        return "%d findings rejected by validation" % final["rejected"]
-    partial = partial_text(*partial_of(meta))
+        return words["rejected"] % final["rejected"]
+    paths, binaries, listed = partial_of(meta)
+    partial = partial_text(paths, [p for p, harmless in binaries.items() if not harmless], listed, lang)
     if partial:
-        return "partial review: %s" % partial
+        return words["partial_review"] % partial
     if meta["forge"] == "github" and meta["author"] == meta["reviewer"]:
-        return "GitHub does not accept an approval from the author"
+        return words["own_request"]
     return None
 
 
@@ -1549,11 +1708,11 @@ def cmd_report(args):
     verdicts = pack.load("verdicts.json", "run `mr-review verdicts` again")["verdicts"] if os.path.exists(pack.path("verdicts.json")) else []
     kept, omitted = merge(data["findings"], verdicts)
     lang = args.lang or meta["lang"]
-    partial, listed = partial_of(meta)
+    partial, binaries, listed = partial_of(meta)
     final = {"reviewed_head": data["reviewed_head"], "lang": lang, "evidence": data["evidence"], "evidence_note": data["evidence_note"],
-             "rejected": data["rejected"], "minors_omitted": omitted, "partial": partial, "partial_list": listed, "merged": meta["state"] == "merged",
+             "rejected": data["rejected"], "minors_omitted": omitted, "partial": partial, "partial_list": listed, "binaries": sorted(binaries), "merged": meta["state"] == "merged",
              "counts": {s: sum(f["severity"] == s for f in kept) for s in SEVERITIES}, "findings": kept}
-    why = approvable(final, meta)
+    why = approvable(final, meta, lang)
     final["verdict"] = "needs-fixes" if final["counts"]["critical"] or final["rejected"] else "ready"
     final["approvable"], final["approvable_reason"] = why is None, why
     pack.put("final.json", final)
@@ -1566,8 +1725,8 @@ def cmd_report(args):
         print("[%s] %s — %s" % (LABELS[lang][f["severity"]], one_line(place(f)), one_line(f["title"])))
     if len(kept) > REPORT_LINES:
         print("… %d more in final.json" % (len(kept) - REPORT_LINES))
-    if partial or listed:
-        print("PARTIAL: %s" % partial_text(partial, listed))
+    if partial or binaries or listed:
+        print("PARTIAL: %s" % partial_text(partial, binaries, listed, lang))
     print("APPROVABLE: %s" % ("yes" if why is None else "no (%s)" % why))
     print(meta["url"])
 
@@ -1579,6 +1738,9 @@ def load_final(args):
     final = pack.load("final.json", "run `mr-review report` first")
     if final["reviewed_head"] != meta["head_sha"]:
         raise Stop(4, "final.json is from another commit: run `mr-review report` again")
+    host = meta["host"]
+    if host != meta.get("trusted_host") and not known_host(meta["forge"], host, meta.get("repo_dir") or os.getcwd()):
+        raise Stop(4, "refused: the pack names the host %s, which is not known here: run `mr-review fetch` again" % shown_host(host))
     forge = Forge(meta["forge"], meta["host"], meta["project"], meta["number"], args.command, args.write, meta["head_sha"])
     return pack, meta, final, forge
 
@@ -1655,6 +1817,9 @@ def summary_text(final, lang, host, full, forge_kind="gitlab"):
         tail.append("%s: %d" % (words["partial"], len(final["partial"])))
     if final.get("partial_list"):
         tail.append(words["partial_list"])
+    unread = final.get("binaries")
+    if unread:
+        tail.append("%s: %d · %s%s" % (words["binaries"], len(unread), " ".join(map(code, unread[:10])), " …" if len(unread) > 10 else ""))
     if final["minors_omitted"]:
         tail.append("%s: %d" % (words["omitted"], final["minors_omitted"]))
     tail += ["%s: `%s`" % (words["sha"], final["reviewed_head"]),
@@ -1686,6 +1851,10 @@ def cmd_post(args):
     pack, meta, final, forge = load_final(args)
     lang, host = args.lang or final["lang"], meta["host"]
     files = pack.load("files.json", "run `mr-review fetch` again")
+    seen = read_request(forge)
+    if seen["state"] == "closed":
+        raise Stop(4, "not posted: the request was closed without being merged")
+    final["merged"] = bool(final.get("merged")) or seen["state"] == "merged"  # it may have been merged since the report
     me = forge.me()
     earlier, inline = own_earlier(read_threads(forge), me)
     if earlier:
@@ -1710,7 +1879,7 @@ def cmd_post(args):
             position = gitlab_position(meta, entry, start, end) if forge.kind == "gitlab" else github_location(entry, start, end)
             planned.append((f, comment_text(f, lang, host, start, end, forge.kind), position))
 
-    if read_request(forge)["head_sha"] != meta["head_sha"]:
+    if seen["head_sha"] != meta["head_sha"]:
         print("NOTE: the head moved since the review; comments point at %s" % meta["head_sha"][:12])
     if not args.write:
         for f, body, _ in planned:
@@ -1821,6 +1990,7 @@ def parser():
     p.add_argument("--out", metavar="DIR")
     p.add_argument("--depth", choices=("light", "standard"))
     p.add_argument("--force", action="store_true", help="review again at an already reviewed head, or review a merged request")
+    p.add_argument("--trust-host", action="store_true", help="call the TARGET's host although nothing here knows it")
     p.set_defaults(run=cmd_fetch)
     for name, fn, text in (("findings", cmd_findings, "validate the reviewer's findings"), ("verdicts", cmd_verdicts, "validate the verifier's verdicts"),
                            ("report", cmd_report, "merge both and print the result"), ("post", cmd_post, "comment on the MR or PR"),

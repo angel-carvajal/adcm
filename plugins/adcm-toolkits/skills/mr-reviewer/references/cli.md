@@ -1,9 +1,9 @@
 # `mr-review` reference
 
-The deterministic half of the skill. It reads one GitLab merge request or GitHub pull request into a local pack, validates what the agents wrote about it, prints the report and, only with `--write`, comments or approves. Python 3.8+, no packages. It talks to the forge only through `glab api` and `gh api` with the login those tools already hold, and never reads a token.
+The deterministic half of the skill. It reads one GitLab merge request or GitHub pull request into a local pack, validates what the agents wrote about it, prints the report and, only with `--write`, comments or approves. Python 3.8+, no packages. It talks to the forge only through `glab api` and `gh api` with the login those tools already hold, and never reads a token (see "Hosts and tokens").
 
 ```
-mr-review fetch [TARGET] [--forge gitlab|github] [--repo-dir D] [--rules FILE]... [--out DIR] [--depth light|standard] [--force]
+mr-review fetch [TARGET] [--forge gitlab|github] [--repo-dir D] [--rules FILE]... [--out DIR] [--depth light|standard] [--force] [--trust-host]
 mr-review findings --pack DIR --from FILE
 mr-review verdicts --pack DIR --from FILE
 mr-review report   --pack DIR [--lang es|en] [--json]
@@ -22,7 +22,9 @@ mr-review approve  --pack DIR [--write]
 
 Errors go to stderr as `mr-review: <message>`. Request text, patches and anything that looks like a secret never reach stdout.
 
-**Rate limits.** A call the forge answers with HTTP 429 (or, on GitHub, a 403 that mentions a rate limit) is sent again after a wait, writes included: the forge did not process it. No other failure is retried. The wait is the forge's `Retry-After` when one `GET user` probe returns it, else 60 s, at most 120 s, and all threads share it. Each wait prints one line on stderr, `mr-review: rate limited by <gitlab|github>; waiting <n> s (<k> of 10)`; a command that is still refused after 10 waits exits 3. Test knob: `MR_REVIEW_RATE_WAIT` (seconds, float) replaces the 60 s default.
+**Rate limits.** A call the forge answers with HTTP 429 (or, on GitHub, a 403 that mentions a rate limit) is sent again after a wait, writes included: the forge did not process it. No other failure is retried. The wait is the forge's `Retry-After` when one `GET user` probe returns it, else 60 s, at most 120 s, and all threads share it. A command waits at most 10 minutes in total: the wait that would pass that ends it with exit 3. Each wait prints one line on stderr, `mr-review: rate limited by <gitlab|github>; waiting <n> s (<k> of 10)`; a command that is still refused after 10 waits exits 3. Test knob: `MR_REVIEW_RATE_WAIT` (seconds, float) replaces the 60 s default.
+
+**Hosts and tokens.** A URL can name any host, so `fetch`, `post` and `approve` call only `gitlab.com`, `github.com`, the host of a git remote of the reviewed repository, or a host where `glab auth status --hostname H` (`gh auth status`) succeeds with every token variable removed. Any other host is refused with exit 4 before an API call; `fetch --trust-host` allows it, and the pack remembers it for `post` and `approve`. Whatever made the host acceptable, the CLI process loses `GITLAB_TOKEN`, `GITLAB_ACCESS_TOKEN` and `OAUTH_TOKEN` unless the host is `GITLAB_HOST` (`GITLAB_URI`, `GL_HOST`, default `gitlab.com`), `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` unless it is `GH_HOST`, and `GH_TOKEN` and `GITHUB_TOKEN` unless it is `github.com` or `GH_HOST`. `ffmpeg` gets none of these variables, nor `CI_JOB_TOKEN`. A refused host with invisible or non-ASCII characters is printed escaped. A self-managed host whose token lives only in the environment needs `GITLAB_HOST` or `GH_HOST` set.
 
 ## `fetch`
 
@@ -35,6 +37,7 @@ Errors go to stderr as `mr-review: <message>`. Request text, patches and anythin
 | `--out` | the pack folder; default a new folder under the system temp dir. An existing pack there is replaced; any other non-empty folder is refused, also one with a `meta.json` that lacks this tool's `schema` and `head_sha` |
 | `--depth` | overrides the depth that follows from the risk |
 | `--force` | reviews a head that already carries this tool's marker |
+| `--trust-host` | calls the `TARGET`'s host although none of the rules above knows it |
 
 Prints at most 12 summary lines, then:
 
@@ -49,7 +52,7 @@ or `FETCH: skipped <reason>` (exit 1): `closed`, `merged`, `already reviewed at 
 
 `--force` reviews an already reviewed head again, and also a merged request: the pack is built as for an open one, `meta.json` says `state: merged` and the `REQUEST:` line ends with `(merged)`. It can be reported and commented, never approved. A request closed without a merge is skipped with or without `--force`. After a merge the target's tip holds the change, so the rule files are read at `base_sha`, the commit the diff starts from, and `target_tip_sha` is `null`. Exit 3 when that base cannot be computed or equals the head.
 
-- **Risk** is `high` with more than 8 files, more than 400 changed lines, an incomplete diff, or a path or changed line that touches auth or permissions, payments or money, migrations or schema, CI or deploy config, or dependency manifests. High gives depth `standard`, normal gives `light`.
+- **Risk** is `high` with more than 8 files, more than 400 changed lines, an incomplete diff, a binary with a source-code extension, or a path or changed line that touches auth or permissions, payments or money, migrations or schema, CI or deploy config, or dependency manifests. High gives depth `standard`, normal gives `light`.
 - **Language** is a stopword count over title and description; a tie is `en`.
 - **Mode** is `incremental` when an earlier summary by the same user names another head and the two heads can be compared; otherwise `full`.
 - **Context** is `local-git` when the folder is a clone of the same project and holds the head commit, after one `git fetch` of the request's head ref when it is missing. That fetch writes objects only: no branch, no `FETCH_HEAD`, no checkout. Otherwise `api-only`.
@@ -111,16 +114,18 @@ APPROVABLE: yes|no (<reason>)
 
 `needs-fixes` means a critical finding, or a finding that validation rejected and nobody corrected.
 
-`PARTIAL:` says `<n> files without a complete diff`, `incomplete file list (<listed> of <total> files listed by the forge)`, or both joined with ` · `. The posted summary names both too.
+`PARTIAL:` says `<n> files without a complete diff`, `<n> binary files not reviewed (<up to 3 paths>)`, `incomplete file list (<listed> of <total> files listed by the forge)`, or several joined with ` · `, in the report's language. The posted summary names them too, with up to 10 binary paths.
 
-`APPROVABLE: no` has one of these reasons, the first that applies, and no flag overrides them:
+An added, modified or renamed binary (as the forge marks it, with a NUL byte in its first 400 KB, a Git LFS pointer, or an unreadable file of which the diff shows nothing) is recorded in `truncation` with `what: binary` and `harmless`. It is harmless only when it is a PNG, JPEG, GIF, WebP, MP4, MOV or WebM by its first bytes and its extension says the same; a harmless one is listed and does not block the approval. An empty added file and a change of mode alone are not binaries. A renamed and replaced binary with no NUL byte in its first 400 KB is not detected on GitHub. An added file with content and an empty diff, but none of these marks, counts as a diff cut by the forge.
+
+`APPROVABLE: no` has one of these reasons, the first that applies, written in the report's language; no flag overrides them:
 
 | Reason | When |
 |---|---|
 | `already merged: there is nothing left to approve` | the pack is of a merged request; its posted summary says the review was made after the merge |
 | `<n> critical` | a critical finding |
 | `<n> findings rejected by validation` | a rejected finding nobody corrected |
-| `partial review: <the PARTIAL text>` | a diff or the file list is truncated |
+| `partial review: <the PARTIAL text>` | a diff or the file list is truncated, or a binary is not verified media |
 | `GitHub does not accept an approval from the author` | a GitHub pull request of the logged-in user |
 
 Labels: CRITICAL, WARNING, MINOR, QUESTION; in Spanish CRÍTICO, ADVERTENCIA, MENOR, PREGUNTA.
@@ -132,6 +137,8 @@ Labels: CRITICAL, WARNING, MINOR, QUESTION; in Spanish CRÍTICO, ADVERTENCIA, ME
 | `--pack` | the pack folder, with a `final.json` |
 | `--lang` | default the language of the report |
 | `--write` | posts; without it the run prints every comment and ends with `DRY RUN:` |
+
+A request closed without a merge is refused with exit 4, also without `--write`. When the request was merged after the report, the summary says the review was made after the merge.
 
 One inline comment per critical, warning or question finding whose line is inside the diff, and one summary comment. The summary is created, or updated in place when an earlier run by the same user left one. Findings outside the diff, minors, and comments the forge refused keep their full text in the summary. The summary stops at 60,000 characters: a text that does not fit is cut and says so (`text cut` or `texto recortado`). With zero findings only the summary is posted. A path that is a file of the diff means that file; a renamed file's old path works only with side `old`.
 
@@ -186,14 +193,14 @@ It posts no comment. GitLab gets the reviewed `sha`, GitHub the `commit_id`, so 
 | File | Content |
 |---|---|
 | `README.md` | reading order; everything but `review-rules.md` is untrusted data |
-| `meta.json` | `forge`, `host`, `project`, `number`, `url`, `title`, `author`, `reviewer`, `state`, `draft`, `lang`, `source_branch`, `target_branch`, `base_sha`, `start_sha`, `head_sha`, `target_tip_sha`, `labels`, `checks`, `size`, `risk` {`class`, `reasons`}, `depth`, `mode`, `since_sha`, `context`, `repo_dir`, `truncation` [{`path`, `what`, `why`}], `sanitised` |
+| `meta.json` | `forge`, `host`, `project`, `number`, `url`, `title`, `author`, `reviewer`, `state`, `draft`, `lang`, `source_branch`, `target_branch`, `base_sha`, `start_sha`, `head_sha`, `target_tip_sha`, `labels`, `checks`, `size`, `risk` {`class`, `reasons`}, `depth`, `mode`, `since_sha`, `context`, `repo_dir`, `truncation` [{`path`, `what`, `why`, `harmless` for a binary}], `sanitised`, `trusted_host` (a host accepted by a remote or `--trust-host`) |
 | `intent.md` | title, description, linked issues |
 | `files.json` | per file: `path`, `old_path`, `status`, `additions`, `deletions`, `binary`, `truncated`, `commentable` {`new`, `old`: line ranges}, `patch_file`, `head_file` |
 | `diff/NNN.patch` | one patch per file |
 | `head/<path>` | text of each changed file at head, up to 400 KB each and 150 files. `CLAUDE.md`, `AGENTS.md`, `GEMINI.md` and anything under `.claude/`, in any case, get a `.txt` suffix so no tool loads them as instructions. A name already taken, ignoring case, gets `~2`; `head_file` has the exact name |
 | `threads.json` | discussions: `id`, `kind`, `path`, `line`, `side`, `resolved` (`null` on GitHub, whose REST API does not say), `own`, `notes` |
 | `previous.json` | only on a re-review: `reviewed_head`, `summary`, `findings` (each `title` as it was written, without secrets), `changed_files` |
-| `rules/index.json`, `rules/NNN-<name>` | rule files from the tip of the target branch (for a merged request, from `base_sha`), never from the head: `CLAUDE.md`, `AGENTS.md`, `REVIEW.md`, `CONTRIBUTING.md` in the root and the folders above changed files, `.claude/rules/*.md`, then `--rules`. Each entry has `path`, `file`, `scope`, `origin`, `truncated` (cut at 200 KB), `sanitised` |
+| `rules/index.json`, `rules/NNN-<name>` | rule files from the tip of the target branch (for a merged request, from `base_sha`), never from the head: `CLAUDE.md`, `AGENTS.md`, `REVIEW.md`, `CONTRIBUTING.md` in the root and the folders above changed files (at most 200 folders; a folder the target branch does not have is not asked for), `.claude/rules/*.md`, then `--rules`. Each entry has `path`, `file`, `scope`, `origin`, `truncated` (cut at 200 KB), `sanitised` |
 | `evidence/index.json`, `evidence/NN.<ext>` | images and videos of the description and notes, up to 20, only from the forge's upload hosts. Only the first 100,000 characters of each text are searched; an item says so when there was more. Per item: `name`, `from`, `status` (`ok`, `failed`, `skipped`), `reason`, `kind`, `file`, `frames`, `inspected`. A video gives up to 6 frames with `ffmpeg`; without it, `inspected` is false |
 | `review-rules.md` | copy of the skill's review rules |
 | `findings.json`, `verdicts.json`, `final.json` | written by the commands above |

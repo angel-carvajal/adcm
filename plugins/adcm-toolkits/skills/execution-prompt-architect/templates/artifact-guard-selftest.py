@@ -340,10 +340,35 @@ def build(now, case):
 
 def run_guard(guard, tmp, proj, transcript, active=False):
     payload = json.dumps({"cwd": proj, "transcript_path": transcript, "stop_hook_active": bool(active)})
+    if tmp in OWNED:  # a hand-over case names its session
+        payload = json.dumps(dict(json.loads(payload), session_id=OWNED[tmp]))
     env = dict(os.environ)
     env["HOME"] = tmp
     p = subprocess.run([sys.executable, guard], input=payload, capture_output=True, text=True, env=env, timeout=60)
     return p.returncode, p.stdout.strip(), p.stderr.strip()
+
+
+OWNER_SID = "3f2b9c1e-7a4d-4e8b-9f06-5c1d2a8b7e40"
+OTHER_SID = "a91d0c55-2b6e-4f37-8c14-0e9b7d3f6a21"
+OWNED = {}  # case tmp dir -> the session id its stop payload carries
+
+
+def install(guard, tmp, owner, age=0):
+    """A copy of the guard installed as `<config>/hooks/artifact-guard.py`. `owner`: the session id of the session-links
+    heartbeat to leave (`age` seconds old), "" for a plugin data folder without one, None for no data folder."""
+    config = os.path.join(tmp, "config")
+    path = os.path.join(config, "hooks", "artifact-guard.py")
+    with open(guard, encoding="utf-8") as fh:
+        write(path, fh.read())
+    OWNED[tmp] = OWNER_SID
+    if owner is not None:
+        data = os.path.join(config, "plugins", "data", "adcm-toolkits-adcm", "session-links")
+        os.makedirs(data)
+        if owner:
+            beat = os.path.join(data, "alive-" + owner)
+            write(beat, "")
+            os.utime(beat, (time.time() - age,) * 2)
+    return path
 
 
 def decision(out):
@@ -770,6 +795,29 @@ def make_cases(now):
          [(dict(arts=with_prompts, mtimes=task_touched, text=phase_close("e") + "\n" + link(ART_PROMPTS)), delega)]),
         ("handoff_without_phase_letter_still_needs_courier",
          dict(arts=with_prompts, mtimes=task_touched, text="HANDOFF: docs/handoffs/hotfix-01.md\n" + link(ART_PROMPTS)), delega, None),
+        # session-links runs in this session (its heartbeat): the closing links are its business alone.
+        ("links_owner_alive_silences_every_links_demand",
+         dict(arts=with_prompts, text=handoff, owner=OWNER_SID), expect_silent,
+         [(dict(arts=with_prompts, text="You are at W1.", bash=status, owner=OWNER_SID), expect_silent),
+          (dict(arts=with_prompts, text=handoff, active=True, owner=OWNER_SID), expect_silent),
+          (dict(mtimes=task_touched, courier=ret_root, text="Done.", owner=OWNER_SID), expect_silent)]),
+        ("links_owner_not_alive_blocks_as_before",
+         dict(arts=with_prompts, text=handoff, owner=OTHER_SID, elapsed=(3.4, 60)), no_link,
+         [(dict(arts=with_prompts, text=handoff, owner="", elapsed=(3.4, 60)), no_link),
+          (dict(arts=with_prompts, text=handoff, owner=None, elapsed=(0, 3.4)), no_link)]),
+        ("links_owner_with_an_old_heartbeat_blocks",
+         dict(arts=with_prompts, text=handoff, owner=OWNER_SID, owner_age=60, elapsed=(3.4, 60)), no_link, None),
+        ("links_owner_leaves_courier_and_freshness",
+         dict(arts=with_prompts, mtimes=task_touched, text=phase_close("d"), owner=OWNER_SID),
+         lambda rc, out: expect_block_without(rc, out, ["delega"], BANNED + ("LINK DE PROMPTS",)),
+         [(dict(mtimes=fresh_file, text=closing_text, owner=OWNER_SID),
+           lambda rc, out: expect_block(rc, out, "DESACTUALIZADOS", "plans.html"))]),
+        ("links_owner_with_a_future_heartbeat_blocks",
+         dict(arts=with_prompts, text=handoff, owner=OWNER_SID, owner_age=-3600, elapsed=(3.4, 60)), no_link, None),
+        ("links_owner_poll_skipped_without_the_plugin_folder",
+         dict(arts=with_prompts, text=handoff, owner=None, data_dir=True, elapsed=(0, 3.4)), no_link, None),
+        ("non_utf8_transcript_still_judged",
+         dict(arts=with_prompts, text=handoff, bad_byte=True), no_link, None),
         ("fail_open",
          dict(bad_registry=True, bad_transcript=True),
          expect_silent, None),
@@ -787,6 +835,13 @@ def run_spec(guard, now, spec, check):
                     fh.write(spec["_late_line"])
             timer = threading.Timer(spec["late_final"], append)
             timer.start()
+        if "owner" in spec:
+            guard = install(guard, tmp, spec["owner"], spec.get("owner_age", 0))
+        if spec.get("data_dir"):
+            os.makedirs(os.path.join(tmp, "config", "plugins", "data"))
+        if spec.get("bad_byte"):
+            with open(transcript, "ab") as fh:
+                fh.write(b"\xff\xfe not utf-8\n")
         t0 = time.time()
         try:
             rc, out, _err = run_guard(guard, tmp, proj, transcript, active=spec.get("active", False))

@@ -34,6 +34,8 @@ Reviews ONE merge request (MR) or pull request (PR, "MR" below) and leaves the o
 
 A second review of the same MR is incremental: the script detects it and the flow is the same.
 
+**Status (2026-12-31).** Live-tested on GitLab: `fetch`, `findings`, `verdicts`, `report`, `post` and `approve`. NOT yet run against a real forge: the whole GitHub flow.
+
 ## Roles by tier
 
 | Role | Agent | Model | Does | Never |

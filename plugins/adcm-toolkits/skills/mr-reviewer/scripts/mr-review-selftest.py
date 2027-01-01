@@ -53,10 +53,15 @@ FORGE_SHIM = r'''#!%s
 import base64, json, os, sys
 from urllib.parse import parse_qsl
 a = sys.argv[1:]
+tokens = sorted(k for k in os.environ if k.endswith("_TOKEN"))
+if a[:2] == ["auth", "status"]:
+    with open(os.environ["SHIM_LOG"], "a") as f:
+        f.write(json.dumps({"cli": os.path.basename(sys.argv[0]) + "-auth", "argv": a, "tokens": tokens}) + "\n")
+    sys.exit(1 if os.environ.get("SHIM_NO_SESSION") else 0)
 body = sys.stdin.read() if "--input" in a else None
 endpoint, method = a[-1], a[a.index("--method") + 1]
 with open(os.environ["SHIM_LOG"], "a") as f:
-    f.write(json.dumps({"cli": os.path.basename(sys.argv[0]), "argv": a, "method": method, "endpoint": endpoint, "body": body}) + "\n")
+    f.write(json.dumps({"cli": os.path.basename(sys.argv[0]), "argv": a, "method": method, "endpoint": endpoint, "body": body, "tokens": tokens}) + "\n")
 path, _, query = endpoint.partition("?")
 params = parse_qsl(query, keep_blank_values=True)
 page = dict(params)
@@ -1792,6 +1797,360 @@ def merged_post_says_after_the_merge(w):
     check("after the merge" not in json.loads(r.writes[-1]["body"])["body"], "an open request is not post-merge")
 
 
+# ---------------------------------------------------------------- hosts, binaries, limits
+
+FAKE_TOKENS = {k: "fake" for k in ("GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
+                                   "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")}
+OTHER_URL = "https://git.evil.example/acme/apps/web/-/merge_requests/12"
+
+
+@case
+def unknown_host_needs_the_flag(w):
+    none = {"SHIM_NO_SESSION": "1"}
+    r = w.run("fetch", OTHER_URL, "--out", w.folder("pack"), routes=w.gl, env=dict(FAKE_TOKENS, **none))
+    equal((r.code, forge_calls(r)), (4, []), "refused before any API call " + r.err)
+    check("--trust-host" in r.err, r.err)
+    check_call = [c for c in r.calls if c["cli"] == "glab-auth"]
+    equal([(c["argv"], c["tokens"]) for c in check_call], [(["auth", "status", "--hostname", "git.evil.example"], [])], "session check without tokens")
+    pack = w.folder("pack")
+    r = w.run("fetch", OTHER_URL, "--out", pack, "--trust-host", routes=w.gl, env=none)
+    equal((r.code, load(pack, "meta.json")["trusted_host"]), (0, "git.evil.example"), "the flag " + r.err)
+    equal(w.give(pack, []).code, 0, "findings")
+    equal(w.run("report", "--pack", pack).code, 0, "report")
+    equal(w.run("post", "--pack", pack, routes=w.gl, env=none).code, 0, "post keeps the fetch's decision")
+    meta = load(pack, "meta.json")
+    write(os.path.join(pack, "meta.json"), json.dumps(dict(meta, host="git.other.example")))
+    for command in ("post", "approve"):
+        r = w.run(command, "--pack", pack, "--write", routes=w.gl, env=none)
+        equal((r.code, forge_calls(r)), (4, []), command + " to a host the pack was not fetched from " + r.err)
+    clone = w.project.clone(w.folder("clone"), "git@git.corp.example:acme/apps/web.git")
+    r = w.run("fetch", "https://git.corp.example/acme/apps/web/-/merge_requests/12", "--out", w.folder("pack"), "--repo-dir", clone, routes=w.gl, env=none)
+    equal((r.code, [c for c in r.calls if c["cli"] == "glab-auth"]), (0, []), "the host of a remote " + r.err)
+
+
+@case
+def tokens_stay_with_their_host(w):
+    def seen(url, routes, **env):
+        r = w.run("fetch", url, "--out", w.folder("pack"), routes=routes, env=dict(FAKE_TOKENS, **env))
+        equal(r.code, 0, r.err)
+        got = {tuple(c["tokens"]) for c in forge_calls(r)}
+        equal(len(got), 1, "one environment for every call: %s" % got)
+        return set(got.pop())
+
+    gitlab, enterprise = {"GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"}, {"GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+    public = {"GH_TOKEN", "GITHUB_TOKEN"}
+    url = "https://git.corp.example/acme/apps/web/-/merge_requests/12"
+    equal(seen("https://gitlab.com/%s/-/merge_requests/12" % GL_PROJECT, w.gl), gitlab, "gitlab.com")
+    equal(seen(url, w.gl), set(), "another GitLab host")
+    equal(seen(url, w.gl, GITLAB_HOST="https://git.corp.example"), gitlab, "the host of GITLAB_HOST")
+    equal(seen("https://gitlab.com/%s/-/merge_requests/12" % GL_PROJECT, w.gl, GITLAB_HOST="git.corp.example"), set(), "gitlab.com is not its host")
+    equal(seen("https://github.com/%s/pull/7" % GH_PROJECT, w.gh), public, "github.com")
+    hub = "https://github.corp.example/acme/web/pull/7"
+    equal(seen(hub, w.gh), set(), "another GitHub host")
+    equal(seen(hub, w.gh, GH_HOST="github.corp.example"), enterprise | public, "the host of GH_HOST")
+
+
+def with_files(w, forge, added):
+    """Routes of the request with more added files, {path: bytes}, that the forge calls binary."""
+    if forge == "gitlab":
+        routes = dict(w.gl)
+        rows = [{"old_path": p, "new_path": p, "new_file": True, "deleted_file": False, "renamed_file": False,
+                 "diff": "Binary files /dev/null and b/%s differ\n" % p} for p in added]
+        routes["GET " + GL_MR + "/diffs"] = routes["GET " + GL_MR + "/diffs"] + rows
+        routes["GET " + GL_MR] = dict(routes["GET " + GL_MR], changes_count=str(4 + len(added)))
+        for p, data in added.items():
+            routes["GET %s/repository/files/%s/raw?ref=%s" % (GL, p.replace("/", "%2F"), w.project.head)] = b64(data)
+        return routes
+    routes = dict(w.gh)
+    rows = [{"filename": p, "status": "added", "additions": 0, "deletions": 0, "changes": 0} for p in added]
+    routes["GET " + GH_PR + "/files"] = routes["GET " + GH_PR + "/files"] + rows
+    routes["GET " + GH_PR] = dict(routes["GET " + GH_PR], changed_files=4 + len(added))
+    for p, data in added.items():
+        routes["GET %s/contents/%s?ref=%s" % (GH, p, w.project.head)] = b64(data)
+    return routes
+
+
+@case
+def binaries_that_are_not_media_block_approval(w):
+    for forge in ("gitlab", "github"):
+        routes = with_files(w, forge, {"img/logo.png": PNG, "bin/tool": b"\x7fELF\0\0", "img/fake.png": b"\x7fELF\0\0", "img/photo.exe": PNG})
+        r = w.fetch(forge, routes=routes)
+        equal(r.code, 0, r.err)
+        found = {t["path"]: t["harmless"] for t in load(r.pack, "meta.json")["truncation"] if t["what"] == "binary"}
+        equal(found, {"img/logo.png": True, "bin/tool": False, "img/fake.png": False, "img/photo.exe": False}, forge)
+        equal(w.give(r.pack, []).code, 0, "findings")
+        out = w.run("report", "--pack", r.pack).out
+        check("PARTIAL: 4 binary files not reviewed (bin/tool, img/fake.png, img/logo.png, …)\n" in out, out)
+        check("APPROVABLE: no (partial review: 3 binary files not reviewed (bin/tool, img/fake.png, img/photo.exe))\n" in out, out)
+        posted = w.run("post", "--pack", r.pack, routes=routes)
+        check("Binary files not reviewed: 4 · `bin/tool` `img/fake.png` `img/logo.png` `img/photo.exe`" in posted.out, posted.out + posted.err)
+        a = w.run("approve", "--pack", r.pack, "--write", routes=routes)
+        equal((a.code, a.writes), (4, []), "approve " + a.err)
+        routes = with_files(w, forge, {"img/logo.png": PNG, "img/clip.mp4": MP4})
+        r = w.fetch(forge, routes=routes)
+        equal(w.give(r.pack, []).code, 0, "findings")
+        out = w.run("report", "--pack", r.pack).out
+        check("PARTIAL: 2 binary files not reviewed" in out and "APPROVABLE: yes\n" in out, "verified media is listed and passes: " + out)
+
+
+@case
+def binary_found_by_a_nul_byte_is_high_risk_with_a_source_extension(w):
+    rows = [dict(d) for d in w.gl["GET " + GL_MR + "/diffs"]]
+    rows[1].update(diff="")
+    routes = dict(w.gl, **{"GET " + GL_MR + "/diffs": rows, "GET %s/repository/files/docs%%2Fnew.md/raw?ref=%s" % (GL, w.project.head): b64(b"a\0b")})
+    r = w.fetch("gitlab", routes=routes)
+    equal([(t["path"], t["harmless"]) for t in load(r.pack, "meta.json")["truncation"] if t["what"] == "binary"], [("docs/new.md", False)], "NUL byte")
+    check("binary source file" not in r.out, "a document is not source: " + r.out)
+    r = w.fetch("gitlab", routes=with_files(w, "gitlab", {"lib/run.py": b"\0\0"}))
+    check("RISK: high (" in r.out and "binary source file" in r.out and "DEPTH: standard" in r.out, r.out)
+
+
+@case
+def rate_limit_waiting_is_capped_in_total(w):
+    m = w.module()
+    said = io.StringIO()
+    with contextlib.redirect_stderr(said):
+        for seen in range(5):
+            m.GATE.refused(seen, "gitlab", lambda: 120)
+        try:
+            m.GATE.refused(5, "gitlab", lambda: 120)
+        except m.Stop as e:
+            equal(e.code, 3, "exit code")
+            check("600 s of waiting" in str(e) and "10 minutes" in str(e), str(e))
+        else:
+            raise AssertionError("a sixth wait of 120 s was allowed")
+    equal(said.getvalue().count("waiting 120 s"), 5, "waits")
+
+
+@case
+def rule_folders_of_an_ordinary_change_are_all_searched(w):
+    m, folder = w.module(), w.folder("k")
+    os.makedirs(folder)
+
+    class Tree:
+        """60 existing packages with a source folder each, and as many folders the change creates."""
+        asked = []
+
+        def listdir(self, d):
+            self.asked.append(d)
+            if not d:
+                return {"pkg": False}
+            if d == "pkg":
+                return {"m%02d" % i: False for i in range(60)}
+            return {"CLAUDE.md": False} if d == "pkg/m59" else {}
+
+        def read(self, path, cap):
+            return b"rule", False
+
+    truncation, source = [], Tree()
+    files = [{"path": "pkg/m%02d/new/deeper/a.py" % i} for i in range(60)]
+    index = m.write_rules(m.Pack(folder), source, files, [], truncation)
+    equal((truncation, [x["path"] for x in index]), ([], ["pkg/m59/CLAUDE.md"]), "all searched")
+    equal(len(source.asked), 62, "a folder the target branch does not have is not asked for")
+    wide = [{"path": "d%03d/a.py" % i} for i in range(260)]
+
+    class Flat(Tree):
+        def listdir(self, d):
+            return {"d%03d" % i: False for i in range(260)} if not d else {}
+
+    m.write_rules(m.Pack(folder), Flat(), wide, [], truncation)
+    equal(truncation, [{"path": None, "what": "rule folders", "why": "61 folders not searched"}], "the cap still says what it left out")
+
+
+@case
+def post_refuses_a_closed_request(w):
+    for forge, routes, key in (("gitlab", w.gl, "GET " + GL_MR), ("github", w.gh, "GET " + GH_PR)):
+        pack, _ = w.ready(forge, [finding(1)])
+        closed = dict(routes, **{key: dict(routes[key], state="closed")})
+        for flags in ((), ("--write",)):
+            r = w.run("post", "--pack", pack, *flags, routes=closed)
+            check((r.code, r.writes) == (4, []) and "closed without being merged" in r.err, "%s %s: %s %s" % (forge, flags, r.code, r.err))
+
+
+@case
+def approvable_reason_follows_the_language(w):
+    pack, r = w.ready("gitlab", [finding(1, severity="critical")], "--lang", "es")
+    check("APPROVABLE: no (hallazgos críticos: 1)\n" in r.out, r.out)
+    equal(load(pack, "final.json")["approvable_reason"], "hallazgos críticos: 1", "final.json")
+    for forge in ("gitlab", "github"):
+        r = w.fetch(forge, routes=with_files(w, forge, {"bin/tool": b"\0"}))
+        equal(w.give(r.pack, []).code, 0, "findings")
+        out = w.run("report", "--pack", r.pack, "--lang", "es").out
+        check("APPROVABLE: no (revisión parcial: 1 archivos binarios sin revisar (bin/tool))\n" in out, out)
+
+
+def github_rows(w, rows, contents):
+    """GitHub routes of the request with these file rows more, {path: bytes} of them at the head."""
+    routes = dict(w.gh)
+    routes["GET " + GH_PR + "/files"] = routes["GET " + GH_PR + "/files"] + [
+        dict({"filename": p, "status": status, "additions": 0, "deletions": 0, "changes": 0}, **more) for p, status, more in rows]
+    routes["GET " + GH_PR] = dict(routes["GET " + GH_PR], changed_files=4 + len(rows))
+    for p, data in contents.items():
+        routes["GET %s/contents/%s?ref=%s" % (GH, p, w.project.head)] = b64(data)
+    return routes
+
+
+def binaries_of(w, forge, routes):
+    """(pack, {path: harmless} of its binary entries) of a fetch of these routes."""
+    r = w.fetch(forge, routes=routes)
+    equal(r.code, 0, "fetch " + r.err)
+    return r.pack, {t["path"]: t["harmless"] for t in load(r.pack, "meta.json")["truncation"] if t["what"] == "binary"}
+
+
+def blocked(w, pack, routes):
+    equal(w.give(pack, []).code, 0, "findings")
+    equal(w.run("report", "--pack", pack).code, 0, "report")
+    r = w.run("approve", "--pack", pack, "--write", routes=routes)
+    equal((r.code, r.writes), (4, []), "approve " + r.err)
+
+
+@case
+def empty_added_file_on_github_is_no_binary(w):
+    routes = github_rows(w, [("pkg/__init__.py", "added", {})], {"pkg/__init__.py": b""})
+    pack, found = binaries_of(w, "github", routes)
+    equal((found, load(pack, "meta.json")["risk"]["reasons"]), ({}, []), "empty file")
+
+
+@case
+def mode_only_change_on_github_is_no_binary(w):
+    path, data = "src/app.py", w.project.show(w.project.head, "src/app.py")
+    routes = dict(w.gh)
+    routes["GET " + GH_PR + "/files"] = [r for r in routes["GET " + GH_PR + "/files"] if r["filename"] != path] + [
+        {"filename": path, "status": "modified", "additions": 0, "deletions": 0, "changes": 0}]
+    routes["GET %s/contents/%s?ref=%s" % (GH, path, w.project.base)] = b64(data)
+    equal(binaries_of(w, "github", routes)[1], {}, "same bytes at the base")
+    routes["GET %s/contents/%s?ref=%s" % (GH, path, w.project.base)] = b64(data + b"more")
+    equal(binaries_of(w, "github", routes)[1], {path: False}, "other bytes at the base")
+
+
+def many_text_files():
+    """150 added files with a diff line each, and their contents: enough to push a later file past the head-file cap."""
+    paths = ["many/f%03d.txt" % i for i in range(150)]
+    return [(p, "added", {"additions": 1, "changes": 1, "patch": "@@ -0,0 +1 @@\n+x"}) for p in paths], {p: b"x\n" for p in paths}
+
+
+@case
+def renamed_binary_past_the_head_cap_blocks_approval(w):
+    rows, contents = many_text_files()
+    routes = github_rows(w, rows + [("zbin/new", "renamed", {"previous_filename": "zbin/old"}), ("zbin/kept.txt", "renamed", {"previous_filename": "zbin/was.txt"})],
+                         dict(contents, **{"zbin/new": b"\x7fELF\0\0", "zbin/kept.txt": b"text\n"}))
+    pack, found = binaries_of(w, "github", routes)
+    equal(found, {"zbin/new": False}, "the binary, not the pure rename of a text")
+    blocked(w, pack, routes)
+
+
+@case
+def renamed_file_that_cannot_be_read_blocks_approval(w):
+    routes = github_rows(w, [("bin/new", "renamed", {"previous_filename": "bin/old"})], {})
+    routes["GET %s/contents/bin/new?ref=%s" % (GH, w.project.head)] = {"__status": 422}
+    pack, found = binaries_of(w, "github", routes)
+    equal(found, {"bin/new": False}, "unreadable")
+    blocked(w, pack, routes)
+
+
+@case
+def added_binary_past_the_head_cap_blocks_approval(w):
+    rows, contents = many_text_files()
+    routes = github_rows(w, rows, contents)
+    routes["GET " + GL_MR] = w.gl["GET " + GL_MR]
+    extra = [{"old_path": p, "new_path": p, "new_file": True, "deleted_file": False, "renamed_file": False, "diff": "@@ -0,0 +1 @@\n+x\n"}
+             for p, _, _ in rows] + [{"old_path": "zbin/new", "new_path": "zbin/new", "new_file": True, "deleted_file": False, "renamed_file": False, "diff": ""}]
+    routes = dict(w.gl, **{"GET " + GL_MR + "/diffs": w.gl["GET " + GL_MR + "/diffs"] + extra,
+                           "GET " + GL_MR: dict(w.gl["GET " + GL_MR], changes_count=str(4 + len(extra))),
+                           "GET %s/repository/files/zbin%%2Fnew/raw?ref=%s" % (GL, w.project.head): b64(b"\x7fELF\0\0")})
+    for p, data in contents.items():
+        routes["GET %s/repository/files/%s/raw?ref=%s" % (GL, p.replace("/", "%2F"), w.project.head)] = b64(data)
+    pack, found = binaries_of(w, "gitlab", routes)
+    equal(found, {"zbin/new": False}, "named by no diff line")
+    blocked(w, pack, routes)
+
+
+@case
+def unreadable_file_without_a_diff_blocks_approval(w):
+    row = {"old_path": "vendor/x", "new_path": "vendor/x", "new_file": True, "deleted_file": False, "renamed_file": False, "diff": ""}
+    routes = dict(w.gl, **{"GET " + GL_MR + "/diffs": w.gl["GET " + GL_MR + "/diffs"] + [row],
+                           "GET " + GL_MR: dict(w.gl["GET " + GL_MR], changes_count="5")})
+    pack, found = binaries_of(w, "gitlab", routes)
+    equal(found, {"vendor/x": False}, "unreadable")
+    blocked(w, pack, routes)
+
+
+@case
+def lfs_pointer_is_an_unreviewed_binary(w):
+    pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"a" * 64 + b"\nsize 123456\n"
+    patch = "@@ -0,0 +1,3 @@\n" + "\n".join("+" + x for x in pointer.decode().strip().split("\n"))
+    for forge in ("gitlab", "github"):  # the forge shows the pointer as text, so only its bytes say what it is
+        routes = with_files(w, forge, {"bin/tool.exe": pointer})
+        key = "GET " + (GL_MR + "/diffs" if forge == "gitlab" else GH_PR + "/files")
+        more = {"diff": patch + "\n"} if forge == "gitlab" else {"patch": patch, "additions": 3, "changes": 3}
+        routes[key] = routes[key][:-1] + [dict(routes[key][-1], **more)]
+        pack, found = binaries_of(w, forge, routes)
+        equal(found, {"bin/tool.exe": False}, forge)
+        blocked(w, pack, routes)
+
+
+@case
+def added_file_with_an_empty_diff_is_partial(w):
+    for data in (b"%PDF-1.4 no nul", b"A" * (400 * 1024 + 10) + b"\0"):
+        row = {"old_path": "doc/x.bin", "new_path": "doc/x.bin", "new_file": True, "deleted_file": False, "renamed_file": False, "diff": ""}
+        routes = dict(w.gl, **{"GET " + GL_MR + "/diffs": w.gl["GET " + GL_MR + "/diffs"] + [row],
+                               "GET " + GL_MR: dict(w.gl["GET " + GL_MR], changes_count="5"),
+                               "GET %s/repository/files/doc%%2Fx.bin/raw?ref=%s" % (GL, w.project.head): b64(data)})
+        r = w.fetch("gitlab", routes=routes)
+        equal([t["path"] for t in load(r.pack, "meta.json")["truncation"] if t["what"] == "diff"], ["doc/x.bin"], "missing diff")
+        blocked(w, r.pack, routes)
+
+
+@case
+def post_after_a_later_merge_says_so(w):
+    for forge in ("gitlab", "github"):
+        pack, _ = w.ready(forge, [finding(1)])
+        r = w.run("post", "--pack", pack, "--write", routes=merged_routes(w, forge))
+        equal(r.code, 0, r.err)
+        check("\n\nReviewed after the merge.\n\n" in json.loads(r.writes[-1]["body"])["body"], forge + r.writes[-1]["body"])
+
+
+@case
+def refused_host_with_hidden_characters_is_escaped(w):
+    for host, shown in (("git" + ZWSP + "lab.com", "'git\\u200blab.com'"), ("g\u0456tlab.com", "'g\\u0456tlab.com'")):
+        r = w.run("fetch", "https://%s/a/b/-/merge_requests/1" % host, "--out", w.folder("pack"), env={"SHIM_NO_SESSION": "1"})
+        check(r.code == 4 and "refused: %s is not" % shown in r.err, "%s %r" % (r.code, r.err))
+
+
+@case
+def ffmpeg_gets_no_token(w):
+    shims = w.folder("shims")
+    shutil.copytree(w.shims, shims)
+    seen = os.path.join(shims, "seen")
+    write(os.path.join(shims, "ffmpeg"), FFMPEG_SHIM.replace('"argv": sys.argv[1:]}', '"argv": sys.argv[1:], "tokens": sorted(k for k in os.environ if k.endswith("_TOKEN"))}'))
+    os.chmod(os.path.join(shims, "ffmpeg"), 0o755)
+    r = w.fetch("gitlab", path=shims, env=dict(FAKE_TOKENS, CI_JOB_TOKEN="fake"))
+    equal(r.code, 0, r.err)
+    got = [c["tokens"] for c in r.calls if c["cli"] == "ffmpeg"]
+    check(got and not any(got), "ffmpeg saw %s" % got)
+
+
+@case
+def emptied_binary_blocks_approval(w):
+    routes = github_rows(w, [("bin/tool", "modified", {})], {"bin/tool": b""})
+    routes["GET %s/contents/bin/tool?ref=%s" % (GH, w.project.base)] = b64(b"\x7fELF\0\0")
+    pack, found = binaries_of(w, "github", routes)
+    equal(found, {"bin/tool": False}, "a binary emptied is not an empty new file")
+    blocked(w, pack, routes)
+
+
+@case
+def gitlab_pure_renames_past_the_head_cap_are_not_read(w):
+    rows = [{"old_path": "old/f%03d.txt" % i, "new_path": "new/f%03d.txt" % i, "new_file": False, "deleted_file": False,
+             "renamed_file": True, "diff": ""} for i in range(200)]
+    routes = dict(w.gl, **{"GET " + GL_MR + "/diffs": rows, "GET " + GL_MR: dict(w.gl["GET " + GL_MR], changes_count="200")})
+    for row in rows:
+        routes["GET %s/repository/files/%s/raw?ref=%s" % (GL, row["new_path"].replace("/", "%2F"), w.project.head)] = b64(b"x\n")
+    r = w.fetch("gitlab", routes=routes)
+    equal(r.code, 0, r.err)
+    equal(sum("repository/files/new%2F" in c["endpoint"] for c in forge_calls(r)), 150, "reads of renamed files")
+
+
 # ---------------------------------------------------------------- mutants and files
 
 MUTANTS = (
@@ -1811,6 +2170,8 @@ MUTANTS = (
     ("mention break", [('out.append("@ ")', 'out.append("@")')], fuzzed_comments_are_inert),
     ("stray backtick escape", [('{"<": "&lt;", "`": "&#96;"}', '{"<": "&lt;", "`": "`"}')], fuzzed_comments_are_inert),
     ("own notes only", [('if first["author"] != me:', "if False:")], somebody_elses_marker_is_not_edited),
+    ("files past the head cap are read", [('if unseen(f) and (f["status"] != "renamed" or source.forge.kind == "github")', "if False")], added_binary_past_the_head_cap_blocks_approval),
+    ("an unreadable file is a binary", [('elif why == "not readable" and unseen(f):', "elif False:")], unreadable_file_without_a_diff_blocks_approval),
 )
 
 

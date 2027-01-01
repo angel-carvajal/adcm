@@ -167,9 +167,9 @@ def cases(now):
     add("long_folder_cut_60", long_folder)
 
     def hooks_json():
-        want = {"SessionStart": ["launchers-path.sh", "main-thread-guard.py", "hotfix-lane-start.py"], "Stop": ["notify-stop.py"],
+        want = {"SessionStart": ["launchers-path.sh", "main-thread-guard.py", "hotfix-lane-start.py"], "Stop": ["notify-stop.py", "session-links.py"],
                 "UserPromptSubmit": ["main-thread-guard.py"], "PreCompact": ["main-thread-guard.py"],
-                "PreToolUse": ["main-thread-guard.py"], "PostToolUse": ["main-thread-guard.py"]}
+                "PreToolUse": ["main-thread-guard.py"], "PostToolUse": ["main-thread-guard.py", "session-links.py"]}
         try:
             h = json.load(open(os.path.join(PLUGIN, "hooks", "hooks.json"), encoding="utf-8"))["hooks"]
             got = {ev: [x["command"] for g in groups for x in g["hooks"]] for ev, groups in h.items()}
